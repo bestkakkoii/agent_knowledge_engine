@@ -244,3 +244,39 @@ or tested in this environment. G01-G10 remain explicit implementation gates.
 Historical benchmarks in research.md are recovered observations, not results of
 this qualification run. The original MIT license remains byte-identical, and the
 original main/development commits remain ancestors in Git history.
+
+### G01 revalidation before implementation, 2026-12-07 (Asia/Taipei)
+
+Revalidated on the existing Orca worktree at foundation commit
+`7566a4f58d21a0673085655c9065e203483c405e` before implementation edits.
+Origin `https://github.com/bestkakkoii/agent_knowledge_engine.git`, branch
+`development`, clean tree, fast-forward already at that commit. No local changes
+needed preservation. No interpreter, compiler, or database server was installed
+for this receipt.
+
+| Component | Observed identity |
+| --- | --- |
+| OS | Windows 11 10.0.26300, x64, 8 logical processors, 32 GiB RAM |
+| Selected Rust | nightly-x86_64-pc-windows-msvc, rustc 1.102.0-nightly (`61893d56367670287cae0462cb6618d050a27b2f`, 2026-12-04), default toolchain. `rustc --edition 2024` accepts a trivial program. |
+| Also installed | stable rustc 1.100.1 (`20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`, 2026-11-25), edition 2024 accepted. Not selected because the newer nightly is the installed default and supports the same edition. |
+| rustup | 1.29.3. Components present: cargo, clippy, rustfmt, rust-src, rust-std. |
+| Python used | CPython 3.15.2 at the existing `python` entry point. It is the newest installed CPython and satisfies the >=3.13 referencing floor. Python 3.13.5 from the earlier foundation note is no longer installed. No interpreter was downloaded. |
+| C toolchain | clang 23.1.7; MSYS2 gcc 16.2.0; MSVC `cl.exe` 14.52.37025 under Visual Studio 18 Insiders. `cl.exe` is not on PATH. |
+| SQLite CLI | 3.54.1, source id `2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6alt1`, MSYS2 UCRT64 library present. |
+| PostgreSQL | No `psql`, `initdb`, or installed server. A source build is not claimed. |
+| Verifier | Fresh directory prepared with `python -m dependencies.prepare_tools`. Ruff 0.17.6 and mypy 2.4.1 ran from the existing wheel exception. |
+
+Commands below used the prepared verifier executable and exited 0:
+
+| Command | Result |
+| --- | --- |
+| `python tools/resolve_sources.py --check` | Source lock accepted offline |
+| `python tools/check_contracts.py` | `ok: true`, `runtime_verified: false` |
+| `python -m unittest discover -s tests -v` | 26 tests, OK |
+| `python -m compileall -q tools tests dependencies` | No diagnostics |
+| `python -m ruff format --check tools tests dependencies` | 5 files already formatted |
+| `python -m ruff check tools tests dependencies` | All checks passed |
+| `python -m mypy tools tests dependencies` | No issues in 4 source files |
+
+These results still do not establish native engine behavior. G02–G10 remain open
+until the implementation receipt below records commands that were actually run.

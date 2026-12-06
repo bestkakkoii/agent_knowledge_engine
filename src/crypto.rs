@@ -1,0 +1,254 @@
+use crate::error::{invalid, Error, Result};
+use sha2::{Digest, Sha256};
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let digest = Sha256::digest(bytes);
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub fn hex_decode(text: &str) -> Result<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid("hex", "Expected lowercase or uppercase hexadecimal."));
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let high = hex_value(bytes[index]);
+        let low = hex_value(bytes[index + 1]);
+        out.push((high << 4) | low);
+        index += 2;
+    }
+    Ok(out)
+}
+
+fn hex_value(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        b'A'..=b'F' => byte - b'A' + 10,
+        _ => 0,
+    }
+}
+
+pub fn random_id() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    fill_random(&mut bytes)?;
+    Ok(hex_encode(&bytes))
+}
+
+pub fn random_token() -> Result<String> {
+    let mut bytes = [0_u8; 32];
+    fill_random(&mut bytes)?;
+    Ok(hex_encode(&bytes))
+}
+
+pub fn token_hash(token: &str) -> Result<String> {
+    let bytes = hex_decode(token)?;
+    if bytes.len() != 32 {
+        return Err(invalid("credential", "Credential token must be 256 bits."));
+    }
+    Ok(hex_encode(&sha256(token.as_bytes())))
+}
+
+fn fill_random(dest: &mut [u8]) -> Result<()> {
+    platform_random(dest).map_err(|error| {
+        Error::new(
+            crate::error::Code::Unavailable,
+            "random",
+            "Operating system random source failed.",
+        )
+        .with_cause("os_random", error.to_string())
+    })
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn platform_random(dest: &mut [u8]) -> std::io::Result<()> {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut core::ffi::c_void,
+            buffer: *mut u8,
+            length: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    const USE_SYSTEM_PREFERRED: u32 = 0x0000_0002;
+    if dest.len() > u32::MAX as usize {
+        return Err(std::io::Error::other("random buffer is too large"));
+    }
+    let status = unsafe {
+        BCryptGenRandom(
+            core::ptr::null_mut(),
+            dest.as_mut_ptr(),
+            dest.len() as u32,
+            USE_SYSTEM_PREFERRED,
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::other(format!("BCryptGenRandom status {status}")));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn platform_random(dest: &mut [u8]) -> std::io::Result<()> {
+    unsafe extern "C" {
+        fn getrandom(buffer: *mut u8, length: usize, flags: u32) -> isize;
+    }
+    let mut filled = 0;
+    while filled < dest.len() {
+        let read = unsafe { getrandom(dest.as_mut_ptr().add(filled), dest.len() - filled, 0) };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        filled += read as usize;
+    }
+    Ok(())
+}
+
+pub fn decode_base64(text: &str) -> Result<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() % 4 != 0 {
+        return Err(invalid("base64", "Base64 input must be padded groups of four."));
+    }
+    fn value(byte: u8) -> Result<u8> {
+        match byte {
+            b'A'..=b'Z' => Ok(byte - b'A'),
+            b'a'..=b'z' => Ok(byte - b'a' + 26),
+            b'0'..=b'9' => Ok(byte - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(invalid("base64", "Base64 input contains a non-alphabet byte.")),
+        }
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut index = 0;
+    while index < bytes.len() {
+        let pad = (bytes[index + 2] == b'=') as usize + (bytes[index + 3] == b'=') as usize;
+        if pad == 1 && bytes[index + 2] == b'=' {
+            return Err(invalid("base64", "Base64 padding is misplaced."));
+        }
+        if index + 4 != bytes.len() && pad != 0 {
+            return Err(invalid("base64", "Base64 padding must be terminal."));
+        }
+        let first = value(bytes[index])?;
+        let second = value(bytes[index + 1])?;
+        let third = if bytes[index + 2] == b'=' { 0 } else { value(bytes[index + 2])? };
+        let fourth = if bytes[index + 3] == b'=' { 0 } else { value(bytes[index + 3])? };
+        out.push((first << 2) | (second >> 4));
+        if pad < 2 {
+            out.push((second << 4) | (third >> 2));
+        }
+        if pad < 1 {
+            out.push((third << 6) | fourth);
+        }
+        index += 4;
+    }
+    Ok(out)
+}
+
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut index = 0;
+    while index + 3 <= bytes.len() {
+        let value = ((bytes[index] as u32) << 16) | ((bytes[index + 1] as u32) << 8) | bytes[index + 2] as u32;
+        out.push(ALPHABET[((value >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((value >> 12) & 63) as usize] as char);
+        out.push(ALPHABET[((value >> 6) & 63) as usize] as char);
+        out.push(ALPHABET[(value & 63) as usize] as char);
+        index += 3;
+    }
+    let rest = bytes.len() - index;
+    if rest == 1 {
+        let value = (bytes[index] as u32) << 16;
+        out.push(ALPHABET[((value >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((value >> 12) & 63) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rest == 2 {
+        let value = ((bytes[index] as u32) << 16) | ((bytes[index + 1] as u32) << 8);
+        out.push(ALPHABET[((value >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((value >> 12) & 63) as usize] as char);
+        out.push(ALPHABET[((value >> 6) & 63) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+pub fn evidence_bytes(encoding: &str, body: &str) -> Result<Vec<u8>> {
+    match encoding {
+        "utf8" => Ok(body.as_bytes().to_vec()),
+        "base64" => decode_base64(body),
+        _ => Err(invalid("evidence", "Encoding must be utf8 or base64.")),
+    }
+}
+
+pub fn looks_like_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("-----begin ")
+        || lower.contains("xoxb-")
+        || lower.contains("xoxp-")
+        || has_token(&lower, "akia", 20)
+        || has_token(&lower, "ghp_", 36)
+        || has_token(&lower, "sk-", 24)
+}
+
+fn has_token(text: &str, prefix: &str, minimum: usize) -> bool {
+    text.match_indices(prefix).any(|(index, _)| {
+        let end = (index + minimum).min(text.len());
+        let slice = &text[index..end];
+        slice.len() >= minimum
+            && slice
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_base64, encode_base64, sha256, hex_encode};
+
+    #[test]
+    fn sha256_matches_empty_and_abc() {
+        assert_eq!(
+            hex_encode(&sha256(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hex_encode(&sha256(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn base64_round_trip_includes_padding() {
+        for sample in [b"" as &[u8], b"f", b"fo", b"foo", b"knowledge"] {
+            let encoded = encode_base64(sample);
+            assert_eq!(decode_base64(&encoded).expect("decode"), sample);
+        }
+        assert!(decode_base64("====").is_err());
+    }
+}

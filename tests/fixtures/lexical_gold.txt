@@ -1,0 +1,127 @@
+# Hand-judged lexical gold for ake-lex-1.
+# Each Q line is a query and the document keys a reviewer marked relevant.
+# Judgments were written by reading the documents, not by calling the analyzer.
+# Sixteen active documents, so recall@20 measures false negatives. It does not stress a rank cutoff.
+
+D	g01	佇列上限	有界佇列在滿載時拒絕新工作
+D	g02	機器學習	保留原文不轉換
+D	g03	臺灣	繁體查詢
+D	g04	擴充	表意文字𠀋
+D	g05	API說明	REST端點
+D	g06	menu	café service
+D	g07	punctuation	hello, world; keep-hyphen
+D	g08	cpp	Prefer C++ for this fixture
+D	g09	snake	bounded_queue applies backpressure
+D	g10	camel	parse camelCase identifiers
+D	g11	qualified	Resolve pkg::Name at the boundary
+D	g12	龜	龜
+D	g13	failed	failed_approach stays searchable
+D	g14	decoy	unrelated amber sample
+D	g15	裡	裡是字形
+D	g16	合成	合成詞
+
+Q	c++	g08
+Q	C++	g08
+Q	prefer	g08
+Q	Prefer	g08
+Q	fixture	g08
+Q	this	g08
+Q	cpp	g08
+Q	bounded	g09
+Q	queue	g09
+Q	bounded_queue	g09
+Q	Bounded_Queue	g09
+Q	applies	g09
+Q	backpressure	g09
+Q	snake	g09
+Q	camel	g10
+Q	case	g10
+Q	camelcase	g10
+Q	camelCase	g10
+Q	parse	g10
+Q	identifiers	g10
+Q	pkg	g11
+Q	name	g11
+Q	pkg::name	g11
+Q	pkg::Name	g11
+Q	Pkg::Name	g11
+Q	Resolve	g11
+Q	resolve	g11
+Q	boundary	g11
+Q	qualified	g11
+Q	hello	g07
+Q	world	g07
+Q	keep	g07
+Q	hyphen	g07
+Q	keep-hyphen	g07
+Q	punctuation	g07
+Q	menu	g06
+Q	café	g06
+Q	café	g06
+Q	Café	g06
+Q	service	g06
+Q	amber	g14
+Q	unrelated	g14
+Q	sample	g14
+Q	decoy	g14
+Q	failed	g13
+Q	approach	g13
+Q	failed_approach	g13
+Q	Failed_Approach	g13
+Q	stays	g13
+Q	searchable	g13
+Q	佇列	g01
+Q	上限	g01
+Q	有界	g01
+Q	滿載	g01
+Q	拒絕	g01
+Q	工作	g01
+Q	佇	g01
+Q	列	g01
+Q	界佇	g01
+Q	列在	g01
+Q	在滿	g01
+Q	載時	g01
+Q	時拒	g01
+Q	絕新	g01
+Q	新工	g01
+Q	列上	g01
+Q	機器	g02
+Q	學習	g02
+Q	機器學習	g02
+Q	器學	g02
+Q	保留	g02
+Q	原文	g02
+Q	轉換	g02
+Q	留原	g02
+Q	不轉	g02
+Q	臺灣	g03
+Q	繁體	g03
+Q	查詢	g03
+Q	臺	g03
+Q	灣	g03
+Q	繁	g03
+Q	體	g03
+Q	體查	g03
+Q	擴充	g04
+Q	表意	g04
+Q	文字	g04
+Q	𠀋	g04
+Q	擴	g04
+Q	充	g04
+Q	意文	g04
+Q	字𠀋	g04
+Q	說明	g05
+Q	api	g05
+Q	API	g05
+Q	rest	g05
+Q	REST	g05
+Q	端點	g05
+Q	端	g05
+Q	點	g05
+Q	龜	g12
+Q	裡	g15
+Q	字形	g15
+Q	合成	g16
+Q	合成詞	g16
+Q	成詞	g16

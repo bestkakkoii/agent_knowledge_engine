@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "object_type": "unqualified_wip_evidence",
+  "measured_on": "2026-12-07",
+  "qualification": "unqualified_wip",
+  "production_release_allowed": false,
+  "binary": "release ake built before the src/store.rs retry edit",
+  "parallel_ingest": {
+    "records": 1000,
+    "clients": 8,
+    "elapsed_seconds": 9.492,
+    "acknowledged_writes": 367,
+    "sampled_failure_count": 35,
+    "sampled_failure_count_meaning": "Each worker stops after 5 failures, so 35 is a sample cap and not the full failure count.",
+    "failure_sample": "cannot rollback - no transaction is active",
+    "mapped_as": "unavailable / Storage operation failed / retryable true / stage storage"
+  },
+  "sequential_ingest": {
+    "records": 1000,
+    "sessions": 8,
+    "parallelism": "single-threaded round-robin",
+    "elapsed_seconds": 46.082,
+    "acknowledged_writes": 1000,
+    "failure_count": 0,
+    "meaning": "Not evidence that concurrent writers succeed."
+  },
+  "retry_patch": {
+    "path": "src/store.rs",
+    "symbol": "retry",
+    "rebuilt": false,
+    "tested": false,
+    "behavior": "Ignores a failed ROLLBACK after a conflict and retries only Code::Unavailable, at most 8 attempts. Commit errors are mapped through map_db and then ROLLBACK is attempted. This is not an accepted retry policy."
+  }
+}

@@ -1,0 +1,21 @@
+#![recursion_limit = "512"]
+#![deny(warnings)]
+
+pub mod analyzer;
+pub mod app;
+pub mod cli;
+pub mod config;
+pub mod crypto;
+pub mod domain;
+pub mod error;
+pub mod json;
+pub mod platform;
+pub mod service;
+pub mod store;
+pub mod time_utc;
+
+pub const CONTRACT_VERSION: u32 = 1;
+pub const BUILD_COMMIT: &str = env!("AKE_BUILD_COMMIT");
+pub const ANALYZER_VERSION: &str = "ake-lex-1";
+pub const SEMANTIC_MODEL: &str = "local_tfidf_hash_v1";
+pub const SCHEMA_SQL_VERSION: i64 = 1;

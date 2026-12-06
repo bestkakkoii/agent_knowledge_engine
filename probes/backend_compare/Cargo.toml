@@ -1,0 +1,18 @@
+[package]
+name = "backend_compare"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Disposable storage screening probes. Not a production backend."
+
+[[bin]]
+name = "backend_compare"
+path = "src/main.rs"
+
+[dependencies]
+turso = { git = "https://github.com/tursodatabase/turso", rev = "12401e8c873fe676f1ab149d8951ac17f90aaa39", default-features = false }
+tokio = { git = "https://github.com/tokio-rs/tokio", rev = "d64421a1fcd56d17b6a6347935246fbd22052b74", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync"] }
+redb = { git = "https://github.com/cberner/redb", rev = "5b78ec8227d473b9db7cc85e91befc460df82c98" }
+# See the product manifest: unify branches onto its std abort path.
+branches = "=0.4.6"
