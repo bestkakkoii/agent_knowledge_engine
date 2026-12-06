@@ -1,0 +1,4 @@
+/target
+*.redb
+.ake/
+agent_knowledge_engine_data/
