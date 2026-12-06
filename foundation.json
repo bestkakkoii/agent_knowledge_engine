@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "phase": "foundation",
+  "engine_implemented": false,
+  "runtime_language": "rust",
+  "runtime_language_status": "selected_subject_to_installed_toolchain_gate",
+  "storage_backend": "pending_target_measurements",
+  "contract_version": 1,
+  "entry_point": "README_AI.md",
+  "skill_path": "skills/agent-knowledge-engine",
+  "imported_prototype_commit": "00e6f761ed47ae252400fd6b799c52658b6cc677",
+  "production_release_allowed": false
+}

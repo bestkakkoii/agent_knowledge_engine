@@ -1,0 +1,142 @@
+{
+  "format_version": 1,
+  "captured_date": "2026-12-06T19:55:30+00:00",
+  "purpose": "foundation_verification_only",
+  "sources": [
+    {
+      "name": "ast_serialize",
+      "source": "https://github.com/mypyc/ast_serialize.git",
+      "ref": "refs/heads/main",
+      "commit": "e83de7d4a57092e436c4651d25619643e612e88a",
+      "version": "git:e83de7d4a57092e436c4651d25619643e612e88a",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "attrs",
+      "source": "https://github.com/python-attrs/attrs.git",
+      "ref": "refs/heads/main",
+      "commit": "024bf0140284fa1c8134d3b0e2d950438c54ee4a",
+      "version": "git:024bf0140284fa1c8134d3b0e2d950438c54ee4a",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "checkout",
+      "source": "https://github.com/actions/checkout.git",
+      "ref": "refs/heads/main",
+      "commit": "f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+      "version": "git:f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+      "role": "ci_action",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "jsonschema",
+      "source": "https://github.com/python-jsonschema/jsonschema.git",
+      "ref": "refs/heads/main",
+      "commit": "c17aa66023580f5cdf901a11009984427c62f4d9",
+      "version": "git:c17aa66023580f5cdf901a11009984427c62f4d9",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "jsonschema_specifications",
+      "source": "https://github.com/python-jsonschema/jsonschema-specifications.git",
+      "ref": "refs/heads/main",
+      "commit": "05ddbbbabcb9ceb6526012a5a05dbdf3a4935d2b",
+      "version": "git:05ddbbbabcb9ceb6526012a5a05dbdf3a4935d2b",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "jsonschema_types",
+      "source": "https://github.com/python/typeshed.git",
+      "ref": "refs/heads/main",
+      "commit": "dfd3ec383b518324f18730cb75e15af49faaf68e",
+      "version": "git:dfd3ec383b518324f18730cb75e15af49faaf68e",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "librt",
+      "source": "https://github.com/mypyc/librt.git",
+      "ref": "refs/heads/master",
+      "commit": "3d73c0d1b3214b185f5181c66cea9333803595c2",
+      "version": "git:3d73c0d1b3214b185f5181c66cea9333803595c2",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "mypy",
+      "source": "https://github.com/python/mypy.git",
+      "ref": "refs/heads/master",
+      "commit": "c80b4b8fd45817a5eda7c8be9fef9e6d5dcc6b11",
+      "version": "git:c80b4b8fd45817a5eda7c8be9fef9e6d5dcc6b11",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "mypy_extensions",
+      "source": "https://github.com/python/mypy_extensions.git",
+      "ref": "refs/heads/master",
+      "commit": "df7b7054e3e978cc62717871f16659e51ea8171d",
+      "version": "git:df7b7054e3e978cc62717871f16659e51ea8171d",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "pathspec",
+      "source": "https://github.com/cpburnz/python-pathspec.git",
+      "ref": "refs/heads/master",
+      "commit": "b0779bb4571909780f71a5377e00d60d737cb24c",
+      "version": "git:b0779bb4571909780f71a5377e00d60d737cb24c",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "referencing",
+      "source": "https://github.com/python-jsonschema/referencing.git",
+      "ref": "refs/heads/main",
+      "commit": "da335d1687ba6e8dbf58e4b76f1a70316b2d495a",
+      "version": "git:da335d1687ba6e8dbf58e4b76f1a70316b2d495a",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "rpds_py",
+      "source": "https://github.com/crate-py/rpds.git",
+      "ref": "refs/heads/main",
+      "commit": "72a296a302c462a8f647f05705f086dea9b461a9",
+      "version": "git:72a296a302c462a8f647f05705f086dea9b461a9",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "ruff",
+      "source": "https://github.com/astral-sh/ruff.git",
+      "ref": "refs/heads/main",
+      "commit": "1c3067871d09b97268840b99f1e051011dfe3035",
+      "version": "git:1c3067871d09b97268840b99f1e051011dfe3035",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "setup_python",
+      "source": "https://github.com/actions/setup-python.git",
+      "ref": "refs/heads/main",
+      "commit": "5043d30437de73e5e7500b5c41676e0c30aa54f2",
+      "version": "git:5043d30437de73e5e7500b5c41676e0c30aa54f2",
+      "role": "ci_action",
+      "qualification": "source_resolved_not_built"
+    },
+    {
+      "name": "typing_extensions",
+      "source": "https://github.com/python/typing_extensions.git",
+      "ref": "refs/heads/main",
+      "commit": "d14172cdd1078cae47b741ba61e534f160751baf",
+      "version": "git:d14172cdd1078cae47b741ba61e534f160751baf",
+      "role": "verification_tool",
+      "qualification": "source_resolved_not_built"
+    }
+  ]
+}

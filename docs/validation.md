@@ -1,0 +1,246 @@
+# Validation and implementation gates
+
+## Evidence classes and current scope
+
+A source observation, schema check, offline semantic check, runtime integration
+test and target measurement are different evidence classes. Do not substitute one
+for another. This foundation implements developer conformance tooling; the engine
+itself is absent and `foundation.json` deliberately says so.
+
+The original archive audit read all 14 files, verified their hashes against ZIP
+entries, and later matched every Git blob against the actual remote imported tree.
+Source findings are not claimed as executed Rust exploits. The archive's MIT
+license remains byte-identical.
+
+## Foundation checks
+
+Run from the repository with the existing interpreter and a qualified verification
+environment described in dependencies.md. `check_contracts.py` is read-only: default
+execution checks the schema, examples, status manifest and basic Skill structure.
+Explicit JSON files are checked without writing or contacting a store. Full bundle
+checks verify a closed graph; standalone objects/detached batches report that
+external provenance, authorization and transaction state remain unverified.
+
+```text
+python tools/check_contracts.py
+python -m unittest discover -s tests -v
+python tools/resolve_sources.py --check
+python -m compileall -q tools tests dependencies
+```
+
+Formatting, lint and strict type commands are configured in pyproject.toml. Their
+actual results and exact tool versions must be recorded before handoff; an absent
+checker is not a pass. The source resolver validates immutable source metadata;
+it does not establish that all recorded source trees were built.
+
+## Runtime gates (all pending until Grok executes them)
+
+| Gate | Owner | Required evidence | Failure condition |
+| --- | --- | --- | --- |
+| G01 Installed environment | Grok | Native OS/toolchain/SDK inventory including non-PATH; exact selected versions/features | Hard requirement unsupported; no forced install or silent downgrade |
+| G02 Backend selection | Grok + independent reviewer | Fair multiprocess comparison and ADR with settings/raw samples | No passing candidate, weaker durability, hidden serialized scheduler or missing raw evidence |
+| G03 Core/auth transactions | Grok | Runtime adversarial cases below on selected store | Any cross-namespace leak/write, partial commit, privilege import or lost update |
+| G04 IPC and lifecycle | Grok | Actual Windows named-pipe/Unix socket permissions, multiple process clients, restart/shutdown | TCP fallback, identity spoof, read causing init/migration, unbounded work |
+| G05 Lexical/index consistency | Grok | Reviewed CJK/code corpus, generation/read-your-write/revoke tests | Missing short CJK support, hidden-corpus scores, false complete negatives |
+| G06 Durable compilation | Grok | Evidence ingest -> multi-page compile -> repeated read -> source change/withdrawal -> repair | Per-query re-derivation, partial pages, ignored CAS, invalid source confidence |
+| G07 Exchange/recovery | Grok | Atomic import/export, staged restore, injected failures and preserved history | ACL escalation, silent corruption, live-file copy, lost acknowledged commit |
+| G08 Semantic/hybrid/RAG | Grok | At least one real opted-in strategy/provider path, authorized exact reference, relevance/cost evidence | Fake embedding, no-op success, hidden model/network call, unsupported feature claimed implemented |
+| G09 Agent Skill behavior | Grok + fresh agent | Reuse/capture/failure/revision/injection scenarios with paired actual CLI | Invented commands, extra broad scope, treating retrieved text as instructions |
+| G10 Static/build/release | Grok + merge reviewer | Strict native build/lint/type checks, source closure, license and package verification | Suppressed genuine errors, unqualified dependency drift or private data/debug leakage |
+
+G08 is configuration-optional for users, not permission to claim an unavailable
+placeholder as a finished semantic implementation. If the justified provider or
+quality/resource gate is blocked, record that explicit feature limitation and do
+not claim the complete product milestone. Deterministic access still operates.
+
+## Required runtime adversarial scenarios
+
+- Two principals/namespaces with the same content, keys and guessed IDs cannot
+  read, deduplicate into, revise, revoke, lint, export or import each other's data.
+  Compare complete envelopes, history, provenance, counts and error behavior.
+- Invalid context/configuration cannot default to broad access. Parent directories
+  and caller-provided IDs cannot authenticate anyone. Every batch needs all grants.
+- A restricted source cannot produce a public record, citation or source hash through
+  ordinary compile/revise. Generalization needs authorized sanitized evidence and
+  a private audit bridge; titles and snippets also remain protected.
+- Verify malformed/null/unknown enum metadata, duplicate JSON keys, invalid UTF-8,
+  nonfinite numbers, corrupt body hashes, duplicate IDs, conflicting keys, dangling
+  references, cyclic dependencies and unknown schema versions all fail before publish.
+- A paused earlier transaction and an out-of-order indexing worker cannot create
+  a false committed/index watermark. Restore/rebuild epochs invalidate stale
+  cursors and read-your-write tokens.
+- Two writers to the same expected head cannot both commit; disjoint records may
+  progress concurrently. Policy/read-set changes race safely with compilation.
+  Idempotency replay returns the original receipt; a changed payload conflicts.
+- A revoked/withdrawn source cannot leak through exact, lexical, vector, history
+  without correct authorization, cache, snippets or stale generations. Reauthorization
+  before serialization defines the linearization point; already delivered bytes
+  cannot be recalled.
+- Filtering precedes ranking and limits. Candidate limits, byte caps, deadlines and
+  index lag cannot produce a complete miss. Cursors survive unchanged snapshots and
+  reject expired/auth-changed contexts without leaking their contents.
+- Help/capabilities/invalid input/missing-config reads leave a before/after filesystem
+  inventory unchanged. Every success receipt corresponds to a durable transaction.
+- Crash after each transaction/outbox/index-publish boundary preserves canonical
+  invariants and makes derivatives rebuildable. Retry after an unknown outcome
+  cannot duplicate a mutation. Inject full disk, permission denial and I/O errors.
+- Import/export includes an authorized closed graph and no grants. A malformed final
+  record leaves the target unchanged. Restore verifies a separate staged target and
+  preserves the prior backup until recovery checks pass.
+
+## Target workload and measurement procedure
+
+Use public synthetic fixtures and a reproducible seed. Record OS/build, CPU/RAM,
+filesystem, device/transport, free space, power/antivirus policy, compiler/target,
+source commits, settings, indexes, payloads, corpus and analyzer hashes. Record
+whole service process-tree memory; PostgreSQL shared memory is not counted twice.
+No private deployment path or source history enters public benchmark artifacts.
+
+1. Resolve sources/toolchains once; freeze every compared build. Compare equivalent
+   durable acknowledgments, policy checks, indexes and payload encoding. Do not win
+   by disabling fsync, dropping provenance or skipping search updates.
+2. Preflight available disk, RAM and expected duration. All probes use a dedicated
+   disposable directory and by default consume no more than the smaller of 2 GiB
+   or 10% of currently free disk space. Include projected indexes/history/build
+   outputs in that budget. Never use the owner's live store or change device,
+   power, antivirus or filesystem settings to improve a score.
+3. Use a staged matrix, NOT the Cartesian product. Screen candidates for capability
+   and correctness on 1k records first. Compare survivors using the common primary
+   profile below. Probe concurrency 1/8/64 with 10k x 1 KiB, payload sensitivity
+   with 10k x 16 KiB and 1k x 128 KiB, and scaling with 1M x 1 KiB only when the
+   preflight budget permits. Include bounded 32-page compilation, read-only,
+   50/50/write-heavy, hot-key and maintenance interference probes selectively when
+   they resolve a concrete bottleneck. Include mixed CJK/code and namespace/key
+   skew; preserve the actual distribution/seed. Do not generate 1M x 128 KiB.
+   Record omitted cases and their remaining risk rather than claiming all scale
+   tiers passed. Separate persistent IPC, CLI spawn and raw engine costs.
+4. For primary comparisons/finalist decisions, warm for 30 seconds, collect at
+   least 120 seconds per run and at least five repetitions. Short screening probes
+   may reject unsupported candidates but cannot establish final percentile claims. Benchmark runners report progress in place. Synchronize process
+   starts and include admission/queue time in end-to-end samples. Run offered-load
+   and saturation tests; use scheduled arrival times to avoid coordinated omission.
+5. Retain individual timestamped samples and outcome/cause categories; report
+   p50/p95/p99/max, throughput, failures/retries, backlog, RSS/working set, CPU,
+   cold startup, incremental index lag and write amplification. A maximum is not
+   p99. Do not pool incomparable workloads into one attractive number.
+6. Probe cold startup with documented cache conditions without globally flushing
+   caches or otherwise modifying the owner's machine. A process restart is not
+   a guaranteed cold filesystem cache. Test kill/restart at identified boundaries;
+   power-loss behavior requires separate evidence and is never inferred from kill.
+
+### Engineering target budgets
+
+These are chosen acceptance targets, not measurements or hardware guarantees.
+The primary profile is 100k records, 20 clients, 1 KiB bodies, 180 reads/s +
+20 durable writes/s, warmed and indexed. Also record the selected risk-driven probes and any scale limits above.
+
+| Measure | Target |
+| --- | --- |
+| Exact read end-to-end p99 through persistent IPC | <= 25 ms |
+| Lexical top-20 p99 through persistent IPC | <= 75 ms |
+| Durable single-record mutation end-to-end p99 | <= 100 ms |
+| Cold CLI process to complete exact result, broker already running | <= 250 ms p95 |
+| Idle whole service process tree | <= 256 MiB preferred; >512 MiB blocks default selection |
+| Idle CPU, ten-minute observation after quiescence | <0.5% of one core average; no continuous disk churn |
+| Derived index catch-up under primary profile | <=1 second p99; current reads still honor their consistency contract |
+| Durable correctness and isolation | Zero observed lost acknowledged commits, partial transactions or unauthorized results |
+
+If targets fail, preserve raw evidence, locate the bottleneck and compare eligible
+candidates/settings. Do not raise budgets silently. A documented resource tradeoff
+may be proposed, but cannot weaken correctness, authorization, durability or the
+owner's explicit workload. Record a blocked gate if no acceptable design exists.
+
+### Retrieval and agent-value evaluation
+
+Create a reviewed gold corpus with at least 100 queries covering Traditional
+Chinese single/two-character queries, extended ideographs, mixed-language strings,
+NFC variants, punctuation, `C++`, `snake_case`, camelCase and qualified identifiers.
+Require every mandatory exact-identifier/short-CJK fixture and measure lexical
+recall@20; initial target >=0.95 on the reviewed corpus. This target is meaningful
+only with preserved corpus/relevance judgments, not generated self-scoring.
+
+For ANN, compare recall against exact search over the same authorized set and
+report latency/memory tradeoffs. Evaluate hybrid against lexical-only and semantic-
+only. Measure actual model/token/tool calls and answer correctness in repeated
+research tasks; prohibit invented savings. Keep models unloaded during deterministic
+access. Agent behavior checks use fresh agents with raw tasks/fixtures rather than
+the intended answer.
+
+## Execution receipt
+
+### Foundation integration, 2026-12-07 (Asia/Taipei)
+
+The final integrated foundation was checked on Linux x86_64 with the already
+installed CPython 3.13.5. A fresh isolated verifier was prepared using
+`python -m dependencies.prepare_tools --destination <new_private_directory>`.
+No interpreter, Rust compiler, Cargo or other large toolchain was installed.
+The following commands ran with that verifier, from the repository root:
+
+| Command | Actual result |
+| --- | --- |
+| `python tools/resolve_sources.py --check` | Exit 0; complete source lock accepted offline |
+| `python tools/check_contracts.py` | Exit 0; schema, foundation manifest, Skill metadata and example bundle accepted; `runtime_verified: false` |
+| `python -m unittest discover -s tests -v` | Exit 0; all 26 conformance regression tests passed |
+| `python -m compileall -q tools tests dependencies` | Exit 0; no syntax diagnostics |
+| `python -m ruff format --check tools tests dependencies` | Exit 0; no formatting changes required |
+| `python -m ruff check tools tests dependencies` | Exit 0; no lint diagnostics |
+| `python -m mypy tools tests dependencies` | Exit 0; strict checking found no issues in four source files |
+
+The tests cover malformed JSON and Unicode, bounded input, exact digests and
+canonical binary encoding, forged/missing provenance, namespace mixing, identity
+collisions, classification downgrades, revision/head chronology, causal cycles,
+compilation inputs, withdrawals, detached preconditions and honest incomplete
+verification. They also verify that ordinary wiki cross-links may form cycles and
+that the checker is read-only. Passing these tests does not establish runtime
+authorization, current stored state, crash durability or retrieval performance.
+
+The verifier imported jsonschema, referencing, attrs, jsonschema-specifications
+and typing_extensions from the five exact main commits in
+`dependencies/source_lock.json`. Executed tools were Ruff 0.17.6 and mypy 2.4.1,
+with types-jsonschema 4.26.0.20261006, rpds-py 2026.9.1, librt 0.17.0 and
+ast-serialize 0.13.1. The complete 11-package wheel closure was resolved and
+hash-locked before execution. Its limited verification-only exception and
+restoration condition are recorded in `dependencies/readme.md`; these binaries
+are not claimed to be builds of the recorded main commits.
+
+The same commands are configured as actual Ubuntu and Windows CI steps. Workflow
+YAML and embedded Python were parsed, and both action pins were checked against
+the source lock. Hosted results belong to their exact GitHub commit/run; this
+local receipt does not assert a hosted result or native Windows execution.
+
+### Official Skill format validation
+
+The official `skills_ref.cli validate` command also passed for
+`skills/agent-knowledge-engine` on existing Python 3.13.5 with `-B -S -W error`:
+exit 0, `Valid skill`, and empty stderr. `-S` excluded installed site-packages;
+the complete pure-source dependency closure below was verified against upstream
+Git blobs and supplied through isolated source roots. No installed-package or
+wheel exception was needed for this supplementary check.
+
+| Component | Official development source | Exact executed commit |
+| --- | --- | --- |
+| Agent Skills reference validator | `agentskills/agentskills`, `main` | `83021e2be457a9b6679148719c1f6074f0ad975e` |
+| StrictYAML | `crdoconnor/strictyaml`, `master` | `dfd93f9740ebd5e7150029bc3d89ea102bcddf00` |
+| Click | `pallets/click`, `main` | `08b803cf32ceb2ae6a772c62d5da42757a897d44` |
+| python-dateutil | `dateutil/dateutil`, `master` | `261e2913961865300032cf30df1d59f4f0ff6f1a` |
+| tzdata | `python/tzdata`, `master` | `1158f714f6558a91b7a5efeefb6861fe89ac4dc9` |
+
+The command form was:
+
+```text
+PYTHONPATH=<isolated_source_roots> python -B -S -W error -m skills_ref.cli validate skills/agent-knowledge-engine
+```
+
+Git commit identity is authoritative: StrictYAML's upstream project version and
+module version literal disagree (1.7.3 versus 1.6.2), and that source was not
+patched. This check validates names/frontmatter/allowed metadata, not Skill
+behavior with a working knowledge engine. G09 remains pending.
+
+### Scope of completion
+
+The foundation is ready for implementation handoff. No `ake` runtime, broker,
+production database, embedding provider or native product package has been built
+or tested in this environment. G01-G10 remain explicit implementation gates.
+Historical benchmarks in research.md are recovered observations, not results of
+this qualification run. The original MIT license remains byte-identical, and the
+original main/development commits remain ancestors in Git history.

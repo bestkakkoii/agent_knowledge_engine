@@ -1,50 +1,50 @@
 # agent_knowledge_engine
 
-Local-first knowledge engine for any compatible agent. It stores raw evidence,
-exact facts, and compiled claims in one file. Retrieval is exact or lexical
-unless a caller explicitly asks for a strategy this build does not provide.
+A local-first, agent-agnostic knowledge engine foundation for durable technical
+knowledge, verified experience and incremental LLM Wiki maintenance.
 
-## Install
+**Status: foundation for implementation, not an installable knowledge engine.**
+The previous prototype was retired after a full audit found authorization,
+provenance and integrity defects. Its source remains in Git history. There is
+currently no production `ake` executable, storage backend or embedding service.
 
-Requires a Rust toolchain.
+## Intended behavior
 
-```bash
-cargo install --path .
-ake init
+- Preserve immutable raw evidence and explicit provenance.
+- Compile discoveries into durable, revised knowledge that future queries reuse.
+- Keep access authorization separate from where knowledge is applicable.
+- Support independent exact, lexical, compiled and optional semantic/RAG paths.
+- Handle contradictions, stale evidence, withdrawals and supersession explicitly.
+- Bound output, indexing work and concurrent operations for many independent agents.
+- Integrate through a native CLI and portable Skill, without a required MCP server,
+  proprietary agent API, GUI, embedding model or remote model provider.
+
+## What exists
+
+The repository contains a strict JSON Schema, a synthetic portable bundle,
+executable offline integrity checks, adversarial conformance tests, current
+primary-source research, a complete prototype audit, security and CLI contracts,
+quality configuration and an implementation-ready Grok handoff.
+
+With the documented verification dependencies available:
+
+```text
+python tools/check_contracts.py
+python -m unittest discover -s tests -v
+python tools/resolve_sources.py --check
 ```
 
-The store is created at `%LOCALAPPDATA%\agent_knowledge_engine` on Windows,
-`$XDG_DATA_HOME/agent_knowledge_engine` or `~/.local/share/agent_knowledge_engine`
-elsewhere. Set `AKE_HOME` to choose another directory. The program does not
-read credentials and does not send knowledge to a network service.
+These commands validate the foundation. They do not create a knowledge store or
+prove that a production storage implementation works. Dependency setup and exact
+verification status are recorded in [validation](docs/validation.md).
 
-## Use
+## Start here
 
-```bash
-ake ingest --kind evidence --body "Water boils at 100 C at sea level." --scope general
-ake ingest --kind fact --key science.water.boil_c --body "100" --scope general
-ake query --strategy exact --key science.water.boil_c
-ake query --strategy lexical --text "water boils"
-ake export --to backup.jsonl
-ake import --from backup.jsonl
-```
+Agents and contributors: [README_AI.md](README_AI.md).
+Implementation owner: [Grok handoff](docs/grok_handoff.md).
+Architecture and storage decision gates: [architecture](docs/architecture.md).
+The bundled [Skill](skills/agent-knowledge-engine/SKILL.md) is explicitly gated
+on a future verified runtime; it does not advertise nonexistent commands.
 
-A project directory may contain `.ake/project.json` with `id` and `name`.
-Records ingested with `--scope project` are visible only in that project.
-A miss and a hidden record return the same empty result.
-
-## Concurrency
-
-Many processes may open one store. Readers do not block the writer. Only one
-write transaction runs at a time. This build does not provide row-level
-multi-writer MVCC. Measured on one Windows host on 2026-12-06, eight processes
-writing short transactions through redb 5.0.1 finished near 214 transactions
-per second, with the slowest commit near 130 ms.
-
-## Status
-
-Windows is the validated development platform. Continuous integration also
-compiles and tests on Linux. Other operating systems are not claimed.
-
-Semantic retrieval returns `SemanticUnavailable`. Add it only when lexical
-retrieval is shown to be insufficient.
+The product is intended for public distribution. Repository visibility is an
+owner deployment decision and is not changed by this foundation. MIT licensed.

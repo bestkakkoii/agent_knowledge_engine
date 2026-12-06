@@ -1,17 +1,107 @@
-name: ci
+name: foundation
 
 on:
   push:
+    branches: [development, main]
   pull_request:
+    branches: [development, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foundation-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  foundation:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONWARNINGS: error
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked
+      - name: Check out the proposed foundation
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Select the newest installed cached CPython
+        id: installed_python
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          cache = Path(os.environ["RUNNER_TOOL_CACHE"]) / "Python"
+          candidates = []
+          for version_directory in cache.iterdir():
+              if not (version_directory / "x64.complete").is_file():
+                  continue
+              architecture = version_directory / "x64"
+              executable = architecture / ("python.exe" if os.name == "nt" else "bin/python")
+              if not executable.is_file():
+                  continue
+              result = subprocess.run(
+                  [str(executable), "-c", "import json,sys;print(json.dumps(list(sys.version_info)))"],
+                  check=True, capture_output=True, text=True, timeout=15,
+              )
+              version = json.loads(result.stdout)
+              rank = {"alpha": 0, "beta": 1, "candidate": 2, "final": 3}[version[3]]
+              key = (*version[:3], rank, version[4])
+              candidates.append((key, version_directory.name, str(executable)))
+          if not candidates:
+              raise RuntimeError("No complete installed x64 CPython cache; toolchain installation is not authorized")
+          _, selected, executable = max(candidates)
+          print(f"Selected installed interpreter: {selected} at {executable}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={selected}\n")
+
+      - name: Activate the selected cached interpreter
+        uses: actions/setup-python@5043d30437de73e5e7500b5c41676e0c30aa54f2
+        with:
+          python-version: ${{ steps.installed_python.outputs.version }}
+          architecture: x64
+          allow-prereleases: true
+          check-latest: false
+
+      - name: Check the source lock offline
+        run: python tools/resolve_sources.py --check
+
+      - name: Prepare exact source verification tools
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          print(sys.version)
+          subprocess.run([
+              sys.executable, "-m", "dependencies.prepare_tools",
+              "--destination", str(Path(os.environ["RUNNER_TEMP"]) / "ake_verification_tools"),
+              "--github-env",
+          ], check=True)
+
+      - name: Validate contracts and examples
+        run: python tools/check_contracts.py
+
+      - name: Exercise security and lifecycle conformance
+        run: python -m unittest discover -s tests -v
+
+      - name: Check Python syntax
+        run: python -m compileall -q tools tests dependencies
+
+      - name: Check formatting
+        run: python -m ruff format --check tools tests dependencies
+
+      - name: Check static diagnostics
+        run: python -m ruff check tools tests dependencies
+
+      - name: Check strict Python types
+        run: python -m mypy tools tests dependencies

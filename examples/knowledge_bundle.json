@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "object_type": "knowledge_bundle",
+  "namespace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "snapshot_generation": 1,
+  "exported_at": "2026-12-07T00:00:00Z",
+  "evidence": [
+    {
+      "schema_version": 1,
+      "object_type": "evidence",
+      "namespace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "evidence_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "classification": "restricted",
+      "body": "Synthetic observation: bounded queues apply backpressure. 佇列應有上限。",
+      "body_sha256": "dc2ce4aaa71f8e18a023fb3eceb54ecc70ce0041fd9d8f09b56d2f0304bcc889",
+      "media_type": "text/plain; charset=utf-8",
+      "source": {
+        "kind": "observation",
+        "uri": "urn:example:bounded_queue",
+        "captured_at": "2026-12-07T00:00:00Z",
+        "source_version": null
+      },
+      "created_at": "2026-12-07T00:00:00Z",
+      "encoding": "utf8"
+    }
+  ],
+  "revisions": [
+    {
+      "schema_version": 1,
+      "object_type": "revision",
+      "namespace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "record_id": "cccccccccccccccccccccccccccccccc",
+      "revision_id": "dddddddddddddddddddddddddddddddd",
+      "revision_number": 1,
+      "parent_revision_id": null,
+      "key": "engineering.bounded_queue",
+      "kind": "procedure",
+      "classification": "restricted",
+      "title": "Bounded queue observation",
+      "body": "Use a bounded queue and report overload explicitly. 此為合成測試資料。",
+      "body_sha256": "ccd1698b813df20fd8e8e361b3547fa306206ad6ea4dd60ee4e88e7b38a63ccc",
+      "compiled": true,
+      "lifecycle": "active",
+      "disputed": false,
+      "superseded_by": null,
+      "validation": {
+        "level": "unverified",
+        "checked_at": null,
+        "method": null
+      },
+      "applicability": {
+        "project_ids": [],
+        "platforms": [],
+        "components": [],
+        "assumptions": [
+          "Synthetic conformance fixture; no measured performance claim."
+        ],
+        "valid_from": null,
+        "valid_until": null
+      },
+      "citations": [
+        {
+          "evidence_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "sha256": "dc2ce4aaa71f8e18a023fb3eceb54ecc70ce0041fd9d8f09b56d2f0304bcc889",
+          "relation": "supports",
+          "locator": null
+        }
+      ],
+      "dependencies": [],
+      "created_at": "2026-12-07T00:00:00Z",
+      "change_reason": "Initial synthetic fixture.",
+      "compilation": {
+        "method": "agent",
+        "compiler_id": "synthetic_fixture",
+        "compiler_version": "fixture",
+        "job_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "rules_sha256": "ff796f50273312d9993dd410b23928c2d6c7dd0818822069bb3e198dcfd428f2",
+        "input_revisions": []
+      }
+    }
+  ],
+  "heads": [
+    {
+      "record_id": "cccccccccccccccccccccccccccccccc",
+      "revision_id": "dddddddddddddddddddddddddddddddd"
+    }
+  ],
+  "withdrawals": [],
+  "generation_epoch": "ffffffffffffffffffffffffffffffff"
+}
