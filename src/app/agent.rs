@@ -342,188 +342,217 @@ pub fn remember(
         Some(text) if !text.trim().is_empty() => text.trim().to_string(),
         _ => "Remembered by an agent.".to_string(),
     };
+    let unresolved = relative_links(&body);
     let caller = Caller::new(service, session, request_id);
-    service
-        .store
-        .write(store::request_deadline(service.deadline_ms), move |txn| {
-            let namespace_id = match namespace_of(&*txn, &space)? {
-                Some(id) => id,
-                None => create_space(txn, &caller.session, &space)?,
-            };
-            let mut dependencies = Vec::new();
-            let mut edges = BTreeSet::new();
-            for (relation, target) in &links {
-                let row = head_by_key(&*txn, &namespace_id, target)?
-                    .filter(|row| row.integer("eligible").ok() == Some(1))
-                    .ok_or_else(|| {
-                        invalid(
-                            "remember",
-                            format!("Linked page {target} does not exist. Remember it first."),
-                        )
-                    })?;
-                let record_id = row.text("record_id")?;
-                if edges.insert((relation.clone(), record_id.clone())) {
-                    dependencies.push(Value::object([
-                        ("record_id", Value::from(record_id)),
-                        ("revision_id", Value::from(row.text("head_revision_id")?)),
-                        ("relation", Value::from(relation.as_str())),
-                    ]));
-                }
-            }
-            let existing = head_by_key(&*txn, &namespace_id, &key)?;
-            let previous = existing.as_ref().map(document_of).transpose()?;
-            let field = |name: &str| previous.as_ref().and_then(|document| document.get(name));
-            let kind = match (kind, field("kind").and_then(Value::as_str)) {
-                (Some(kind), _) => kind,
-                (None, Some(kind)) => kind.to_string(),
-                (None, None) => "fact".to_string(),
-            };
-            let aliases = match &previous {
-                Some(document) if !aliases_stated => {
-                    aliases_of(document).into_iter().map(String::from).collect()
-                }
-                _ => aliases,
-            };
-            if let (false, Some(document)) = (links_stated, &previous) {
-                edges = edge_pairs(document);
-                dependencies = field("dependencies")
-                    .and_then(Value::as_array)
-                    .map(<[Value]>::to_vec)
-                    .unwrap_or_default();
-            }
-            let mut classification =
-                namespace_row(&*txn, &namespace_id)?.text("default_classification")?;
-            let (record_id, number, parent) = match (&existing, &previous) {
-                (Some(row), Some(document)) => {
-                    let unchanged = row.integer("eligible")? == 1
-                        && document.get("title").and_then(Value::as_str) == Some(title.as_str())
-                        && document.get("body").and_then(Value::as_str) == Some(body.as_str())
-                        && document.get("kind").and_then(Value::as_str) == Some(kind.as_str())
-                        && aliases_of(document) == aliases
-                        && edge_pairs(document) == edges;
-                    if unchanged {
-                        return Ok(receipt(
-                            &space,
-                            &key,
-                            row.integer("head_number")?,
-                            "unchanged",
-                        ));
+    let outcome =
+        service
+            .store
+            .write(store::request_deadline(service.deadline_ms), move |txn| {
+                let namespace_id = match namespace_of(&*txn, &space)? {
+                    Some(id) => id,
+                    None => create_space(txn, &caller.session, &space)?,
+                };
+                let mut dependencies = Vec::new();
+                let mut edges = BTreeSet::new();
+                for (relation, target) in &links {
+                    let row = head_by_key(&*txn, &namespace_id, target)?
+                        .filter(|row| row.integer("eligible").ok() == Some(1))
+                        .ok_or_else(|| {
+                            invalid(
+                                "remember",
+                                format!("Linked page {target} does not exist. Remember it first."),
+                            )
+                        })?;
+                    let record_id = row.text("record_id")?;
+                    if edges.insert((relation.clone(), record_id.clone())) {
+                        dependencies.push(Value::object([
+                            ("record_id", Value::from(record_id)),
+                            ("revision_id", Value::from(row.text("head_revision_id")?)),
+                            ("relation", Value::from(relation.as_str())),
+                        ]));
                     }
-                    let inherited = json::string_field(document, "classification", "remember")?;
-                    classification = domain::strongest(&classification, inherited)?.to_string();
+                }
+                let existing = head_by_key(&*txn, &namespace_id, &key)?;
+                let previous = existing.as_ref().map(document_of).transpose()?;
+                let field = |name: &str| previous.as_ref().and_then(|document| document.get(name));
+                let kind = match (kind, field("kind").and_then(Value::as_str)) {
+                    (Some(kind), _) => kind,
+                    (None, Some(kind)) => kind.to_string(),
+                    (None, None) => "fact".to_string(),
+                };
+                let aliases = match &previous {
+                    Some(document) if !aliases_stated => {
+                        aliases_of(document).into_iter().map(String::from).collect()
+                    }
+                    _ => aliases,
+                };
+                if let (false, Some(document)) = (links_stated, &previous) {
+                    edges = edge_pairs(document);
+                    dependencies = field("dependencies")
+                        .and_then(Value::as_array)
+                        .map(<[Value]>::to_vec)
+                        .unwrap_or_default();
+                }
+                let mut classification =
+                    namespace_row(&*txn, &namespace_id)?.text("default_classification")?;
+                let (record_id, number, parent) = match (&existing, &previous) {
+                    (Some(row), Some(document)) => {
+                        let unchanged = row.integer("eligible")? == 1
+                            && document.get("title").and_then(Value::as_str)
+                                == Some(title.as_str())
+                            && document.get("body").and_then(Value::as_str) == Some(body.as_str())
+                            && document.get("kind").and_then(Value::as_str) == Some(kind.as_str())
+                            && aliases_of(document) == aliases
+                            && edge_pairs(document) == edges;
+                        if unchanged {
+                            return Ok(receipt(
+                                &space,
+                                &key,
+                                row.integer("head_number")?,
+                                "unchanged",
+                            ));
+                        }
+                        let inherited = json::string_field(document, "classification", "remember")?;
+                        classification = domain::strongest(&classification, inherited)?.to_string();
+                        (
+                            row.text("record_id")?,
+                            row.integer("head_number")? + 1,
+                            Value::from(row.text("head_revision_id")?),
+                        )
+                    }
+                    _ => (random_id()?, 1, Value::Null),
+                };
+                let now = time_utc::now();
+                let digest = crypto::hex_encode(&crypto::sha256(body.as_bytes()));
+                let evidence_id = random_id()?;
+                let (source_kind, source_uri) = match &source {
+                    Some(uri) if uri.starts_with("http://") || uri.starts_with("https://") => {
+                        ("web", uri.clone())
+                    }
+                    Some(uri) => ("document", uri.clone()),
+                    None => ("observation", "urn:ake:agent".to_string()),
+                };
+                let evidence = Value::object([
+                    ("schema_version", Value::from(1)),
+                    ("object_type", Value::from("evidence")),
+                    ("namespace_id", Value::from(namespace_id.as_str())),
+                    ("evidence_id", Value::from(evidence_id.as_str())),
+                    ("classification", Value::from(classification.as_str())),
+                    ("body", Value::from(body.as_str())),
+                    ("body_sha256", Value::from(digest.as_str())),
+                    ("media_type", Value::from("text/markdown; charset=utf-8")),
                     (
-                        row.text("record_id")?,
-                        row.integer("head_number")? + 1,
-                        Value::from(row.text("head_revision_id")?),
-                    )
-                }
-                _ => (random_id()?, 1, Value::Null),
-            };
-            let now = time_utc::now();
-            let digest = crypto::hex_encode(&crypto::sha256(body.as_bytes()));
-            let evidence_id = random_id()?;
-            let (source_kind, source_uri) = match &source {
-                Some(uri) if uri.starts_with("http://") || uri.starts_with("https://") => {
-                    ("web", uri.clone())
-                }
-                Some(uri) => ("document", uri.clone()),
-                None => ("observation", "urn:ake:agent".to_string()),
-            };
-            let evidence = Value::object([
-                ("schema_version", Value::from(1)),
-                ("object_type", Value::from("evidence")),
-                ("namespace_id", Value::from(namespace_id.as_str())),
-                ("evidence_id", Value::from(evidence_id.as_str())),
-                ("classification", Value::from(classification.as_str())),
-                ("body", Value::from(body.as_str())),
-                ("body_sha256", Value::from(digest.as_str())),
-                ("media_type", Value::from("text/markdown; charset=utf-8")),
-                (
-                    "source",
-                    Value::object([
-                        ("kind", Value::from(source_kind)),
-                        ("uri", Value::from(source_uri)),
-                        ("captured_at", Value::from(now.as_str())),
-                        ("source_version", Value::Null),
-                    ]),
-                ),
-                ("created_at", Value::from(now.as_str())),
-                ("encoding", Value::from("utf8")),
-            ]);
-            let revision = Value::object([
-                ("schema_version", Value::from(1)),
-                ("object_type", Value::from("revision")),
-                ("namespace_id", Value::from(namespace_id.as_str())),
-                ("record_id", Value::from(record_id)),
-                ("revision_id", Value::from(random_id()?)),
-                ("revision_number", Value::from(number)),
-                ("parent_revision_id", parent),
-                ("key", Value::from(key.as_str())),
-                ("kind", Value::from(kind.as_str())),
-                ("classification", Value::from(classification.as_str())),
-                ("title", Value::from(title.as_str())),
-                ("body", Value::from(body.as_str())),
-                ("body_sha256", Value::from(digest.as_str())),
-                ("compiled", Value::Bool(false)),
-                ("lifecycle", Value::from("active")),
-                ("disputed", Value::Bool(false)),
-                (
-                    "validation",
-                    Value::object([
-                        ("level", Value::from("unverified")),
-                        ("checked_at", Value::Null),
-                        ("method", Value::Null),
-                    ]),
-                ),
-                (
-                    "applicability",
-                    Value::object([
-                        ("project_ids", Value::Array(Vec::new())),
-                        ("platforms", Value::Array(Vec::new())),
-                        ("components", Value::Array(Vec::new())),
-                        ("assumptions", Value::Array(Vec::new())),
-                        ("valid_from", Value::Null),
-                        ("valid_until", Value::Null),
-                    ]),
-                ),
-                (
-                    "citations",
-                    Value::Array(vec![Value::object([
-                        ("evidence_id", Value::from(evidence_id.as_str())),
-                        ("sha256", Value::from(digest.as_str())),
-                        ("relation", Value::from("supports")),
-                        ("locator", Value::Null),
-                    ])]),
-                ),
-                ("dependencies", Value::Array(dependencies)),
-                ("created_at", Value::from(now.as_str())),
-                ("change_reason", Value::from(reason.as_str())),
-                ("compilation", Value::Null),
-                (
-                    "aliases",
-                    Value::Array(
-                        aliases
-                            .iter()
-                            .map(|alias| Value::from(alias.as_str()))
-                            .collect(),
+                        "source",
+                        Value::object([
+                            ("kind", Value::from(source_kind)),
+                            ("uri", Value::from(source_uri)),
+                            ("captured_at", Value::from(now.as_str())),
+                            ("source_version", Value::Null),
+                        ]),
                     ),
-                ),
-            ]);
-            commit(
-                txn,
-                &caller,
-                "remember",
-                &namespace_id,
-                vec![evidence],
-                revision,
-            )?;
-            Ok(receipt(
-                &space,
-                &key,
-                number,
-                if number == 1 { "created" } else { "updated" },
-            ))
-        })
+                    ("created_at", Value::from(now.as_str())),
+                    ("encoding", Value::from("utf8")),
+                ]);
+                let revision = Value::object([
+                    ("schema_version", Value::from(1)),
+                    ("object_type", Value::from("revision")),
+                    ("namespace_id", Value::from(namespace_id.as_str())),
+                    ("record_id", Value::from(record_id)),
+                    ("revision_id", Value::from(random_id()?)),
+                    ("revision_number", Value::from(number)),
+                    ("parent_revision_id", parent),
+                    ("key", Value::from(key.as_str())),
+                    ("kind", Value::from(kind.as_str())),
+                    ("classification", Value::from(classification.as_str())),
+                    ("title", Value::from(title.as_str())),
+                    ("body", Value::from(body.as_str())),
+                    ("body_sha256", Value::from(digest.as_str())),
+                    ("compiled", Value::Bool(false)),
+                    ("lifecycle", Value::from("active")),
+                    ("disputed", Value::Bool(false)),
+                    (
+                        "validation",
+                        Value::object([
+                            ("level", Value::from("unverified")),
+                            ("checked_at", Value::Null),
+                            ("method", Value::Null),
+                        ]),
+                    ),
+                    (
+                        "applicability",
+                        Value::object([
+                            ("project_ids", Value::Array(Vec::new())),
+                            ("platforms", Value::Array(Vec::new())),
+                            ("components", Value::Array(Vec::new())),
+                            ("assumptions", Value::Array(Vec::new())),
+                            ("valid_from", Value::Null),
+                            ("valid_until", Value::Null),
+                        ]),
+                    ),
+                    (
+                        "citations",
+                        Value::Array(vec![Value::object([
+                            ("evidence_id", Value::from(evidence_id.as_str())),
+                            ("sha256", Value::from(digest.as_str())),
+                            ("relation", Value::from("supports")),
+                            ("locator", Value::Null),
+                        ])]),
+                    ),
+                    ("dependencies", Value::Array(dependencies)),
+                    ("created_at", Value::from(now.as_str())),
+                    ("change_reason", Value::from(reason.as_str())),
+                    ("compilation", Value::Null),
+                    (
+                        "aliases",
+                        Value::Array(
+                            aliases
+                                .iter()
+                                .map(|alias| Value::from(alias.as_str()))
+                                .collect(),
+                        ),
+                    ),
+                ]);
+                commit(
+                    txn,
+                    &caller,
+                    "remember",
+                    &namespace_id,
+                    vec![evidence],
+                    revision,
+                )?;
+                Ok(receipt(
+                    &space,
+                    &key,
+                    number,
+                    if number == 1 { "created" } else { "updated" },
+                ))
+            })?;
+    Ok(match outcome {
+        Value::Object(mut fields) if !unresolved.is_empty() => {
+            fields.push((
+                "unresolved_links".to_string(),
+                Value::Array(unresolved.into_iter().map(Value::from).collect()),
+            ));
+            Value::Object(fields)
+        }
+        outcome => outcome,
+    })
+}
+
+/// Link targets in a body that are relative to the file it was copied
+/// from. A page is read without that file, so they lead nowhere.
+fn relative_links(body: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (at, _) in body.match_indices("](") {
+        let rest = &body[at + 2..];
+        let target = rest.split([')', ' ']).next().unwrap_or("");
+        if (target.starts_with("../") || target.starts_with("./"))
+            && !found.iter().any(|seen| seen == target)
+        {
+            found.push(target.to_string());
+        }
+    }
+    found
 }
 
 fn receipt(space: &str, key: &str, revision: i64, status: &str) -> Value {

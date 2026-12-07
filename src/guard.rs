@@ -303,6 +303,9 @@ mod tests {
             "/home/agent/memory/feedback_review_style.md",
             "/home/agent/orca/chat-scratch/7230/report.md",
             "/data/claude_temp/session/notes.md",
+            // A test repository inside a session scratchpad, refused by a
+            // build of 2026-12-07 before scratchpads were exempt.
+            "/data/session/scratchpad/gitleaks_gate/agent_probe_A/notes.txt",
             "/repo/notes",
         ] {
             assert_eq!(stray(Path::new(path)), None, "{path}");

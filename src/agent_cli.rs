@@ -460,12 +460,22 @@ pub(crate) fn render(command: &str, value: &Value) -> String {
                 ));
             }
         }
-        _ => out.push_str(&format!(
-            "{} {} r{}\n",
-            field(value, "status"),
-            field(value, "key"),
-            value.get("revision").and_then(Value::as_i64).unwrap_or(0),
-        )),
+        _ => {
+            out.push_str(&format!(
+                "{} {} r{}\n",
+                field(value, "status"),
+                field(value, "key"),
+                value.get("revision").and_then(Value::as_i64).unwrap_or(0),
+            ));
+            let unresolved = items(value, "unresolved_links");
+            if let Some(first) = unresolved.first().and_then(Value::as_str) {
+                out.push_str(&format!(
+                    "note {} relative links, such as {first}, lead nowhere from the store. Write \
+                     the path in full or the key of a page, and write the page again.\n",
+                    unresolved.len(),
+                ));
+            }
+        }
     }
     out
 }

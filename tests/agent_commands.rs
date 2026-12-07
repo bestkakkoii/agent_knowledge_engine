@@ -139,6 +139,25 @@ fn a_page_is_written_updated_linked_listed_and_forgotten() {
     ];
     assert_eq!(machine.ok(&fsync), "created host.io.fsync r1\n");
     assert_eq!(machine.ok(&fsync), "unchanged host.io.fsync r1\n");
+    // A body copied from a file keeps links relative to that file, which
+    // lead nowhere from the store: the write is kept and the writer told.
+    let out = machine.ok(&[
+        "remember",
+        "host.io.sources",
+        "--title",
+        "Where the fsync figures come from",
+        "--body",
+        "Measured twice [C3](../sources.md#c3), see [run](./run.json) and [docs](https://example.org/a).",
+    ]);
+    let note = "created host.io.sources r1\nnote 2 relative links, such as ../sources.md#c3, \
+                lead nowhere";
+    assert!(out.starts_with(note), "{out}");
+    machine.ok(&[
+        "forget",
+        "host.io.sources",
+        "--reason",
+        "only shows the note",
+    ]);
 
     // The body comes from standard input and its heading becomes the title.
     let (code, out) = machine.run(
@@ -995,6 +1014,69 @@ The verifier interpreter with ruff and mypy is in the tools environment.
         "{out}"
     );
     assert!(!out.contains("description:"), "{out}");
+
+    // An edit of the file keeps the page in step with it, as the file
+    // reads once the edit is applied.
+    fs::create_dir_all(&memory).expect("memory");
+    fs::write(memory.join("verifier-python.md"), content).expect("file");
+    let edit = |edits: Value| {
+        let mut input = vec![("file_path", path_value(&memory.join("verifier-python.md")))];
+        let tool = match edits {
+            Value::Array(_) => {
+                input.push(("edits", edits));
+                "MultiEdit"
+            }
+            edit => {
+                input.push(("old_string", edit.get("old").cloned().expect("old")));
+                input.push(("new_string", edit.get("new").cloned().expect("new")));
+                "Edit"
+            }
+        };
+        machine.hook([
+            ("hook_event_name", Value::from("PreToolUse")),
+            ("tool_name", Value::from(tool)),
+            (
+                "tool_input",
+                Value::Object(
+                    input
+                        .into_iter()
+                        .map(|(name, value)| (name.to_string(), value))
+                        .collect(),
+                ),
+            ),
+            ("cwd", path_value(&place)),
+        ])
+    };
+    let pair = |old: &str, new: &str| {
+        Value::object([("old", Value::from(old)), ("new", Value::from(new))])
+    };
+    assert_eq!(edit(pair("tools environment", "verifier environment")), "");
+    let page = || machine.ok(&["recall", "where is the interpreter that has ruff and mypy"]);
+    let out = page();
+    assert!(out.contains("in the verifier environment."), "{out}");
+    assert!(
+        out.contains("Where the verifier interpreter lives"),
+        "{out}"
+    );
+    // An edit that does not apply changes nothing, as the tool fails too.
+    edit(pair("not in the file", "anything"));
+    assert!(page().contains("in the verifier environment."));
+    let both = Value::Array(vec![
+        Value::object([
+            ("old_string", Value::from("tools environment")),
+            ("new_string", Value::from("cached environment")),
+        ]),
+        Value::object([
+            ("old_string", Value::from("ruff and mypy")),
+            ("new_string", Value::from("ruff, mypy and pytest")),
+        ]),
+    ]);
+    edit(both);
+    let out = page();
+    assert!(
+        out.contains("ruff, mypy and pytest is in the cached environment."),
+        "{out}"
+    );
 
     // A project's own directory of that name is the project's.
     let own = place.join("memory").join("design.md");

@@ -1254,14 +1254,25 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
+    /// A directory of one test, removed when the test ends, pass or fail.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Declare the guard before the store, so the store closes first.
+    fn scratch(name: &str) -> (Scratch, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "ake-store-{name}-{}-{}",
             std::process::id(),
             crypto::random_id().expect("id")
         ));
         std::fs::create_dir_all(&dir).expect("scratch");
-        dir.join("store")
+        let path = dir.join("store");
+        (Scratch(dir), path)
     }
 
     fn soon() -> Instant {
@@ -1294,7 +1305,7 @@ mod tests {
 
     #[test]
     fn failed_job_changes_nothing_and_later_jobs_see_earlier_ones() {
-        let path = scratch("group");
+        let (_scratch, path) = scratch("group");
         let store = Store::create(&path).expect("create");
         store
             .write(soon(), |txn| txn.put(&record("ns", "one", "k1")))
@@ -1323,7 +1334,7 @@ mod tests {
 
     #[test]
     fn index_follows_a_changed_column_and_a_delete() {
-        let path = scratch("index");
+        let (_scratch, path) = scratch("index");
         let store = Store::create(&path).expect("create");
         store
             .write(soon(), |txn| {
@@ -1357,7 +1368,7 @@ mod tests {
 
     #[test]
     fn postings_keep_document_frequency_exact() {
-        let path = scratch("postings");
+        let (_scratch, path) = scratch("postings");
         let store = Store::create(&path).expect("create");
         store
             .write(soon(), |txn| {
@@ -1380,7 +1391,7 @@ mod tests {
 
     #[test]
     fn committed_rows_survive_reopen() {
-        let path = scratch("reopen");
+        let (_scratch, path) = scratch("reopen");
         let store = Store::create(&path).expect("create");
         store
             .write(soon(), |txn| {

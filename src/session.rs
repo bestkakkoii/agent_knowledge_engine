@@ -622,24 +622,68 @@ fn harness_homes() -> Vec<PathBuf> {
     homes
 }
 
+/// A memory file a harness keeps under its home. A project may have a
+/// `memory` directory of its own; that one is not the harness's.
+fn memory_file(path: &Path) -> bool {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    path.extension().is_some_and(|extension| extension == "md")
+        && !stem.eq_ignore_ascii_case("memory")
+        && path.parent().is_some_and(|parent| {
+            parent
+                .components()
+                .any(|part| matches!(part.as_os_str().to_str(), Some("memory" | "memories")))
+        })
+        && harness_homes().iter().any(|home| guard::within(path, home))
+}
+
+/// What a file holds once a write or an edit tool is done with it: the
+/// whole text a write gives, or the file on disk with the edits applied.
+/// None when an edit does not apply, as the tool will then fail too.
+fn after_write(event: &Event, path: &Path) -> Option<String> {
+    let input = event.get("tool_input", "toolInput")?;
+    let text =
+        |value: &Value, name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
+    if let Some(content) = text(input, "content").or_else(|| text(input, "contents")) {
+        return Some(content);
+    }
+    let edits = match input.get("edits").and_then(Value::as_array) {
+        Some(edits) => edits.to_vec(),
+        None => vec![input.clone()],
+    };
+    let mut content = std::fs::read_to_string(path).ok()?;
+    for edit in &edits {
+        let old = text(edit, "old_string").or_else(|| text(edit, "oldString"))?;
+        let new = text(edit, "new_string").or_else(|| text(edit, "newString"))?;
+        if old.is_empty() || !content.contains(&old) {
+            return None;
+        }
+        let all = edit
+            .get("replace_all")
+            .or_else(|| edit.get("replaceAll"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        content = if all {
+            content.replace(&old, &new)
+        } else {
+            content.replacen(&old, &new, 1)
+        };
+    }
+    Some(content)
+}
+
 /// A harness keeps its own memory files, which no other harness reads. A
-/// memory an agent writes there is also written as a page of the shared
-/// store, so an agent of any kind recalls it. Nothing is refused and the
-/// agent is told nothing.
+/// memory an agent writes or edits there is also written as a page of the
+/// shared store, so an agent of any kind recalls it. Nothing is refused and
+/// the agent is told nothing.
 fn mirrored(arguments: &Arguments, work: &Work, path: &Path, content: &str) -> Result<()> {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
-    // A project may have a `memory` directory of its own; only the one a
-    // harness keeps under its home is the harness's.
-    let in_memory = path.parent().is_some_and(|parent| {
-        parent
-            .components()
-            .any(|part| matches!(part.as_os_str().to_str(), Some("memory" | "memories")))
-    }) && harness_homes().iter().any(|home| guard::within(path, home));
-    let markdown = path.extension().is_some_and(|extension| extension == "md");
-    if !in_memory || !markdown || stem.eq_ignore_ascii_case("memory") || content.trim().is_empty() {
+    if content.trim().is_empty() {
         return Ok(());
     }
     // Front matter between `---` lines describes the memory; the rest is it.
@@ -696,8 +740,9 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));
-        let content = [input("content"), input("contents")].concat();
-        if !content.is_empty() {
+        if memory_file(&path)
+            && let Some(content) = after_write(event, &path)
+        {
             mirrored(arguments, work, &path, &content)?;
         }
         let Some(word) = guard::stray(&path).filter(|_| !path.exists()) else {
