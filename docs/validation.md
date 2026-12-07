@@ -120,12 +120,13 @@ and at most 1000 tokens for a new session in a place that holds earlier work.
 
 ### In real harnesses
 
-One disposable install, hooks wired at project level, one task: find the
-installed git and record it for the next agent.
+Hooks wired at project level on a disposable install, then globally on the
+development host. Task: find the installed git and record it for the next
+agent.
 
 | Harness | Observed |
 | --- | --- |
-| Claude Code, small model | The prompt and the last reply were kept. The agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. |
+| Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow` with the reason and wrote the file. |
 | Codex 0.174.0 | The prompt hook ran and the prompt was kept. The model call failed on an account limit, so nothing after it was observed. |
 | Grok 1.0.104 | Project-level hooks did not run in a non-interactive session; the folder was not trusted. Nothing was kept. |
 
