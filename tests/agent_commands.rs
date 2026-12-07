@@ -705,6 +705,92 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
 }
 
 #[test]
+fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
+    let machine = Machine::new();
+    let (place, _) = machine.place();
+    machine.ok(&[
+        "remember",
+        "host.io.fsync",
+        "--title",
+        "Cost of a durable write on this host",
+        "--body",
+        "A 4 KiB append plus flush takes about 2.6 ms on the NVMe drive.",
+    ]);
+    // Work an agent of another harness left in the place.
+    machine.hook([
+        ("hook_event_name", Value::from("UserPromptSubmit")),
+        (
+            "prompt",
+            Value::from("Use the staging database for every migration test."),
+        ),
+        ("cwd", path_value(&place)),
+    ]);
+    let grok = |event: &str, session: &str, name: &str, field: Value| {
+        machine.hook([
+            ("hookEventName", Value::from(event)),
+            ("sessionId", Value::from(session)),
+            ("cwd", path_value(&place)),
+            (name, field),
+        ])
+    };
+    let tool = |session: &str, tool: &str, input: Value| {
+        machine.hook([
+            ("hookEventName", Value::from("pre_tool_use")),
+            ("sessionId", Value::from(session)),
+            ("cwd", path_value(&place)),
+            ("toolName", Value::from(tool)),
+            ("toolInput", input),
+        ])
+    };
+    let read = |session: &str| {
+        tool(
+            session,
+            "read_file",
+            Value::object([("target_file", Value::from("Cargo.toml"))]),
+        )
+    };
+    let question = "How long does a durable write with a flush take on the NVMe drive?";
+
+    // Grok drops what these two hooks print, so they print nothing.
+    assert_eq!(
+        grok("session_start", "one", "source", Value::from("new")),
+        ""
+    );
+    assert_eq!(
+        grok("user_prompt_submit", "one", "prompt", Value::from(question)),
+        ""
+    );
+    // Another session is not told what waits for this one.
+    assert_eq!(read("two"), "");
+    let out = read("one");
+    let told = json::parse(out.trim().as_bytes()).expect("json");
+    let told = told
+        .get("hookSpecificOutput")
+        .and_then(|output| output.get("additionalContext"))
+        .and_then(Value::as_str)
+        .expect("context");
+    assert!(told.contains("Use the staging database"), "{told}");
+    assert!(told.contains("host.io.fsync"), "{told}");
+    // It is said once.
+    assert_eq!(read("one"), "");
+
+    // A turn that ends without a tool call leaves nothing for the next.
+    grok("user_prompt_submit", "one", "prompt", Value::from(question));
+    grok(
+        "stop",
+        "one",
+        "lastAssistantMessage",
+        Value::from("About 2.6 ms."),
+    );
+    assert_eq!(read("one"), "");
+
+    // With every tool call passing through, one that only searches for a
+    // name is not a write.
+    let searched = Value::object([("path", path_value(&place.join("NOTES.md")))]);
+    assert_eq!(tool("one", "grep", searched), "");
+}
+
+#[test]
 fn a_memory_one_harness_keeps_is_recalled_by_every_agent() {
     let machine = Machine::new();
     let (place, _) = machine.place();

@@ -69,12 +69,14 @@ HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
             "Stop": None,
         },
     ),
-    # Grok gives a session no context from SessionStart; it records and guards.
+    # Grok drops what a session-start hook or a prompt hook prints, so both
+    # leave it for the next tool call, whichever tool that is.
     "grok": (
         "hooks/ake.json",
         {
-            "PreToolUse": "Write|Edit|MultiEdit|Bash|run_terminal_command",
+            "PreToolUse": None,
             "UserPromptSubmit": None,
+            "SessionStart": None,
             "PostCompact": None,
             "Stop": None,
         },

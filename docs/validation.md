@@ -32,7 +32,9 @@ command, a patch and a Grok-shaped event, with every way out inside the 256
 characters Grok shows of a refusal, and let through once allowed; the
 user's prompts, a compaction summary and a last reply given to the next
 session of the same place, and kept out of recall; a harness memory file
-recalled as a page; a prompt answered with the page that bears on it and an
+recalled as a page; earlier work and page hints given to a Grok session at
+its next tool call, once, and to no other session; an allowance refused for
+a whole place of work; a prompt answered with the page that bears on it and an
 unrelated one with nothing; a prompt reported twice kept once and a task
 notice of the harness not kept.
 
@@ -135,7 +137,26 @@ agent.
 | --- | --- |
 | Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow` with the reason and wrote the file. |
 | Codex 0.174.0 | The prompt hook ran and the prompt was kept. The model call failed on an account limit, so nothing after it was observed. |
-| Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
+| Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | Asked a question one page answers, it was given the page's key at its first tool call, read the page and answered from it. The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
+
+### With the store and with an empty one
+
+One question per row, asked once in a new headless session; the answer was
+in one page of the store, written the same day by another agent. "Empty"
+is the same install pointed at a store with no pages. One run each: the
+size of the gap is an indication, not a statistic.
+
+| Agent, question | Store | Turns | Cost | Time | Answer |
+| --- | --- | --- | --- | --- | --- |
+| Grok 1.0.104 (`grok-4.7-build-fast`): why a hook refusal is cut and a hook call takes 0.5 s | filled | 3 | $0.27 | 14 s | correct, cites the page |
+| same | empty | 17 | $1.91 | 68 s | correct, found in this repository's documents, which lay above its directory |
+| Claude Code, small model: how to register a Codex hook that refuses a file | filled | 2 | $0.006 | 9 s | correct, with this host's paths, cites the page |
+| same | empty | 3 | $0.024 | 42 s | from the web; this host's paths missing |
+
+The first Grok run with the filled store took 10 turns and $0.86: the agent
+read the page and then searched the documentation to confirm it, because
+the Skill said to confirm what goes stale. The Skill now says a page is used
+as it stands, and the row above is the run after that change.
 
 ## Not measured
 
@@ -150,8 +171,9 @@ agent.
 - How often the stray-document rule refuses a file a project needs, and how
   often an agent then uses `ake allow` correctly.
 - Hook latency inside Codex, and a Grok session that is not headless.
-- Token savings, time and files left on disk in real sessions, against the
-  same tasks done without the engine. This comparison is the acceptance bar.
+- The comparison above on tasks that change files, over many runs, and
+  with the agent choosing by itself what to remember. Files left on disk
+  with and without the engine.
 
 ## Open gaps
 
@@ -174,7 +196,7 @@ agent.
 | A harness memory file is mirrored when it is written whole, not when it is edited, and the page stays when the file is deleted. Only a `memory` directory under a harness home counts. | `src/session.rs` `mirrored` |
 | Each prompt of the user is a page in the `work` space and none is ever removed, also when the directory of the place is gone. Text an orchestrator injects as a prompt is kept like a prompt. | `src/session.rs` `prompted` |
 | Work is keyed by place: two agents working in one directory at once share one record of it. | `src/session.rs` |
-| Grok discards what a prompt hook or a session-start hook prints, so a Grok session is given neither earlier work nor page hints; a tool-call hook could carry them and does not. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | harness limits; `src/session.rs` |
+| Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | harness limits; `src/session.rs` `hook` |
 | Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. The prompt is then kept once; whether Grok runs the tool-call hook once or twice there is not observed. | `tools/install.py` |
 | Machine-bound paths in a page are not checked when the page is shown. | not built |
 | The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | `tools/install.py` |

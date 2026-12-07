@@ -43,6 +43,9 @@ const REPEATED: u64 = 10;
 /// How far above a file an allowed directory is looked for: the file, its
 /// directory and six more.
 const ALLOWED_ABOVE: usize = 8;
+/// What the name of a tool that can create a file holds: `Write`,
+/// `MultiEdit`, `search_replace`, `create_file`.
+const WRITERS: &[&str] = &["write", "edit", "replace", "create"];
 /// Pages named to the agent beside a prompt.
 const HINTS: usize = 4;
 
@@ -423,14 +426,96 @@ fn hook(arguments: &Arguments) -> Result<String> {
         cwd => PathBuf::from(cwd),
     };
     let work = Work::at(&directory, arguments.flag("--work"));
-    match event.name().as_str() {
-        "pretooluse" => guarded(arguments, &event, &directory, &work),
-        "userpromptsubmit" => prompted(&Engine::open(arguments)?, &work, &event),
+    let name = event.name();
+    let text = answer(arguments, &event, &directory, &work, &name)?;
+    if !event.camel {
+        return Ok(text);
+    }
+    // Grok discards what a session-start hook or a prompt hook prints, and
+    // gives a model what a tool-call hook returns as context. What those
+    // two have to say waits in a page for the next tool call of the session.
+    let part = |part: &str| {
+        let session = guard::slug(event.text("session_id", "sessionId"));
+        format!("pending.{session}.{part}")
+    };
+    match name.as_str() {
+        "sessionstart" | "userpromptsubmit" => {
+            let part = part(if name == "sessionstart" {
+                "start"
+            } else {
+                "prompt"
+            });
+            keep(
+                &Engine::open(arguments)?,
+                &work,
+                &part,
+                "Context for the next tool call",
+                &text,
+            )?;
+            Ok(String::new())
+        }
+        "pretooluse" if text.is_empty() => {
+            let waiting = waiting(arguments, &work, [part("start"), part("prompt")])?;
+            if waiting.is_empty() {
+                return Ok(waiting);
+            }
+            Ok(Value::object([(
+                "hookSpecificOutput",
+                Value::object([
+                    ("hookEventName", Value::from("PreToolUse")),
+                    ("additionalContext", Value::from(waiting)),
+                ]),
+            )])
+            .canonical())
+        }
+        // A turn that called no tool leaves nothing for the next one.
+        "stop" => waiting(arguments, &work, [part("start"), part("prompt")]).map(|_| text),
+        _ => Ok(text),
+    }
+}
+
+/// Take what waits for a session out of the store.
+fn waiting(arguments: &Arguments, work: &Work, parts: [String; 2]) -> Result<String> {
+    let engine = Engine::open(arguments)?;
+    let keys = parts.map(|part| Value::from(work.page(&part)));
+    let found = engine.ask(
+        "get",
+        &Value::object([
+            ("space", Value::from(SPACE)),
+            ("keys", Value::Array(keys.to_vec())),
+        ]),
+    )?;
+    let mut text = Vec::new();
+    for page in found.iter().flat_map(|found| items(found, "pages")) {
+        text.push(field(page, "text").to_string());
+        engine.ask(
+            "forget",
+            &Value::object([
+                ("space", Value::from(SPACE)),
+                ("key", Value::from(field(page, "key"))),
+                ("reason", Value::from("given to the session")),
+            ]),
+        )?;
+    }
+    Ok(text.join("\n"))
+}
+
+/// What the engine has to say to the agent at one event.
+fn answer(
+    arguments: &Arguments,
+    event: &Event,
+    directory: &Path,
+    work: &Work,
+    name: &str,
+) -> Result<String> {
+    match name {
+        "pretooluse" => guarded(arguments, event, directory, work),
+        "userpromptsubmit" => prompted(&Engine::open(arguments)?, work, event),
         "postcompact" => {
             let summary = event.text("compact_summary", "compactSummary");
             keep(
                 &Engine::open(arguments)?,
-                &work,
+                work,
                 "summary",
                 "Context before a compaction",
                 summary,
@@ -439,18 +524,12 @@ fn hook(arguments: &Arguments) -> Result<String> {
         }
         "stop" => {
             let reply = event.text("last_assistant_message", "lastAssistantMessage");
-            keep(
-                &Engine::open(arguments)?,
-                &work,
-                "last",
-                "Last reply",
-                reply,
-            )?;
+            keep(&Engine::open(arguments)?, work, "last", "Last reply", reply)?;
             Ok(String::new())
         }
         "sessionstart" => {
             let engine = Engine::open(arguments)?;
-            let text = resume(&engine, &work, SESSION)?;
+            let text = resume(&engine, work, SESSION)?;
             // A context that was only compacted, resumed or forked still
             // holds the work; one line says where the rest is.
             Ok(match event.text("source", "source") {
@@ -556,16 +635,19 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
             .unwrap_or("")
     };
     // Harnesses name their tools differently; what a tool was given says
-    // what it is. A tool that reads creates nothing.
+    // what it is. A tool that only reads or searches creates nothing.
     let tool = event.text("tool_name", "toolName");
     let targets = if tool == "apply_patch" {
         guard::added_by(input("command"))
     } else if !input("command").is_empty() {
         guard::written_by(input("command"))
-    } else if tool.to_ascii_lowercase().contains("read") {
-        Vec::new()
-    } else {
+    } else if WRITERS
+        .iter()
+        .any(|word| tool.to_ascii_lowercase().contains(word))
+    {
         vec![input("file_path").to_string(), input("path").to_string()]
+    } else {
+        Vec::new()
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));

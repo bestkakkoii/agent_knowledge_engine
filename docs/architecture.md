@@ -62,6 +62,12 @@ event as JSON, and the engine answers where the agent is:
 `src/guard.rs` holds the name rules and reads no store, so the check costs a
 process start. A hook that fails lets the agent continue.
 
+Grok drops what a prompt hook or a session-start hook prints and gives a
+model what a tool-call hook returns as context. For Grok those two hooks
+leave their text in a page of the `work` space named by the session, and
+the session's next tool call takes it out and returns it. A turn that ends
+without a tool call removes it.
+
 ## Work that outlives its agent
 
 Agents are compacted, restarted, replaced and switched to other models. What
