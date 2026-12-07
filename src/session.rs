@@ -202,7 +202,7 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
                      Allow the file, or a directory inside the place.",
                 ));
             }
-            if guard::stray(&path).is_some() && guard::outside(&path) {
+            if guard::knowledge(&path) {
                 return Err(invalid(
                     "cli",
                     "That name is knowledge and the path is outside any repository: no \
@@ -771,7 +771,7 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
         let engine = Engine::open(arguments)?;
         // Named as knowledge and outside every repository, it is knowledge
         // whoever asked for the file: no allowance lets it through.
-        let knowledge = word.is_some() && outside;
+        let knowledge = guard::knowledge(&path);
         // Otherwise the file, or a directory it lies in, may have been
         // allowed. Without an engine to ask, the file is let through.
         if !knowledge {

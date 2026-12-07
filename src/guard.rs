@@ -106,23 +106,43 @@ pub fn stray(path: &Path) -> Option<&'static str> {
     })
 }
 
-/// Whether a new prose file lies outside every repository, whatever its
-/// name: a document there, such as one in a build output directory or an
-/// agent's home, is found by no one who looks in a project and by no other
-/// agent. A log is what a program writes, and a project's conventional
-/// files may come before its repository.
+/// Whether a new document lies outside every repository, whatever its name:
+/// a document there, such as one in a build output directory or an agent's
+/// home, is found by no one who looks in a project and by no other agent.
+/// A `.log` or `.txt` file there is taken for what a program writes (results
+/// of a run), and a project's conventional files may come before its
+/// repository.
 pub fn outside(path: &Path) -> bool {
-    outside_of(path, |directory| directory.join(".git").exists())
+    outside_of(path, repository)
 }
 
 fn outside_of(path: &Path, repository: impl Fn(&Path) -> bool) -> bool {
-    let prose = extension_of(path)
-        .is_some_and(|extension| PROSE.contains(&extension.as_str()) && extension != "log");
+    let document = extension_of(path).is_some_and(|extension| {
+        PROSE.contains(&extension.as_str()) && !matches!(extension.as_str(), "log" | "txt")
+    });
     let conventional = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| CONVENTIONAL.contains(&stem.to_ascii_lowercase().as_str()));
-    prose && !conventional && !exempt(path) && !path.ancestors().skip(1).any(repository)
+    document && !conventional && beyond_of(path, repository)
+}
+
+/// Whether a new file is prose named as knowledge (notes, a report,
+/// findings) and lies outside every repository and the places a harness or
+/// a temporary directory owns: such a file is never let through, whoever
+/// asked for it. A data file of that name may be a program's output.
+pub fn knowledge(path: &Path) -> bool {
+    extension_of(path).is_some_and(|extension| PROSE.contains(&extension.as_str()))
+        && stray(path).is_some()
+        && beyond_of(path, repository)
+}
+
+fn beyond_of(path: &Path, repository: impl Fn(&Path) -> bool) -> bool {
+    !exempt(path) && !path.ancestors().skip(1).any(repository)
+}
+
+fn repository(directory: &Path) -> bool {
+    directory.join(".git").exists()
 }
 
 fn extension_of(path: &Path) -> Option<String> {
@@ -389,7 +409,9 @@ pub fn slug(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{added_by, outside_of, patched_by, stray, work_key, written_by};
+    use super::{
+        added_by, beyond_of, knowledge, outside_of, patched_by, stray, work_key, written_by,
+    };
     use std::path::Path;
 
     #[test]
@@ -438,10 +460,18 @@ mod tests {
         for path in [
             "/output/BlueCgHP/merge_ready/notes-for-review.md",
             "/home/agent/bot/console-layout.md",
-            "/output/result.txt",
         ] {
             assert!(outside_of(Path::new(path), repository), "{path}");
         }
+        // Run results are data; a knowledge name there is caught by name.
+        assert!(!outside_of(Path::new("/output/result.txt"), repository));
+        assert!(knowledge(Path::new("/ake-guard-none/output/findings.txt")));
+        assert!(!knowledge(Path::new("/ake-guard-none/output/report.json")));
+        assert!(!knowledge(Path::new("/ake-guard-none/output/result.txt")));
+        assert!(!beyond_of(
+            Path::new("/work/project/findings.txt"),
+            repository
+        ));
         for path in [
             "/work/project/docs/console-layout.md",
             "/work/project/sub/dir/anything.txt",

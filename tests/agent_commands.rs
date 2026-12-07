@@ -113,6 +113,36 @@ impl Machine {
     }
 }
 
+/// A repository at a path no rule exempts, so the in-repository cases hold
+/// wherever this checkout lives (a checkout under a scratch or temp folder
+/// is exempt as a whole). Only empty directories are made and removed.
+struct Repository(PathBuf);
+
+impl Repository {
+    fn new() -> Self {
+        let base = if cfg!(windows) {
+            PathBuf::from(r"C:\")
+        } else {
+            PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+        };
+        let root = base.join(format!("ake-guard-{}", std::process::id()));
+        fs::create_dir_all(root.join("repo").join(".git")).expect("repository");
+        Self(root)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("repo")
+    }
+}
+
+impl Drop for Repository {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(self.path().join(".git"));
+        let _ = fs::remove_dir(self.path());
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
 impl Drop for Machine {
     fn drop(&mut self) {
         let _ = self.run(&["serve", "stop"], None);
@@ -672,7 +702,8 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         out.contains("\"deny\"") && out.contains("outside any repository"),
         "{out}"
     );
-    let ours = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repository = Repository::new();
+    let ours = repository.path();
     assert_eq!(write(&ours.join("docs").join("console-layout.md")), "");
     assert!(write(&ours.join("docs").join("package.md")).contains("\"deny\""));
 
@@ -707,7 +738,7 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
             .expect("reason");
         reason.chars().take(256).collect::<String>()
     };
-    let shown = grok(ours, "echo x > docs/report.md");
+    let shown = grok(&ours, "echo x > docs/report.md");
     for needed in ["ake remember", "ake handoff", "ake allow", "write it again"] {
         assert!(shown.contains(needed), "{needed}: {shown}");
     }

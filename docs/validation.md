@@ -217,6 +217,20 @@ as it stands, and the row above is the run after that change.
   choosing by itself what to remember. How often an agent repeats in a
   project document what a page already holds.
 
+## Where the document rule lands on this host
+
+Measured by the merge expert with `ake hook` write events on 1dfa9d8,
+2026-12-07; the `.txt` row changed after it.
+
+| New file | Result | Decision, and what the owner does |
+| --- | --- | --- |
+| `<output dir>\<project>\merge_ready_development\package_new.md` | refused, never allowable | Intended. Merge bodies go by `--body-file -` or the session temp dir; the merge-expert skill says so. |
+| `<output dir>\<study>\results\raw\run_new.txt` | let through | `.txt` and `.log` outside a repository are taken for run results (1,727 such files there); a `.txt` named as knowledge (`findings.txt`) is still refused and never allowable. |
+| `<host governance dir>\new_policy.md` | refused, allowable | Host policy is written rarely and by its owner, who allows the directory once (`ake allow <host governance dir> --reason ...`); the record says who did. |
+| `<bot home>\items_new.md` | refused, allowable | Intended. A bot keeps knowledge as pages; only its `MEMORY.md` and memory topic files belong in its home, and those are mirrored into the store. |
+| a `.log` in `<output dir>`; a body file in a session scratchpad; a file under `<installed skills dir>`; `<archive dir>\...\README_new.txt`; a bot's `memory\new_fact.md`; `docs\new-design.md` in a repository | let through | Outputs, scratch, installed skills, archives, bot memory and project documents. |
+| `docs\new_plan.md` in a repository | refused by name, allowable | A plan is a page; a project that ships plans allows its directory. |
+
 ## Open gaps
 
 | Gap | Location |

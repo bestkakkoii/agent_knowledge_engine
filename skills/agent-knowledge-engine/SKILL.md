@@ -114,8 +114,9 @@ command to use instead:
   `report`, `summary`, `findings`, `plan`, `handoff`, `draft`, `package` and
   the like);
 - outside every repository (a build output directory, a home or bot
-  directory), any new prose file (`.md`, `.txt` and the like) but a README-type
-  file or a log.
+  directory), any new document (`.md` and the like) but a README-type file;
+  `.txt` and `.log` there are taken for a program's output unless named as
+  knowledge.
 
 A report, notes, findings or a plan stay pages when a spec or another agent
 asks for them as a file: write the pages and answer with their keys. Outside
