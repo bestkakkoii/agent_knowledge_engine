@@ -705,6 +705,56 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
 }
 
 #[test]
+fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
+    let machine = Machine::new();
+    let page = |key: &str, body: &str, more: &[&str]| {
+        let mut args = vec!["remember", key, "--title", key, "--body", body];
+        args.extend_from_slice(more);
+        machine.run(&args, None)
+    };
+    assert_eq!(page("art.identity", "One light palette.", &[]).0, 0);
+    let stated = [
+        "--kind",
+        "experience",
+        "--alias",
+        "traps",
+        "--link",
+        "depends_on:art.identity",
+    ];
+    let (_, out) = page("art.pitfalls", "The README promises a dark mode.", &stated);
+    assert_eq!(out, "created art.pitfalls r1\n");
+
+    // Restating the link on an update is no cycle.
+    let (code, out) = page("art.pitfalls", "The code removed the dark mode.", &stated);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.ends_with("art.pitfalls r2\n"), "{out}");
+
+    // An update that states a body alone keeps kind, alias and link.
+    let (code, out) = page("art.pitfalls", "Two copies of the palette.", &[]);
+    assert_eq!(code, 0, "{out}");
+    let out = machine.ok(&["get", "art.pitfalls"]);
+    assert!(out.contains("(experience, r3, "), "{out}");
+    assert!(out.contains("aliases: traps\n"), "{out}");
+    assert!(out.contains("depends_on art.identity"), "{out}");
+
+    // A way back to the page is a cycle.
+    let back = ["--link", "depends_on:art.pitfalls"];
+    let (code, out) = page("art.identity", "One light palette, blue.", &back);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("cyclic"), "{out}");
+
+    // Two ways to one page are not.
+    let both = [
+        "--link",
+        "depends_on:art.pitfalls",
+        "--link",
+        "depends_on:art.identity",
+    ];
+    let (code, out) = page("art.console", "Uses both.", &both);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
 fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
     let machine = Machine::new();
     let (place, _) = machine.place();

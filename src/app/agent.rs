@@ -284,16 +284,23 @@ pub fn remember(
     if body.is_empty() || body.chars().count() > 200_000 {
         return Err(invalid("remember", "A body is 1 to 200000 characters."));
     }
+    // A revision keeps the kind, the aliases and the links of the page
+    // where it does not state them; a set it states replaces the old one.
     let kind = match payload.get("kind") {
-        None | Some(Value::Null) => "fact".to_string(),
-        Some(value) => value.as_str().unwrap_or_default().to_string(),
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_str().unwrap_or_default().to_string()),
     };
-    if !KINDS.contains(&kind.as_str()) {
+    if kind
+        .as_ref()
+        .is_some_and(|kind| !KINDS.contains(&kind.as_str()))
+    {
         return Err(invalid(
             "remember",
             format!("kind is one of: {}.", KINDS.join(", ")),
         ));
     }
+    let stated = |field: &str| !matches!(payload.get(field), None | Some(Value::Null));
+    let (aliases_stated, links_stated) = (stated("aliases"), stated("links"));
     let mut aliases = text_list(payload, "aliases", "remember")?;
     aliases.sort();
     aliases.dedup();
@@ -360,6 +367,25 @@ pub fn remember(
             }
             let existing = head_by_key(&*txn, &namespace_id, &key)?;
             let previous = existing.as_ref().map(document_of).transpose()?;
+            let field = |name: &str| previous.as_ref().and_then(|document| document.get(name));
+            let kind = match (kind, field("kind").and_then(Value::as_str)) {
+                (Some(kind), _) => kind,
+                (None, Some(kind)) => kind.to_string(),
+                (None, None) => "fact".to_string(),
+            };
+            let aliases = match &previous {
+                Some(document) if !aliases_stated => {
+                    aliases_of(document).into_iter().map(String::from).collect()
+                }
+                _ => aliases,
+            };
+            if let (false, Some(document)) = (links_stated, &previous) {
+                edges = edge_pairs(document);
+                dependencies = field("dependencies")
+                    .and_then(Value::as_array)
+                    .map(<[Value]>::to_vec)
+                    .unwrap_or_default();
+            }
             let mut classification =
                 namespace_row(&*txn, &namespace_id)?.text("default_classification")?;
             let (record_id, number, parent) = match (&existing, &previous) {

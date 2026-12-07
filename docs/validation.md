@@ -35,7 +35,9 @@ recalled as a page; earlier work and page hints given to a Grok session at
 its next tool call, once, and to no other session; an allowance refused for
 a whole place of work; a prompt answered with the page that bears on it and an
 unrelated one with nothing; a prompt reported twice kept once and a task
-notice of the harness not kept.
+notice of the harness not kept; a revision that restates its
+link accepted, one that states none keeping kind, aliases and links, a link
+back refused as a cycle and two ways to one page accepted.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command

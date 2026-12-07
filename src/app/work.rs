@@ -1182,34 +1182,32 @@ fn validate_dependencies(
             ));
         }
     }
-    let mut stack = vec![record_id.to_string()];
-    let mut seen = BTreeSet::from([record_id.to_string()]);
+    // The new revision replaces what the record depended on before, so the
+    // walk starts at what it names and follows what those records hold. A
+    // cycle is a way back to the record; reaching another record twice is
+    // not one.
+    let mut stack: Vec<String> = edges.into_iter().map(|(_, to)| to).collect();
+    let mut seen = BTreeSet::new();
     while let Some(current) = stack.pop() {
-        for (from, to) in &edges {
-            if from == &current && !seen.insert(to.clone()) {
-                return Err(invalid("revision", "Causal dependency graph is cyclic."));
-            } else if from == &current {
-                stack.push(to.clone());
-            }
+        if current == record_id {
+            return Err(invalid("revision", "Causal dependency graph is cyclic."));
         }
-        if current != record_id {
+        if !seen.insert(current.clone()) {
             continue;
         }
-        if let Some(row) = view.get(&RECORDS, &[namespace_id, &current])? {
-            let document = json::parse(row.str("document_json")?.as_bytes())?;
-            if let Some(items) = document.get("dependencies").and_then(Value::as_array) {
-                for dependency in items {
-                    if CAUSAL.contains(
-                        &json::string_field(dependency, "relation", "revision").unwrap_or(""),
-                    ) {
-                        let target =
-                            json::string_field(dependency, "record_id", "revision")?.to_string();
-                        if !seen.insert(target.clone()) {
-                            return Err(invalid("revision", "Causal dependency graph is cyclic."));
-                        }
-                        stack.push(target);
-                    }
-                }
+        let Some(row) = view.get(&RECORDS, &[namespace_id, &current])? else {
+            continue;
+        };
+        let document = json::parse(row.str("document_json")?.as_bytes())?;
+        for dependency in document
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .unwrap_or(&[])
+        {
+            if CAUSAL
+                .contains(&json::string_field(dependency, "relation", "revision").unwrap_or(""))
+            {
+                stack.push(json::string_field(dependency, "record_id", "revision")?.to_string());
             }
         }
     }

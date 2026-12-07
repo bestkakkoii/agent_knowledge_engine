@@ -63,7 +63,9 @@ with the reason, a constraint someone set. What the code, the git history or
 the next `--help` already says stays there.
 
 1. Recall the subject first. When a page exists, write to its key: that adds a
-   revision instead of a second page.
+   revision instead of a second page. A revision takes a new title and body
+   and keeps the page's kind, aliases and links unless it states them; a set
+   of aliases or links it states replaces the old set.
 2. Choose the key as a dotted path from general to specific,
    `<project or domain>.<area>.<subject>`, extending a branch that
    `ake index <prefix>` shows. Example: `ake-engine.storage.group-commit`.
