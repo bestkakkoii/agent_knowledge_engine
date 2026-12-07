@@ -10,12 +10,14 @@ use crate::domain;
 use crate::embed::{self, Model};
 use crate::error::{Result, invalid, missing};
 use crate::json::{self, Value};
-use crate::store::{self, NAMESPACES, RECORDS, Reader, Row, SPACES, WriteTxn};
+use crate::store::{self, EVIDENCE, NAMESPACES, RECORDS, Reader, Row, SPACES, WriteTxn};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 const DEFAULT_SPACE: &str = "main";
+/// The source of a page an agent wrote without naming where it came from.
+const AGENT_SOURCE: &str = "urn:ake:agent";
 const KINDS: &[&str] = &[
     "fact",
     "procedure",
@@ -185,6 +187,29 @@ fn head_by_key(view: &dyn Reader, namespace_id: &str, key: &str) -> Result<Optio
 
 fn document_of(row: &Row) -> Result<Value> {
     json::parse(row.str("document_json")?.as_bytes())
+}
+
+/// Where a page's text came from, as `remember --source` gave it: the
+/// source of the evidence its revision cites. None for text an agent wrote.
+fn source_of(view: &dyn Reader, namespace_id: &str, document: &Value) -> Result<Option<String>> {
+    let cited = document
+        .get("citations")
+        .and_then(Value::as_array)
+        .and_then(|citations| citations.first())
+        .and_then(|citation| citation.get("evidence_id"))
+        .and_then(Value::as_str);
+    let Some(evidence_id) = cited else {
+        return Ok(None);
+    };
+    let Some(row) = view.get(&EVIDENCE, &[namespace_id, evidence_id])? else {
+        return Ok(None);
+    };
+    let source = json::parse(row.str("source_json")?.as_bytes())?;
+    Ok(source
+        .get("uri")
+        .and_then(Value::as_str)
+        .filter(|uri| *uri != AGENT_SOURCE)
+        .map(str::to_string))
 }
 
 fn edge_pairs(document: &Value) -> BTreeSet<(String, String)> {
@@ -393,6 +418,13 @@ pub fn remember(
                         .map(<[Value]>::to_vec)
                         .unwrap_or_default();
                 }
+                // A revision that names no source keeps the one before it,
+                // as it keeps the aliases and links.
+                let source = match (&source, &previous) {
+                    (Some(uri), _) => Some(uri.clone()),
+                    (None, Some(document)) => source_of(&*txn, &namespace_id, document)?,
+                    (None, None) => None,
+                };
                 let mut classification =
                     namespace_row(&*txn, &namespace_id)?.text("default_classification")?;
                 let (record_id, number, parent) = match (&existing, &previous) {
@@ -403,7 +435,8 @@ pub fn remember(
                             && document.get("body").and_then(Value::as_str) == Some(body.as_str())
                             && document.get("kind").and_then(Value::as_str) == Some(kind.as_str())
                             && aliases_of(document) == aliases
-                            && edge_pairs(document) == edges;
+                            && edge_pairs(document) == edges
+                            && source_of(&*txn, &namespace_id, document)? == source;
                         if unchanged {
                             return Ok(receipt(
                                 &space,
@@ -430,7 +463,7 @@ pub fn remember(
                         ("web", uri.clone())
                     }
                     Some(uri) => ("document", uri.clone()),
-                    None => ("observation", "urn:ake:agent".to_string()),
+                    None => ("observation", AGENT_SOURCE.to_string()),
                 };
                 let evidence = Value::object([
                     ("schema_version", Value::from(1)),
@@ -721,7 +754,12 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
             };
             let body = page.field("body").to_string();
             let mut shown = card(&view, &namespace_id, &page, body)?;
+            let source = source_of(&view, &namespace_id, &page.document)?;
             if let Value::Object(fields) = &mut shown {
+                fields.push((
+                    "source".to_string(),
+                    source.map_or(Value::Null, Value::from),
+                ));
                 fields.push((
                     "aliases".to_string(),
                     Value::Array(

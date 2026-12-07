@@ -843,6 +843,8 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
         "traps",
         "--link",
         "depends_on:art.identity",
+        "--source",
+        "file:///wiki/pitfalls.md",
     ];
     let (_, out) = page("art.pitfalls", "The README promises a dark mode.", &stated);
     assert_eq!(out, "created art.pitfalls r1\n");
@@ -852,13 +854,28 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
     assert_eq!(code, 0, "{out}");
     assert!(out.ends_with("art.pitfalls r2\n"), "{out}");
 
-    // An update that states a body alone keeps kind, alias and link.
+    // An update that states a body alone keeps kind, alias, link and source.
     let (code, out) = page("art.pitfalls", "Two copies of the palette.", &[]);
     assert_eq!(code, 0, "{out}");
     let out = machine.ok(&["get", "art.pitfalls"]);
     assert!(out.contains("(experience, r3, "), "{out}");
     assert!(out.contains("aliases: traps\n"), "{out}");
     assert!(out.contains("depends_on art.identity"), "{out}");
+    assert!(out.contains("source: file:///wiki/pitfalls.md\n"), "{out}");
+    let shown = machine.ok(&["get", "art.pitfalls", "--json"]);
+    assert!(
+        shown.contains("\"source\":\"file:///wiki/pitfalls.md\""),
+        "{shown}"
+    );
+    // The same text from the same source is no new revision; a new source is.
+    let (_, out) = page("art.pitfalls", "Two copies of the palette.", &[]);
+    assert!(out.ends_with("art.pitfalls r3\n"), "{out}");
+    let moved = ["--source", "file:///wiki/moved.md"];
+    let (_, out) = page("art.pitfalls", "Two copies of the palette.", &moved);
+    assert!(out.ends_with("art.pitfalls r4\n"), "{out}");
+    // A page an agent wrote names no source.
+    let shown = machine.ok(&["get", "art.identity", "--json"]);
+    assert!(shown.contains("\"source\":null"), "{shown}");
 
     // A way back to the page is a cycle.
     let back = ["--link", "depends_on:art.pitfalls"];

@@ -394,6 +394,9 @@ fn render_card(out: &mut String, page: &Value, command: &str) {
     if !links.is_empty() {
         out.push_str(&format!("links: {}\n", links.join("; ")));
     }
+    if let Some(source) = page.get("source").and_then(Value::as_str) {
+        out.push_str(&format!("source: {source}\n"));
+    }
     if command == "recall" && page.get("truncated").and_then(Value::as_bool) == Some(true) {
         out.push_str(&format!(
             "(excerpt; whole page is ~{} tokens: ake get {key})\n",

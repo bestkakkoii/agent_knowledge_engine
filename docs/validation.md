@@ -41,7 +41,7 @@ unrelated one with nothing; with a model, a prompt on one subject given its
 pages and a prompt that touches every subject given none; a prompt reported
 twice kept once and a task
 notice of the harness not kept; a revision that restates its
-link accepted, one that states none keeping kind, aliases and links, a link
+link accepted, one that states none keeping kind, aliases, links and source, the source shown by `get`, a link
 back refused as a cycle and two ways to one page accepted; relative links in a
 body reported when it is written; a scratchpad file named like a note let
 through; the store tests leaving no directory behind.
@@ -142,7 +142,7 @@ Into an empty directory, with the 256-dimension model downloaded: 4.7 s, then
 `remember`, `recall` and `index` answer from the installed copy with no
 configuration in the environment. A second run keeps the store. `uninstall
 --delete-data` leaves no file and no process, and a harness hook file gets
-back exactly what it held before.
+back exactly what it held before. The installer builds the checkout first and installs nothing when the executable reports another commit than the checkout; `install.json` records the commit the executable reports.
 
 ### Cost of a hook (`ake hook`, release build, broker running)
 

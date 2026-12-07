@@ -3,8 +3,9 @@
     python tools/install.py install
     python tools/install.py uninstall [--delete-data]
 
-`install` with no argument builds the executable when it is not built, and
-places, recording each in `<root>/install.json`:
+`install` with no argument builds the executable of this checkout (cargo
+only rebuilds what changed), and places, recording each in
+`<root>/install.json` with the commit the executable reports:
 
     <bin dir>/ake[.exe]          the executable (default <root>/bin)
     <bin dir>/ake.config.json    the configuration the executable reads
@@ -205,16 +206,18 @@ def default_root() -> Path:
 
 
 def built() -> Path:
-    """The release executable of this checkout, built now when it is missing."""
+    """The release executable of this checkout, brought up to date: one
+    built before the last commit or edit would be installed as the newer
+    one. Without cargo an executable already built is taken as it is."""
     binary = REPOSITORY / "target" / "release" / EXECUTABLE
-    if binary.is_file():
+    if shutil.which("cargo") is None and binary.is_file():
         return binary
     if shutil.which("cargo") is None:
         raise failure(
             "No built executable and no cargo. Install Rust from https://rustup.rs "
             "and run this again, or pass --binary <built ake>."
         )
-    print("building: cargo build --release", flush=True)
+    print("building: cargo build --release", flush=True)  # a no-op when up to date
     done = subprocess.run(["cargo", "build", "--release"], cwd=REPOSITORY, check=False)
     if done.returncode != 0 or not binary.is_file():
         raise failure("cargo build --release failed; its output is above.")
@@ -444,6 +447,23 @@ def commit_of() -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def stamp_of(binary: Path) -> str | None:
+    """The commit an executable says it was built from."""
+    done = subprocess.run(
+        [str(binary), "capabilities"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        stamp = json.loads(done.stdout).get("build_commit")
+    except (json.JSONDecodeError, AttributeError):
+        return None
+    return stamp if isinstance(stamp, str) else None
+
+
 def wired_of(manifest: dict[str, object]) -> dict[str, str]:
     """Hook files and what each held before: a manifest written before that
     was recorded lists the files only, and they are treated as created."""
@@ -464,6 +484,13 @@ def install(arguments: argparse.Namespace) -> int:
     source = Path(arguments.binary).resolve() if arguments.binary else built()
     if not source.is_file():
         raise failure(f"{source} is not a file. Build it with `cargo build --release`.")
+    stamp = stamp_of(source)
+    head = commit_of()
+    if not arguments.binary and head is not None and stamp != head:
+        raise failure(
+            f"The built executable says it is from {stamp}, the checkout is at {head}; "
+            "build it again with `cargo build --release`. Nothing was installed."
+        )
     bin_dir = Path(arguments.bin_dir).resolve() if arguments.bin_dir else root / "bin"
     binary = bin_dir / EXECUTABLE
     config = bin_dir / "ake.config.json"
@@ -538,7 +565,7 @@ def install(arguments: argparse.Namespace) -> int:
         config_toml = homes["grok"] / "config.toml"
         before = "present" if config_toml.is_file() else "absent"
         if quiet_memory(homes["grok"]) is None:
-            memory = f"left as {config_toml} sets it"
+            memory = f"left as it is: {config_toml} sets it already or is not valid TOML"
         else:
             quieted.setdefault(str(config_toml), before)
             memory = f"off in {config_toml}"
@@ -553,7 +580,7 @@ def install(arguments: argparse.Namespace) -> int:
                 "placed": sorted(set(placed)),
                 "wired": wired,
                 "quieted": quieted,
-                "source_commit": commit_of(),
+                "source_commit": stamp,
                 "model": MODEL if arguments.model != "none" else None,
             },
             indent=2,
@@ -575,7 +602,7 @@ def install(arguments: argparse.Namespace) -> int:
     )
     if check.returncode != 0:
         raise failure(f"The installed ake does not answer: {(check.stdout + check.stderr).strip()}")
-    print(f"installed {binary}")
+    print(f"installed {binary} (built from {stamp})")
     print(f"store     {root / 'data'}: {check.stdout.splitlines()[0]}")
     print(f"meaning   {document.get('embedding_model', 'off: ranking by words only')}")
     for hooked in sorted(wired):
