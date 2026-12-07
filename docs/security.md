@@ -24,7 +24,8 @@ required when that stronger boundary matters.
 
 A namespace is the logical authorization unit. Unknown identity/context denies.
 Read, write_evidence, compile, revise, revoke, export, import, declassify and
-maintain grants are explicit. Owner administration is separate. An agent with
+maintain grants are explicit. The owner credential needs no grant: it can
+issue itself any, so requiring one protected nothing. An agent with
 read access cannot obtain export/import/revoke by invoking a different command.
 The broker validates all actions in a compound batch and binds idempotency keys
 to its authenticated caller. Policy changes invalidate caches/cursors and race

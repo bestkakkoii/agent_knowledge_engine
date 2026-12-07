@@ -1,50 +1,50 @@
 # agent_knowledge_engine
 
-A local-first, agent-agnostic knowledge engine foundation for durable technical
-knowledge, verified experience and incremental LLM Wiki maintenance.
+`ake` is a shared memory for the AI agents on one machine. An agent asks it
+what is already known before starting a task and writes down what it confirmed
+when the task is done, so the next agent does not rediscover it and does not
+leave notes scattered across the disk.
 
-**Status: foundation for implementation, not an installable knowledge engine.**
-The previous prototype was retired after a full audit found authorization,
-provenance and integrity defects. Its source remains in Git history. There is
-currently no production `ake` executable, storage backend or embedding service.
+**Status: working, not released.** Measurements and open gaps are in
+[validation](docs/validation.md).
 
-## Intended behavior
-
-- Preserve immutable raw evidence and explicit provenance.
-- Compile discoveries into durable, revised knowledge that future queries reuse.
-- Keep access authorization separate from where knowledge is applicable.
-- Support independent exact, lexical, compiled and optional semantic/RAG paths.
-- Handle contradictions, stale evidence, withdrawals and supersession explicitly.
-- Bound output, indexing work and concurrent operations for many independent agents.
-- Integrate through a native CLI and portable Skill, without a required MCP server,
-  proprietary agent API, GUI, embedding model or remote model provider.
-
-## What exists
-
-The repository contains a strict JSON Schema, a synthetic portable bundle,
-executable offline integrity checks, adversarial conformance tests, current
-primary-source research, a complete prototype audit, security and CLI contracts,
-quality configuration and an implementation-ready Grok handoff.
-
-With the documented verification dependencies available:
+## What an agent does
 
 ```text
-python tools/check_contracts.py
-python -m unittest discover -s tests -v
-python tools/resolve_sources.py --check
+ake recall "deploy to Vercel from CI with an access token" "reduce cold start"
+ake remember ops.vercel.ci-token --kind procedure --alias "部署權杖" < page.md
+ake get ops.vercel.ci-token
+ake index ops.
+ake forget ops.vercel.ci-token --reason "token flow replaced"
 ```
 
-These commands validate the foundation. They do not create a knowledge store or
-prove that a production storage implementation works. Dependency setup and exact
-verification status are recorded in [validation](docs/validation.md).
+- `recall` takes the questions of a task and returns the pages that answer
+  them within a token budget: short pages whole, long pages by their most
+  relevant paragraphs, and the pages they depend on.
+- `remember` writes a page under a key. The engine keeps every revision and
+  fills in all bookkeeping.
+- `index` lists the store as a table of contents that folds to fit a budget.
 
-## Start here
+Agents learn this from the bundled
+[Skill](skills/agent-knowledge-engine/SKILL.md). There is no MCP server to
+load: the Skill costs one description line until it is used.
 
-Agents and contributors: [README_AI.md](README_AI.md).
-Implementation owner: [Grok handoff](docs/grok_handoff.md).
-Architecture and storage decision gates: [architecture](docs/architecture.md).
-The bundled [Skill](skills/agent-knowledge-engine/SKILL.md) is explicitly gated
-on a future verified runtime; it does not advertise nonexistent commands.
+## How it is built
 
-The product is intended for public distribution. Repository visibility is an
-owner deployment decision and is not changed by this foundation. MIT licensed.
+A broker process owns a log-structured store ([fjall](https://github.com/fjall-rs/fjall))
+and serves any number of agents over a local named pipe. All writes go through
+one thread that commits them in groups, so writers never conflict and readers
+never wait. Retrieval is BM25 over stemmed English and CJK n-grams. See
+[architecture](docs/architecture.md).
+
+## Set up for development
+
+```text
+cargo build --release
+ake --config <absolute path to config.json> store init
+```
+
+The configuration names the data directory, the pipe and the owner credential
+file; `AKE_CONFIG` can hold its path. The broker starts on first use.
+
+Contributors and agents start at [README_AI.md](README_AI.md). MIT licensed.

@@ -1,9 +1,10 @@
 # CLI and local protocol contract
 
-**DESIGN ONLY. No `ake` executable or command below is implemented by this
-foundation.** Existing executable developer commands are documented separately in
-validation.md. Implement and verify each command before advertising it in the
-product Skill or capabilities.
+This document owns the record-level commands: the ones that take and return
+contract JSON. Agents use the five page commands instead (`recall`, `remember`,
+`get`, `index`, `forget`), which are described in the product Skill and in
+`ake --help` and are built on the operations below. Open gaps of individual
+commands are listed in validation.md.
 
 ## Invocation and configuration
 
@@ -68,8 +69,8 @@ receipts before exposing the capability. No permissive catch-all request object.
 These commands map to application operations with one shared authorization gate.
 No export/import/revoke/maintenance shortcut accesses the store directly. A
 multi-action commit needs the union of grants, not merely generic compile access.
-Owner administration is local service identity policy, not a grant that input JSON
-can confer. Remote providers and generation are later explicit integrations, not
+The owner credential acts in every namespace without a grant; input JSON
+cannot confer owner administration. Remote providers and generation are later explicit integrations, not
 hidden behavior of `query` or `rag context`.
 
 ## Errors and exit status

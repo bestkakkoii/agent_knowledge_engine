@@ -671,11 +671,11 @@ def check_foundation(root: Path) -> list[issue]:
     manifest = read_document(root / "foundation.json")
     expected: json_object = {
         "schema_version": 1,
-        "phase": "foundation",
-        "engine_implemented": False,
+        "phase": "implementation",
+        "engine_implemented": True,
         "runtime_language": "rust",
-        "runtime_language_status": "selected_subject_to_installed_toolchain_gate",
-        "storage_backend": "pending_target_measurements",
+        "runtime_language_status": "selected",
+        "storage_backend": "log_structured_group_commit",
         "contract_version": 1,
         "entry_point": "README_AI.md",
         "skill_path": "skills/agent-knowledge-engine",

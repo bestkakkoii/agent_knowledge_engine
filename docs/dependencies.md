@@ -2,8 +2,7 @@
 
 This document owns product/toolchain policy. The concrete verifier bootstrap,
 source-lock format, exact versions/hashes and command instructions are owned by
-[dependencies/readme.md](../dependencies/readme.md). Research observations in
-research.md are not production build resolutions.
+[dependencies/readme.md](../dependencies/readme.md).
 
 ## Product resolution contract
 
@@ -31,22 +30,15 @@ research.md are not production build resolutions.
    registry/version string alone proves latest-source policy, licensing completeness
    or security. Generated lockfiles do not substitute for source provenance.
 
-No production backend/dependency closure exists in this foundation. The old Cargo
-manifest/lock was removed because it pinned an unsafe obsolete implementation.
-Do not fabricate a new Cargo.lock without the actual resolver. Grok creates the
-native package only after the environment/backend gate and retains one production
-implementation. Existing source observations can seed that work, but must be
-re-resolved at the new explicit resolution stage, then frozen.
+The native package is `Cargo.toml` with its `Cargo.lock`. Crates are pinned
+to an exact version or a full commit, and a change of either is a deliberate
+re-resolution, never a side effect of a build.
 
 ## Foundation verifier and bounded exceptions
 
 The foundation tools are offline Python development utilities. They use the
 existing interpreter and a real JSON Schema implementation; they are not an
-alternative Python knowledge engine. The primary runtime initially resolved Python
-3.12.16; a subsequent non-PATH-aware interpreter inventory found installed system
-Python 3.13.5, which is preferred
-for compatible main-source checks. No Rust compiler/Cargo was found. These are
-actual environment observations, not assumptions from an old inventory.
+alternative Python knowledge engine.
 
 Main-source qualification exposed actual constraints: the resolved referencing
 main requires Python 3.13 or newer and fails under the initially selected Python
