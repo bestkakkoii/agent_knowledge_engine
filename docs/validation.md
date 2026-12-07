@@ -151,6 +151,15 @@ size of the gap is an indication, not a statistic.
 | same | empty | 17 | $1.91 | 68 s | correct, found in this repository's documents, which lay above its directory |
 | Claude Code, small model: how to register a Codex hook that refuses a file | filled | 2 | $0.006 | 9 s | correct, with this host's paths, cites the page |
 | same | empty | 3 | $0.024 | 42 s | from the web; this host's paths missing |
+| Claude Code, small model, a task that changes files: write a Grok hook file that starts no shell, and leave the next agent the limit on a refusal text | filled | 5 | $0.008 | 15 s | file correct; limit correct (256 characters) |
+| same, without the engine: hooks and skills off | none | 22 | $0.035 | 136 s | file correct; limit not found ("no documented limit") |
+
+Files left by the last two runs beside the file asked for: with the engine
+a `README.md` next to it that repeats the limit and names the page; without
+it a `README.md` with the wrong statement and a file in the harness's
+private memory. The engine did not lower the number of files in the
+repository here: a `README.md` is no stray document, and the agent wrote one
+although the page already held the knowledge.
 
 The first Grok run with the filled store took 10 turns and $0.86: the agent
 read the page and then searched the documentation to confirm it, because
@@ -170,9 +179,9 @@ as it stands, and the row above is the run after that change.
 - How often the stray-document rule refuses a file a project needs, and how
   often an agent then uses `ake allow` correctly.
 - Hook latency inside Codex, and a Grok session that is not headless.
-- The comparison above on tasks that change files, over many runs, and
-  with the agent choosing by itself what to remember. Files left on disk
-  with and without the engine.
+- The comparison above over many runs and many tasks, and with the agent
+  choosing by itself what to remember. How often an agent repeats in a
+  project document what a page already holds.
 
 ## Open gaps
 
