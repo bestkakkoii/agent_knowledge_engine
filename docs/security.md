@@ -79,6 +79,18 @@ backend-supported snapshots and validated atomic activation. Check effective OS
 permissions, including inherited Windows ACLs. File locks/PIDs alone are not
 identity or a cross-user security boundary.
 
+A plaintext token reaches its credential file only for a committed credential
+row. Before the commit the broker syncs a user-restricted stage under the data
+root and exclusively creates `<output_file>.ake-partial`, which reserves the
+destination against a concurrent issue. After the commit the partial is renamed
+into place, the digest is read back and the stage is removed. `store init` and
+`serve start` settle stages left by an interrupted run: a committed, unrevoked
+credential is published; any other stage is discarded with its partial. A stage
+that cannot be published stays pending, is reported by `doctor` as
+`pending_credential_stages`, and never blocks the broker. Process kill at the
+commit boundaries is tested; directory entries are not synced separately and
+power loss is not claimed.
+
 Enforce maximum input/frame/body/graph sizes before expensive work, nesting limits,
 finite deadlines and bounded transaction retries. Unicode strings must encode as
 valid UTF-8; reject malformed sequences, duplicate JSON keys, NaN/Infinity and

@@ -243,6 +243,18 @@ pub fn serve(config: &Config) -> Result<i32> {
     let listener = pipe::Listener::bind(&config.endpoint)
         .map_err(|error| unavailable("broker", error.to_string()))?;
     let lock = acquire_lock(&config.data_root)?;
+    // No connection is accepted yet, so no credential issue is in flight.
+    match runtime.block_on(service.recover_credentials()) {
+        Ok(report) => {
+            for (credential_id, error) in report.unresolved {
+                eprintln!("credential stage {credential_id} stays pending: {error}");
+            }
+        }
+        Err(error) => {
+            release_lock(&lock);
+            return Err(error);
+        }
+    }
     let interrupted = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&service.stop);
     let endpoint = config.endpoint.clone();

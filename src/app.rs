@@ -10,10 +10,11 @@ use crate::domain;
 use crate::error::{Result, conflict, denied, invalid, missing, unavailable};
 use crate::json::{self, Value};
 use crate::platform;
+use crate::stage;
 use crate::store::{self, Store};
 use crate::time_utc;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use turso::Connection;
@@ -39,6 +40,7 @@ pub struct Service {
     pub max_output_bytes: i64,
     pub deadline_ms: i64,
     pub endpoint: String,
+    pub data_root: PathBuf,
     pub stop: Arc<AtomicBool>,
 }
 
@@ -53,17 +55,31 @@ pub struct Session {
 }
 
 pub async fn initialize(config: &Config) -> Result<Value> {
+    let database = store::database_path(&config.data_root);
+    if database.exists() {
+        return resume_initialize(config).await;
+    }
+    platform::reject_reparse(&config.data_root)?;
     if config.data_root.exists() {
-        let mut entries = std::fs::read_dir(&config.data_root)
+        // An init that stopped before creating the database leaves only the
+        // stage directory. Without a database no staged credential committed.
+        let entries = std::fs::read_dir(&config.data_root)
             .map_err(|error| invalid("store", error.to_string()))?;
-        if entries.next().is_some() {
-            return Err(conflict("store", "The data root is not empty."));
+        for entry in entries {
+            let entry = entry.map_err(|error| invalid("store", error.to_string()))?;
+            if stage::stage_dir(&config.data_root).file_name()
+                != Some(entry.file_name().as_os_str())
+            {
+                return Err(conflict("store", "The data root is not empty."));
+            }
+        }
+        for id in stage::list_ids(&config.data_root)? {
+            stage::discard_stage(&config.data_root, &id)?;
         }
     } else {
         std::fs::create_dir_all(&config.data_root)
             .map_err(|error| unavailable("store", error.to_string()))?;
     }
-    platform::reject_reparse(&config.data_root)?;
     platform::reject_reparse(&config.credential_file)?;
     if config.credential_file.exists() {
         return Err(conflict(
@@ -71,8 +87,6 @@ pub async fn initialize(config: &Config) -> Result<Value> {
             "The credential file already exists.",
         ));
     }
-    let database = store::database_path(&config.data_root);
-    let store = Store::create(&database).await?;
     let instance_id = random_id()?;
     let principal_id = random_id()?;
     let credential_id = random_id()?;
@@ -85,8 +99,21 @@ pub async fn initialize(config: &Config) -> Result<Value> {
     let receipt_credential = credential_id.clone();
     let receipt_principal = principal_id.clone();
     let receipt_expires = expires.clone();
+    stage::write_stage(
+        &config.data_root,
+        &receipt_credential,
+        &config.credential_file,
+        &token,
+    )?;
+    let store = match Store::create(&database).await {
+        Ok(store) => store,
+        Err(error) => {
+            let _ = stage::discard_stage(&config.data_root, &receipt_credential);
+            return Err(error);
+        }
+    };
     let deadline = store::request_deadline(config.deadline_ms);
-    store::retry(&store.db, deadline, async move |conn: &Connection| {
+    let committed = store::retry(&store.db, deadline, async move |conn: &Connection| {
         Ok(store::meta(conn, "instance_id").await?.map(|_| ()))
     }, async move |conn: &Connection| {
         store::put_meta(conn, "schema_version", "1").await?;
@@ -101,14 +128,12 @@ pub async fn initialize(config: &Config) -> Result<Value> {
         ).await?;
         store::audit(conn, None, &principal_id, "store_init", "{}").await?;
         Ok(())
-    }).await?;
-    let mut file = platform::create_exclusive(&config.credential_file)
-        .map_err(|error| unavailable("credential", error.to_string()))?;
-    use std::io::Write;
-    file.write_all(format!("{token}\n").as_bytes())
-        .map_err(|error| unavailable("credential", error.to_string()))?;
-    platform::restrict_to_user(&config.credential_file)
-        .map_err(|error| unavailable("credential", error.to_string()))?;
+    }).await;
+    if let Err(error) = committed {
+        discard_uncommitted_stage(&config.data_root, &store.db, &receipt_credential).await;
+        return Err(error);
+    }
+    stage::publish_stage(&config.data_root, &receipt_credential)?;
     drop(store);
     Ok(Value::object([
         ("schema_version", Value::from(1)),
@@ -140,8 +165,137 @@ pub async fn open_service(config: &Config) -> Result<Service> {
         max_output_bytes: config.max_output_bytes,
         deadline_ms: config.deadline_ms,
         endpoint: config.endpoint.clone(),
+        data_root: config.data_root.clone(),
         stop: Arc::new(AtomicBool::new(false)),
     })
+}
+
+/// Outcome of settling the credential stages left by an interrupted run.
+#[derive(Default)]
+pub struct StageReport {
+    /// Credentials whose token file was published by this pass.
+    pub published: Vec<(String, PathBuf)>,
+    /// Stages that stay pending, with the reason. No token is included.
+    pub unresolved: Vec<(String, crate::error::Error)>,
+}
+
+/// `store init` on a root that already holds a database. An init that
+/// committed and then stopped is completed from its stage and returns the
+/// receipt it could not return before. An initialized store with nothing
+/// pending is a conflict.
+async fn resume_initialize(config: &Config) -> Result<Value> {
+    let never_initialized = || {
+        conflict(
+            "store",
+            "The data root holds a database that was never initialized. Remove the data root and run store init again.",
+        )
+    };
+    let db = store::open_db(&store::database_path(&config.data_root)).await?;
+    let conn = store::connect(&db).await?;
+    let instance_id = match store::meta(&conn, "instance_id").await {
+        Ok(Some(value)) => value,
+        Ok(None) => return Err(never_initialized()),
+        Err(error) => {
+            return Err(never_initialized().with_cause(error.code.as_str(), error.message));
+        }
+    };
+    let mut report = settle_stages(&config.data_root, &conn).await?;
+    let Some(position) = report
+        .published
+        .iter()
+        .position(|(_, destination)| *destination == config.credential_file)
+    else {
+        if !report.unresolved.is_empty() {
+            return Err(report.unresolved.swap_remove(0).1);
+        }
+        return Err(conflict("store", "The data root is not empty."));
+    };
+    let credential_id = report.published.swap_remove(position).0;
+    let rows = store::query(
+        &conn,
+        "SELECT principal_id, expires_at FROM credentials
+         WHERE credential_id = ?1 AND owner_admin = 1 AND revoked_at IS NULL",
+        vec![store::t(&credential_id)],
+    )
+    .await?;
+    let row = rows.first().ok_or_else(|| {
+        conflict(
+            "credential",
+            "The recovered credential is not an owner credential.",
+        )
+    })?;
+    Ok(Value::object([
+        ("schema_version", Value::from(1)),
+        ("object_type", Value::from("store_receipt")),
+        ("instance_id", Value::from(instance_id)),
+        ("credential_id", Value::from(credential_id.as_str())),
+        ("principal_id", Value::from(store::text(row, 0)?)),
+        (
+            "credential_file",
+            Value::from(config.credential_file.to_string_lossy().as_ref()),
+        ),
+        ("expires_at", Value::from(store::text(row, 1)?)),
+    ]))
+}
+
+/// Finish or discard every staged credential. Call only while no credential
+/// issue is in flight: `store init` with the broker stopped, or `serve start`
+/// before the first connection is accepted.
+async fn settle_stages(root: &Path, conn: &Connection) -> Result<StageReport> {
+    let mut report = StageReport::default();
+    for id in stage::list_ids(root)? {
+        match settle_stage(root, conn, &id).await {
+            Ok(Some(destination)) => report.published.push((id, destination)),
+            Ok(None) => {}
+            Err(error) => report.unresolved.push((id, error)),
+        }
+    }
+    Ok(report)
+}
+
+async fn settle_stage(root: &Path, conn: &Connection, id: &str) -> Result<Option<PathBuf>> {
+    let rows = store::query(
+        conn,
+        "SELECT token_hash, revoked_at FROM credentials WHERE credential_id = ?1",
+        vec![store::t(id)],
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        // The row never committed, so the token never became valid.
+        stage::discard_stage(root, id)?;
+        return Ok(None);
+    };
+    if !matches!(row.get(1), Some(turso::Value::Null)) {
+        // A revoked token is not worth publishing.
+        stage::discard_stage(root, id)?;
+        return Ok(None);
+    }
+    let staged = stage::read_stage(root, id)?;
+    if store::text(row, 0)? != staged.token_hash {
+        return Err(crate::error::corrupt(
+            "credential",
+            "Stored credential digest does not match the stage.",
+        ));
+    }
+    Ok(Some(stage::publish_stage(root, id)?))
+}
+
+/// After a failed commit, drop the stage only when the credential row is
+/// provably absent. An unreadable outcome keeps the stage for the next settle.
+pub(crate) async fn discard_uncommitted_stage(root: &Path, db: &turso::Database, id: &str) {
+    let Ok(conn) = store::connect(db).await else {
+        return;
+    };
+    let absent = store::query(
+        &conn,
+        "SELECT 1 FROM credentials WHERE credential_id = ?1",
+        vec![store::t(id)],
+    )
+    .await
+    .is_ok_and(|rows| rows.is_empty());
+    if absent {
+        let _ = stage::discard_stage(root, id);
+    }
 }
 
 pub fn read_token(path: &Path) -> Result<String> {
@@ -154,6 +308,13 @@ pub fn read_token(path: &Path) -> Result<String> {
 }
 
 impl Service {
+    /// Settle stages left by an interrupted run. See `settle_stages` for when
+    /// this is safe to call.
+    pub async fn recover_credentials(&self) -> Result<StageReport> {
+        let conn = store::connect(&self.store.db).await?;
+        settle_stages(&self.data_root, &conn).await
+    }
+
     pub async fn authenticate(&self, token: &str) -> Result<Session> {
         let hash = crypto::token_hash(token)?;
         let conn = store::connect(&self.store.db).await?;
@@ -324,6 +485,12 @@ impl Service {
                 )?),
             ),
             ("repairs", Value::from(0)),
+            (
+                "pending_credential_stages",
+                Value::from(
+                    i64::try_from(stage::list_ids(&self.data_root)?.len()).unwrap_or(i64::MAX),
+                ),
+            ),
         ]))
     }
 

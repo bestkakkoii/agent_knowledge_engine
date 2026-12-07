@@ -1483,3 +1483,274 @@ fn gate_absent_broker_pid_lock_can_be_cleared() {
     assert_eq!(code, 0, "{receipt:?}");
     assert!(!lock.exists(), "confirmed absent pid may be cleared");
 }
+
+fn staged_count(data: &Path) -> usize {
+    fs::read_dir(data.join("credential-stage"))
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+
+fn partial_of(token: &Path) -> PathBuf {
+    let mut name = token.file_name().expect("name").to_os_string();
+    name.push(".ake-partial");
+    token.with_file_name(name)
+}
+
+fn init_with_fault(config: &Path, boundary: &str) -> Option<i32> {
+    Command::new(bin())
+        .arg("--config")
+        .arg(config)
+        .args(["store", "init"])
+        .env("AKE_FAULT", boundary)
+        .output()
+        .expect("run ake")
+        .status
+        .code()
+}
+
+fn issue_payload(key: &str, principal_id: &str, output: &Path) -> Value {
+    Value::object([
+        ("idempotency_key", Value::from(key)),
+        ("principal_id", Value::from(principal_id)),
+        ("namespace_id", Value::Null),
+        ("actions", Value::Array(vec![Value::from("read")])),
+        ("expires_at", Value::from("2027-12-07T00:00:00Z")),
+        ("output_file", Value::from(output.to_str().expect("utf8"))),
+    ])
+}
+
+fn doctor_pending(config: &Path) -> i64 {
+    let (code, report) = invoke(config, &["doctor"], None);
+    assert_eq!(code, 0, "{report:?}");
+    report
+        .get("pending_credential_stages")
+        .and_then(Value::as_i64)
+        .expect("pending_credential_stages")
+}
+
+#[cfg(windows)]
+#[test]
+fn gate_interrupted_init_publishes_owner_credential_once() {
+    let scratch = Scratch::new();
+    let data = scratch.path("data");
+    let owner_token = scratch.path("owner.token");
+    let endpoint = format!(r"\\.\pipe\ake-init-{}", crypto::random_id().expect("id"));
+    let config = scratch.path("owner.json");
+    write_config(&config, &data, &endpoint, &owner_token, false);
+
+    // The process dies after COMMIT and before the token file is published.
+    assert_eq!(init_with_fault(&config, "after_commit"), Some(91));
+    assert!(!owner_token.exists(), "no token before publication");
+    assert_eq!(staged_count(&data), 1);
+    assert!(partial_of(&owner_token).is_file());
+
+    let (code, receipt) = invoke(&config, &["store", "init"], None);
+    assert_eq!(code, 0, "{receipt:?}");
+    assert_eq!(
+        receipt.get("object_type").and_then(Value::as_str),
+        Some("store_receipt")
+    );
+    assert!(owner_token.is_file());
+    assert!(!partial_of(&owner_token).exists());
+    assert_eq!(staged_count(&data), 0);
+    let published = fs::read_to_string(&owner_token).expect("token");
+
+    let (code, again) = invoke(&config, &["store", "init"], None);
+    assert_eq!(code, 6, "an initialized store is a conflict: {again:?}");
+    assert_eq!(
+        fs::read_to_string(&owner_token).expect("token"),
+        published,
+        "a repeated init must not mint a second token"
+    );
+
+    // The recovered token is the committed owner credential.
+    let broker = Broker::start(&config, None);
+    assert_eq!(doctor_pending(&config), 0);
+    let (code, created) = invoke(
+        &config,
+        &["namespace", "create"],
+        Some(&Value::object([
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
+            (
+                "policy",
+                Value::object([
+                    ("schema_version", Value::from(1)),
+                    ("object_type", Value::from("namespace_policy")),
+                    ("default_classification", Value::from("restricted")),
+                    ("grants", Value::Array(vec![])),
+                ]),
+            ),
+        ])),
+    );
+    assert_eq!(code, 0, "recovered owner must administer: {created:?}");
+    drop(broker);
+}
+
+#[cfg(windows)]
+#[test]
+fn gate_init_killed_before_commit_never_publishes_a_token() {
+    let scratch = Scratch::new();
+    let data = scratch.path("data");
+    let owner_token = scratch.path("owner.token");
+    let endpoint = format!(r"\\.\pipe\ake-init-{}", crypto::random_id().expect("id"));
+    let config = scratch.path("owner.json");
+    write_config(&config, &data, &endpoint, &owner_token, false);
+
+    assert_eq!(init_with_fault(&config, "before_commit"), Some(91));
+    assert!(!owner_token.exists());
+
+    let (code, refused) = invoke(&config, &["store", "init"], None);
+    assert_eq!(code, 6, "{refused:?}");
+    assert!(
+        format!("{refused:?}").contains("never initialized"),
+        "{refused:?}"
+    );
+    assert!(
+        !owner_token.exists(),
+        "an uncommitted credential is never published"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn gate_interrupted_credential_issue_settles_on_restart() {
+    for boundary in ["after_commit", "before_commit"] {
+        let scratch = Scratch::new();
+        let data = scratch.path("data");
+        let owner_token = scratch.path("owner.token");
+        let worker_token = scratch.path("worker.token");
+        let endpoint = format!(r"\\.\pipe\ake-issue-{}", crypto::random_id().expect("id"));
+        let config = scratch.path("owner.json");
+        write_config(&config, &data, &endpoint, &owner_token, false);
+        let (code, init) = invoke(&config, &["store", "init"], None);
+        assert_eq!(code, 0, "{init:?}");
+
+        let key = crypto::random_id().expect("id");
+        let principal = crypto::random_id().expect("id");
+        let payload = issue_payload(&key, &principal, &worker_token);
+        let mut broker = Broker::start(&config, Some(boundary));
+        let _ = invoke(&config, &["credential", "issue"], Some(&payload));
+        assert_eq!(
+            broker.child.wait_timeout_or_kill(),
+            Some(91),
+            "fault boundary {boundary}"
+        );
+        assert!(!worker_token.exists(), "{boundary}: no token before settle");
+        assert_eq!(staged_count(&data), 1, "{boundary}");
+        assert!(partial_of(&worker_token).is_file(), "{boundary}");
+
+        let restarted = Broker::start(&config, None);
+        assert_eq!(staged_count(&data), 0, "{boundary}");
+        assert!(!partial_of(&worker_token).exists(), "{boundary}");
+        assert_eq!(doctor_pending(&config), 0, "{boundary}");
+        let committed = boundary == "after_commit";
+        assert_eq!(
+            worker_token.is_file(),
+            committed,
+            "{boundary}: only a committed credential is published"
+        );
+        let recovered = fs::read_to_string(&worker_token).unwrap_or_default();
+
+        // The same key replays a committed issue and completes an aborted one.
+        let (code, receipt) = invoke(&config, &["credential", "issue"], Some(&payload));
+        assert_eq!(code, 0, "{boundary}: {receipt:?}");
+        assert_eq!(
+            receipt.get("idempotent_replay").and_then(Value::as_bool) == Some(true),
+            committed,
+            "{boundary}: {receipt:?}"
+        );
+        assert!(worker_token.is_file(), "{boundary}");
+        if committed {
+            assert_eq!(
+                fs::read_to_string(&worker_token).expect("token"),
+                recovered,
+                "a replay must not mint a second token"
+            );
+        }
+        assert_eq!(staged_count(&data), 0, "{boundary}");
+
+        // The published token authenticates as the issued principal.
+        let worker = scratch.path("worker.json");
+        write_config(&worker, &data, &endpoint, &worker_token, false);
+        let (code, report) = invoke(&worker, &["doctor"], None);
+        assert_eq!(code, 0, "{boundary}: {report:?}");
+
+        // A different request may not take over a published destination.
+        let other = issue_payload(&crypto::random_id().expect("id"), &principal, &worker_token);
+        let (code, refused) = invoke(&config, &["credential", "issue"], Some(&other));
+        assert_eq!(code, 6, "{boundary}: {refused:?}");
+        assert_eq!(staged_count(&data), 0, "{boundary}");
+        drop(restarted);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
+    let scratch = Scratch::new();
+    let data = scratch.path("data");
+    let owner_token = scratch.path("owner.token");
+    let worker_token = scratch.path("worker.token");
+    let endpoint = format!(r"\\.\pipe\ake-race-{}", crypto::random_id().expect("id"));
+    let config = scratch.path("owner.json");
+    write_config(&config, &data, &endpoint, &owner_token, false);
+    let (code, init) = invoke(&config, &["store", "init"], None);
+    assert_eq!(code, 0, "{init:?}");
+    let broker = Broker::start(&config, None);
+
+    let handles = (0..4)
+        .map(|_| {
+            let config = config.clone();
+            let payload = issue_payload(
+                &crypto::random_id().expect("id"),
+                &crypto::random_id().expect("id"),
+                &worker_token,
+            );
+            thread::spawn(move || invoke(&config, &["credential", "issue"], Some(&payload)))
+        })
+        .collect::<Vec<_>>();
+    let outcomes = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("issue thread"))
+        .collect::<Vec<_>>();
+    let issued = outcomes.iter().filter(|(code, _)| *code == 0).count();
+    let refused = outcomes.iter().filter(|(code, _)| *code == 6).count();
+    assert_eq!(issued, 1, "{outcomes:?}");
+    assert_eq!(refused, 3, "{outcomes:?}");
+    assert_eq!(staged_count(&data), 0);
+    assert!(!partial_of(&worker_token).exists());
+
+    // The surviving file belongs to the one committed credential.
+    let winner = outcomes
+        .iter()
+        .find(|(code, _)| *code == 0)
+        .and_then(|(_, receipt)| receipt.get("credential_id"))
+        .and_then(Value::as_str)
+        .expect("credential_id")
+        .to_string();
+    let token = fs::read_to_string(&worker_token).expect("token");
+    let (code, revoked) = invoke(
+        &config,
+        &["credential", "revoke"],
+        Some(&Value::object([
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
+            ("credential_id", Value::from(winner.as_str())),
+        ])),
+    );
+    assert_eq!(code, 0, "{revoked:?}");
+    let worker = scratch.path("worker.json");
+    write_config(&worker, &data, &endpoint, &worker_token, false);
+    let (code, denied) = invoke(&worker, &["doctor"], None);
+    assert_eq!(
+        code, 5,
+        "revoking the receipt's credential must disable the published token: {denied:?}"
+    );
+    assert_eq!(token.trim().len(), 64);
+    drop(broker);
+}

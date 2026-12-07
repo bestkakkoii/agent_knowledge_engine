@@ -5,6 +5,7 @@ use crate::domain::{self, EvidenceDoc};
 use crate::error::{Code, Error, Result, conflict, denied, invalid, missing};
 use crate::json::{self, Value};
 use crate::platform;
+use crate::stage;
 use crate::store::{self, Store};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet};
@@ -212,19 +213,26 @@ pub async fn credential_issue(
     let hash = json::canonical_hash(payload);
     let created = time_utc::now();
     let scope = namespace_id.clone();
-    if output.exists() {
-        return Err(conflict(
-            "credential",
-            "The credential output file already exists.",
-        ));
+    let root = service.data_root.clone();
+    {
+        // A replayed key returns its original receipt. It must not stage a
+        // second token or trip over its own published output file.
+        let conn = store::connect(&service.store.db).await?;
+        if let Some(replayed) = begin_idempotent(
+            &conn,
+            INSTANCE_SCOPE,
+            &actor,
+            "credential_issue",
+            &key,
+            &hash,
+        )
+        .await?
+        {
+            return publish_issued(&root, None, replayed);
+        }
     }
-    let mut file = platform::create_exclusive(&output)
-        .map_err(|error| crate::error::unavailable("credential", error.to_string()))?;
-    use std::io::Write;
-    file.write_all(format!("{token}\n").as_bytes())
-        .map_err(|error| crate::error::unavailable("credential", error.to_string()))?;
-    platform::restrict_to_user(&output)
-        .map_err(|error| crate::error::unavailable("credential", error.to_string()))?;
+    let staged_id = credential_id.clone();
+    stage::write_stage(&root, &staged_id, &output, &token)?;
     let output_text = output.to_string_lossy().into_owned();
     let deadline = store::request_deadline(service.deadline_ms);
     let seen_actor = actor.clone();
@@ -265,10 +273,38 @@ pub async fn credential_issue(
         store::audit(conn, scope.as_deref(), &actor, "credential_issue", &format!("{{\"credential_id\":\"{credential_id}\"}}")).await?;
         Ok(receipt)
     }).await;
-    if issue.is_err() {
-        let _ = std::fs::remove_file(&output);
+    match issue {
+        Ok(receipt) => publish_issued(&root, Some(&staged_id), receipt),
+        Err(error) => {
+            super::discard_uncommitted_stage(&root, &service.store.db, &staged_id).await;
+            Err(error)
+        }
     }
-    issue
+}
+
+/// Publish the token file for a committed `credential_receipt`. `own` is the
+/// stage this request wrote. It is dropped when another request with the same
+/// idempotency key committed first.
+fn publish_issued(root: &Path, own: Option<&str>, receipt: Value) -> Result<Value> {
+    let committed = json::string_field(&receipt, "credential_id", "credential")?.to_string();
+    if let Some(own) = own
+        && own != committed
+    {
+        stage::discard_stage(root, own)?;
+    }
+    // A concurrent replay may finish the same publication first. Only a
+    // stage that is still pending afterwards is a failure.
+    if stage::list_ids(root)?.contains(&committed)
+        && let Err(error) = stage::publish_stage(root, &committed)
+        && stage::list_ids(root)?.contains(&committed)
+    {
+        return Err(crate::error::unavailable(
+            "credential",
+            "The credential committed but its file is not published yet. Replay the same idempotency key or restart the broker.",
+        )
+        .with_cause(error.code.as_str(), error.message));
+    }
+    Ok(receipt)
 }
 
 pub async fn credential_revoke(

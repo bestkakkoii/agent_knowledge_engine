@@ -11,6 +11,7 @@ pub mod error;
 pub mod json;
 pub mod platform;
 pub mod service;
+pub mod stage;
 pub mod store;
 pub mod time_utc;
 

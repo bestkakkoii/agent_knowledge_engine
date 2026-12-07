@@ -81,7 +81,9 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    // A directory without the search bit cannot hold the owner's own files.
+    let mode = if path.is_dir() { 0o700 } else { 0o600 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 #[cfg(windows)]
