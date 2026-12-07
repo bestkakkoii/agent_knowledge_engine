@@ -1,0 +1,1211 @@
+//! The agent-facing surface: one call writes a page and one call returns
+//! what a task needs. Identifiers, digests, revision numbers, evidence and
+//! namespace state are filled in here, never by the caller.
+
+use super::work::{aliases_of, namespace_row, write_batch};
+use super::{ACTIONS, Service, Session, authorize};
+use crate::analyzer::{self, estimate_tokens};
+use crate::crypto::{self, random_id};
+use crate::domain;
+use crate::error::{Result, invalid, missing};
+use crate::json::{self, Value};
+use crate::store::{self, NAMESPACES, RECORDS, Reader, Row, SPACES, WriteTxn};
+use crate::time_utc;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const DEFAULT_SPACE: &str = "main";
+const KINDS: &[&str] = &[
+    "fact",
+    "procedure",
+    "decision",
+    "experience",
+    "failed_approach",
+    "constraint",
+    "research",
+    "concept",
+];
+const RELATIONS: &[&str] = &["depends_on", "contradicts", "supersedes", "related_to"];
+
+/// BM25 term saturation and length normalization.
+const K1: f32 = 1.2;
+const B: f32 = 0.5;
+/// What is left of a query term's weight once a selected page covers it.
+/// Below one, later picks favour the parts of the task nothing covers yet.
+const COVERED: f32 = 0.3;
+/// A page is dropped when it adds less than this share of the first pick.
+const CUTOFF: f32 = 0.12;
+/// Single CJK characters match almost everything; bigrams carry the meaning.
+const UNIGRAM: f32 = 0.3;
+const MAX_TERMS: usize = 64;
+const CANDIDATES: usize = 200;
+
+fn space_of(payload: &Value) -> Result<String> {
+    let name = match payload.get("space") {
+        None | Some(Value::Null) => DEFAULT_SPACE,
+        Some(Value::String(name)) => name.as_str(),
+        Some(_) => return Err(invalid("space", "space must be a string.")),
+    };
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        });
+    if valid {
+        Ok(name.to_string())
+    } else {
+        Err(invalid(
+            "space",
+            "A space name is 1 to 64 characters of a-z, 0-9, '.', '_' or '-'.",
+        ))
+    }
+}
+
+fn namespace_of(view: &dyn Reader, space: &str) -> Result<Option<String>> {
+    view.get(&SPACES, &[space])?
+        .map(|row| row.text("namespace_id"))
+        .transpose()
+}
+
+/// A new space grants its creator every action. Only the owner creates one.
+fn create_space(txn: &mut WriteTxn<'_>, session: &Session, space: &str) -> Result<String> {
+    if !session.owner_admin {
+        return Err(missing("space"));
+    }
+    let namespace_id = random_id()?;
+    let epoch = random_id()?;
+    let created = time_utc::now();
+    let policy = Value::object([
+        ("schema_version", Value::from(1)),
+        ("object_type", Value::from("namespace_policy")),
+        ("namespace_id", Value::from(namespace_id.as_str())),
+        ("policy_revision", Value::from(1)),
+        ("default_classification", Value::from("restricted")),
+        (
+            "grants",
+            Value::Array(vec![Value::object([
+                ("principal_id", Value::from(session.principal_id.as_str())),
+                (
+                    "actions",
+                    Value::Array(ACTIONS.iter().map(|action| Value::from(*action)).collect()),
+                ),
+            ])]),
+        ),
+    ]);
+    txn.insert(&Row::new(
+        &NAMESPACES,
+        vec![
+            Value::from(namespace_id.as_str()),
+            Value::from(epoch),
+            Value::from(1),
+            Value::from(0),
+            Value::from("restricted"),
+            Value::from(policy.canonical()),
+            Value::from(0),
+            Value::from(created),
+        ],
+    ))?;
+    txn.insert(&Row::new(
+        &SPACES,
+        vec![Value::from(space), Value::from(namespace_id.as_str())],
+    ))?;
+    txn.audit(
+        Some(&namespace_id),
+        &session.principal_id,
+        "space_create",
+        "{}",
+    )?;
+    Ok(namespace_id)
+}
+
+fn page_key(value: &str) -> Result<()> {
+    let count = value.chars().count();
+    if (1..=256).contains(&count)
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            "key",
+            "A page key is 1 to 256 characters with no whitespace.",
+        ))
+    }
+}
+
+fn text_list(payload: &Value, field: &str, stage: &'static str) -> Result<Vec<String>> {
+    match payload.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| invalid(stage, format!("{field} holds non-empty strings.")))
+            })
+            .collect(),
+        Some(_) => Err(invalid(stage, format!("{field} must be an array."))),
+    }
+}
+
+fn count_field(payload: &Value, field: &str, default: i64, min: i64, max: i64) -> Result<usize> {
+    let value = match payload.get(field) {
+        None | Some(Value::Null) => default,
+        Some(value) => value
+            .as_i64()
+            .ok_or_else(|| invalid("request", format!("{field} must be an integer.")))?,
+    };
+    Ok(usize::try_from(value.clamp(min, max)).unwrap_or(0))
+}
+
+fn head_by_key(view: &dyn Reader, namespace_id: &str, key: &str) -> Result<Option<Row>> {
+    Ok(view
+        .find(&RECORDS, "key", &[namespace_id, key])?
+        .into_iter()
+        .next())
+}
+
+fn document_of(row: &Row) -> Result<Value> {
+    json::parse(row.str("document_json")?.as_bytes())
+}
+
+fn edge_pairs(document: &Value) -> BTreeSet<(String, String)> {
+    document
+        .get("dependencies")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|item| {
+            Some((
+                item.get("relation")?.as_str()?.to_string(),
+                item.get("record_id")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// The batch every agent write goes through, so one writer path keeps
+/// authorization, history and the indexes.
+fn commit(
+    txn: &mut WriteTxn<'_>,
+    caller: &Caller,
+    operation: &str,
+    namespace_id: &str,
+    evidence: Vec<Value>,
+    revision: Value,
+) -> Result<Value> {
+    let namespace = namespace_row(&*txn, namespace_id)?;
+    let batch = Value::object([
+        ("idempotency_key", Value::from(random_id()?)),
+        ("namespace_id", Value::from(namespace_id)),
+        (
+            "expected_generation_epoch",
+            Value::from(namespace.text("epoch")?),
+        ),
+        (
+            "policy_revision",
+            Value::from(namespace.integer("policy_revision")?),
+        ),
+        ("evidence", Value::Array(evidence)),
+        ("revisions", Value::Array(vec![revision])),
+        ("withdrawals", Value::Array(Vec::new())),
+        ("expected_heads", Value::Array(Vec::new())),
+        ("read_set", Value::Array(Vec::new())),
+    ]);
+    write_batch(
+        txn,
+        &caller.session,
+        &caller.request_id,
+        operation,
+        &batch,
+        namespace_id,
+        caller.semantic,
+        true,
+    )
+}
+
+/// Who asked for a write, carried into the writer job.
+struct Caller {
+    session: Session,
+    request_id: String,
+    semantic: bool,
+}
+
+impl Caller {
+    fn new(service: &Service, session: &Session, request_id: &str) -> Self {
+        Self {
+            session: session.clone(),
+            request_id: request_id.to_string(),
+            semantic: service.semantic_enabled,
+        }
+    }
+}
+
+/// Write or update the page at `key`. Writing the same content again
+/// changes nothing.
+pub fn remember(
+    service: &Service,
+    session: &Session,
+    request_id: &str,
+    payload: &Value,
+) -> Result<Value> {
+    json::reject_unknown(
+        payload,
+        &[
+            "space", "key", "title", "kind", "body", "aliases", "links", "source", "reason",
+        ],
+        "remember",
+    )?;
+    let space = space_of(payload)?;
+    let key = json::string_field(payload, "key", "remember")?.to_string();
+    page_key(&key)?;
+    let title = json::string_field(payload, "title", "remember")?
+        .trim()
+        .to_string();
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(invalid("remember", "A title is 1 to 200 characters."));
+    }
+    let body = json::string_field(payload, "body", "remember")?
+        .trim()
+        .to_string();
+    if body.is_empty() || body.chars().count() > 200_000 {
+        return Err(invalid("remember", "A body is 1 to 200000 characters."));
+    }
+    let kind = match payload.get("kind") {
+        None | Some(Value::Null) => "fact".to_string(),
+        Some(value) => value.as_str().unwrap_or_default().to_string(),
+    };
+    if !KINDS.contains(&kind.as_str()) {
+        return Err(invalid(
+            "remember",
+            format!("kind is one of: {}.", KINDS.join(", ")),
+        ));
+    }
+    let mut aliases = text_list(payload, "aliases", "remember")?;
+    aliases.sort();
+    aliases.dedup();
+    let mut links = Vec::new();
+    for link in payload
+        .get("links")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+    {
+        let relation = json::string_field(link, "relation", "remember")?;
+        if !RELATIONS.contains(&relation) {
+            return Err(invalid(
+                "remember",
+                format!("A link relation is one of: {}.", RELATIONS.join(", ")),
+            ));
+        }
+        let target = json::string_field(link, "key", "remember")?;
+        if target == key {
+            return Err(invalid("remember", "A page cannot link to itself."));
+        }
+        links.push((relation.to_string(), target.to_string()));
+    }
+    let source = match payload.get("source") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| invalid("remember", "source must be a non-empty string."))?
+                .to_string(),
+        ),
+    };
+    let reason = match payload.get("reason").and_then(Value::as_str) {
+        Some(text) if !text.trim().is_empty() => text.trim().to_string(),
+        _ => "Remembered by an agent.".to_string(),
+    };
+    let caller = Caller::new(service, session, request_id);
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            let namespace_id = match namespace_of(&*txn, &space)? {
+                Some(id) => id,
+                None => create_space(txn, &caller.session, &space)?,
+            };
+            let mut dependencies = Vec::new();
+            let mut edges = BTreeSet::new();
+            for (relation, target) in &links {
+                let row = head_by_key(&*txn, &namespace_id, target)?
+                    .filter(|row| row.integer("eligible").ok() == Some(1))
+                    .ok_or_else(|| {
+                        invalid(
+                            "remember",
+                            format!("Linked page {target} does not exist. Remember it first."),
+                        )
+                    })?;
+                let record_id = row.text("record_id")?;
+                if edges.insert((relation.clone(), record_id.clone())) {
+                    dependencies.push(Value::object([
+                        ("record_id", Value::from(record_id)),
+                        ("revision_id", Value::from(row.text("head_revision_id")?)),
+                        ("relation", Value::from(relation.as_str())),
+                    ]));
+                }
+            }
+            let existing = head_by_key(&*txn, &namespace_id, &key)?;
+            let previous = existing.as_ref().map(document_of).transpose()?;
+            let mut classification =
+                namespace_row(&*txn, &namespace_id)?.text("default_classification")?;
+            let (record_id, number, parent) = match (&existing, &previous) {
+                (Some(row), Some(document)) => {
+                    let unchanged = row.integer("eligible")? == 1
+                        && document.get("title").and_then(Value::as_str) == Some(title.as_str())
+                        && document.get("body").and_then(Value::as_str) == Some(body.as_str())
+                        && document.get("kind").and_then(Value::as_str) == Some(kind.as_str())
+                        && aliases_of(document) == aliases
+                        && edge_pairs(document) == edges;
+                    if unchanged {
+                        return Ok(receipt(
+                            &space,
+                            &key,
+                            row.integer("head_number")?,
+                            "unchanged",
+                        ));
+                    }
+                    let inherited = json::string_field(document, "classification", "remember")?;
+                    classification = domain::strongest(&classification, inherited)?.to_string();
+                    (
+                        row.text("record_id")?,
+                        row.integer("head_number")? + 1,
+                        Value::from(row.text("head_revision_id")?),
+                    )
+                }
+                _ => (random_id()?, 1, Value::Null),
+            };
+            let now = time_utc::now();
+            let digest = crypto::hex_encode(&crypto::sha256(body.as_bytes()));
+            let evidence_id = random_id()?;
+            let (source_kind, source_uri) = match &source {
+                Some(uri) if uri.starts_with("http://") || uri.starts_with("https://") => {
+                    ("web", uri.clone())
+                }
+                Some(uri) => ("document", uri.clone()),
+                None => ("observation", "urn:ake:agent".to_string()),
+            };
+            let evidence = Value::object([
+                ("schema_version", Value::from(1)),
+                ("object_type", Value::from("evidence")),
+                ("namespace_id", Value::from(namespace_id.as_str())),
+                ("evidence_id", Value::from(evidence_id.as_str())),
+                ("classification", Value::from(classification.as_str())),
+                ("body", Value::from(body.as_str())),
+                ("body_sha256", Value::from(digest.as_str())),
+                ("media_type", Value::from("text/markdown; charset=utf-8")),
+                (
+                    "source",
+                    Value::object([
+                        ("kind", Value::from(source_kind)),
+                        ("uri", Value::from(source_uri)),
+                        ("captured_at", Value::from(now.as_str())),
+                        ("source_version", Value::Null),
+                    ]),
+                ),
+                ("created_at", Value::from(now.as_str())),
+                ("encoding", Value::from("utf8")),
+            ]);
+            let revision = Value::object([
+                ("schema_version", Value::from(1)),
+                ("object_type", Value::from("revision")),
+                ("namespace_id", Value::from(namespace_id.as_str())),
+                ("record_id", Value::from(record_id)),
+                ("revision_id", Value::from(random_id()?)),
+                ("revision_number", Value::from(number)),
+                ("parent_revision_id", parent),
+                ("key", Value::from(key.as_str())),
+                ("kind", Value::from(kind.as_str())),
+                ("classification", Value::from(classification.as_str())),
+                ("title", Value::from(title.as_str())),
+                ("body", Value::from(body.as_str())),
+                ("body_sha256", Value::from(digest.as_str())),
+                ("compiled", Value::Bool(false)),
+                ("lifecycle", Value::from("active")),
+                ("disputed", Value::Bool(false)),
+                (
+                    "validation",
+                    Value::object([
+                        ("level", Value::from("unverified")),
+                        ("checked_at", Value::Null),
+                        ("method", Value::Null),
+                    ]),
+                ),
+                (
+                    "applicability",
+                    Value::object([
+                        ("project_ids", Value::Array(Vec::new())),
+                        ("platforms", Value::Array(Vec::new())),
+                        ("components", Value::Array(Vec::new())),
+                        ("assumptions", Value::Array(Vec::new())),
+                        ("valid_from", Value::Null),
+                        ("valid_until", Value::Null),
+                    ]),
+                ),
+                (
+                    "citations",
+                    Value::Array(vec![Value::object([
+                        ("evidence_id", Value::from(evidence_id.as_str())),
+                        ("sha256", Value::from(digest.as_str())),
+                        ("relation", Value::from("supports")),
+                        ("locator", Value::Null),
+                    ])]),
+                ),
+                ("dependencies", Value::Array(dependencies)),
+                ("created_at", Value::from(now.as_str())),
+                ("change_reason", Value::from(reason.as_str())),
+                ("compilation", Value::Null),
+                (
+                    "aliases",
+                    Value::Array(
+                        aliases
+                            .iter()
+                            .map(|alias| Value::from(alias.as_str()))
+                            .collect(),
+                    ),
+                ),
+            ]);
+            commit(
+                txn,
+                &caller,
+                "remember",
+                &namespace_id,
+                vec![evidence],
+                revision,
+            )?;
+            Ok(receipt(
+                &space,
+                &key,
+                number,
+                if number == 1 { "created" } else { "updated" },
+            ))
+        })
+}
+
+fn receipt(space: &str, key: &str, revision: i64, status: &str) -> Value {
+    Value::object([
+        ("object_type", Value::from("page_receipt")),
+        ("space", Value::from(space)),
+        ("key", Value::from(key)),
+        ("revision", Value::from(revision)),
+        ("status", Value::from(status)),
+    ])
+}
+
+/// Retire the page at `key`. Its history stays; retrieval no longer sees it.
+pub fn forget(
+    service: &Service,
+    session: &Session,
+    request_id: &str,
+    payload: &Value,
+) -> Result<Value> {
+    json::reject_unknown(payload, &["space", "key", "reason"], "forget")?;
+    let space = space_of(payload)?;
+    let key = json::string_field(payload, "key", "forget")?.to_string();
+    let reason = json::string_field(payload, "reason", "forget")?
+        .trim()
+        .to_string();
+    if reason.is_empty() {
+        return Err(invalid("forget", "A reason is required."));
+    }
+    let caller = Caller::new(service, session, request_id);
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            let namespace_id = namespace_of(&*txn, &space)?.ok_or_else(|| missing("space"))?;
+            let row = head_by_key(&*txn, &namespace_id, &key)?
+                .filter(|row| row.integer("eligible").ok() == Some(1))
+                .ok_or_else(|| missing("page"))?;
+            let number = row.integer("head_number")? + 1;
+            let mut revision = document_of(&row)?;
+            let Value::Object(fields) = &mut revision else {
+                return Err(crate::error::corrupt("page", "A stored page is malformed."));
+            };
+            let changes = [
+                ("revision_id", Value::from(random_id()?)),
+                ("revision_number", Value::from(number)),
+                (
+                    "parent_revision_id",
+                    Value::from(row.text("head_revision_id")?),
+                ),
+                ("lifecycle", Value::from("revoked")),
+                ("change_reason", Value::from(reason.as_str())),
+                ("created_at", Value::from(time_utc::now())),
+            ];
+            for (name, value) in changes {
+                match fields.iter_mut().find(|(field, _)| field == name) {
+                    Some(slot) => slot.1 = value,
+                    None => fields.push((name.to_string(), value)),
+                }
+            }
+            commit(txn, &caller, "forget", &namespace_id, Vec::new(), revision)?;
+            Ok(receipt(&space, &key, number, "forgotten"))
+        })
+}
+
+struct Page {
+    record_id: String,
+    key: String,
+    document: Value,
+    revision: i64,
+}
+
+impl Page {
+    fn field(&self, name: &str) -> &str {
+        self.document
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+}
+
+fn load_page(view: &dyn Reader, namespace_id: &str, record_id: &str) -> Result<Option<Page>> {
+    let Some(row) = view.get(&RECORDS, &[namespace_id, record_id])? else {
+        return Ok(None);
+    };
+    if row.integer("eligible")? != 1 {
+        return Ok(None);
+    }
+    Ok(Some(Page {
+        record_id: record_id.to_string(),
+        key: row.text("key")?,
+        document: document_of(&row)?,
+        revision: row.integer("head_number")?,
+    }))
+}
+
+/// Links of a page in both directions, by page key. A link to a retired
+/// page is not shown.
+fn links_of(view: &dyn Reader, namespace_id: &str, page: &Page) -> Result<Vec<Value>> {
+    let mut links = Vec::new();
+    let outgoing = view.edges_out(namespace_id, &page.record_id)?;
+    let incoming = view.edges_in(namespace_id, &page.record_id)?;
+    for (direction, edges) in [("out", outgoing), ("in", incoming)] {
+        for (relation, other) in edges {
+            let Some(row) = view.get(&RECORDS, &[namespace_id, &other])? else {
+                continue;
+            };
+            if row.integer("eligible")? != 1 {
+                continue;
+            }
+            links.push(Value::object([
+                ("relation", Value::from(relation)),
+                ("key", Value::from(row.text("key")?)),
+                ("direction", Value::from(direction)),
+            ]));
+        }
+    }
+    Ok(links)
+}
+
+fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Result<Value> {
+    let body_tokens = estimate_tokens(page.field("body"));
+    let shown = estimate_tokens(&text);
+    Ok(Value::object([
+        ("key", Value::from(page.key.as_str())),
+        ("title", Value::from(page.field("title"))),
+        ("kind", Value::from(page.field("kind"))),
+        ("revision", Value::from(page.revision)),
+        (
+            "updated",
+            Value::from(page.field("created_at").get(..10).unwrap_or("")),
+        ),
+        ("text", Value::from(text)),
+        ("truncated", Value::Bool(shown < body_tokens)),
+        (
+            "tokens",
+            Value::from(i64::try_from(body_tokens).unwrap_or(i64::MAX)),
+        ),
+        ("via", Value::Null),
+        ("links", Value::Array(links_of(view, namespace_id, page)?)),
+    ]))
+}
+
+/// Full pages by key.
+pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+    json::reject_unknown(payload, &["space", "keys"], "get")?;
+    let space = space_of(payload)?;
+    let keys = text_list(payload, "keys", "get")?;
+    if keys.is_empty() || keys.len() > 32 {
+        return Err(invalid("get", "Give 1 to 32 page keys."));
+    }
+    let view = service.store.snapshot();
+    let mut pages = Vec::new();
+    let mut absent = Vec::new();
+    if let Some(namespace_id) = namespace_of(&view, &space)? {
+        authorize(&view, session, &namespace_id, "read")?;
+        for key in &keys {
+            let found = match view.catalog_entry(&namespace_id, key)? {
+                Some(entry) => match entry.get("id").and_then(Value::as_str) {
+                    Some(record_id) => load_page(&view, &namespace_id, record_id)?,
+                    None => None,
+                },
+                None => None,
+            };
+            match found {
+                Some(page) => {
+                    let body = page.field("body").to_string();
+                    let mut shown = card(&view, &namespace_id, &page, body)?;
+                    if let Value::Object(fields) = &mut shown {
+                        fields.push((
+                            "aliases".to_string(),
+                            Value::Array(
+                                aliases_of(&page.document)
+                                    .into_iter()
+                                    .map(Value::from)
+                                    .collect(),
+                            ),
+                        ));
+                    }
+                    pages.push(shown);
+                }
+                None => absent.push(Value::from(key.as_str())),
+            }
+        }
+    } else {
+        absent = keys.iter().map(|key| Value::from(key.as_str())).collect();
+    }
+    Ok(Value::object([
+        ("object_type", Value::from("pages")),
+        ("space", Value::from(space)),
+        ("pages", Value::Array(pages)),
+        ("missing", Value::Array(absent)),
+    ]))
+}
+
+fn segment_end(rest: &str) -> Option<usize> {
+    rest.char_indices()
+        .skip(1)
+        .find(|(_, ch)| matches!(ch, '.' | '/'))
+        .map(|(index, _)| index)
+}
+
+/// The table of contents of a space: every page under a key prefix, or one
+/// line per group when the listing would not fit the budget.
+pub fn index(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+    json::reject_unknown(payload, &["space", "prefix", "budget"], "index")?;
+    let space = space_of(payload)?;
+    let prefix = payload
+        .get("prefix")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let budget = count_field(payload, "budget", 800, 100, 20_000)?;
+    let view = service.store.snapshot();
+    let mut entries = Vec::new();
+    if let Some(namespace_id) = namespace_of(&view, &space)? {
+        authorize(&view, session, &namespace_id, "read")?;
+        entries = view.catalog(&namespace_id, &prefix, usize::MAX)?;
+    }
+    let line = |key: &str, entry: &Value| {
+        estimate_tokens(key)
+            + estimate_tokens(entry.get("title").and_then(Value::as_str).unwrap_or(""))
+            + 3
+    };
+    // Group by the key segment that follows the prefix.
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (position, (key, _)) in entries.iter().enumerate() {
+        let rest = &key[prefix.len().min(key.len())..];
+        let head = match segment_end(rest) {
+            Some(end) => format!("{prefix}{}", &rest[..=end]),
+            None => key.clone(),
+        };
+        groups.entry(head).or_default().push(position);
+    }
+    let folded = |head: &str| estimate_tokens(head) + 4;
+    let mut open: BTreeSet<&str> = groups
+        .iter()
+        .filter(|(_, members)| members.len() == 1)
+        .map(|(head, _)| head.as_str())
+        .collect();
+    let mut used: usize = groups
+        .iter()
+        .map(|(head, members)| {
+            if members.len() == 1 {
+                line(&entries[members[0]].0, &entries[members[0]].1)
+            } else {
+                folded(head)
+            }
+        })
+        .sum();
+    // Open the smallest groups first while the listing still fits.
+    let mut by_size = groups
+        .iter()
+        .filter(|(_, members)| members.len() > 1)
+        .collect::<Vec<_>>();
+    by_size.sort_by_key(|(_, members)| members.len());
+    for (head, members) in by_size {
+        let cost: usize = members
+            .iter()
+            .map(|position| line(&entries[*position].0, &entries[*position].1))
+            .sum();
+        if used + cost <= budget + folded(head) {
+            used = used + cost - folded(head);
+            open.insert(head.as_str());
+        }
+    }
+    let mut pages = Vec::new();
+    let mut folders = Vec::new();
+    let mut spent = 0;
+    let mut complete = true;
+    for (head, members) in &groups {
+        if open.contains(head.as_str()) {
+            for position in members {
+                let (key, entry) = &entries[*position];
+                spent += line(key, entry);
+                if spent > budget {
+                    complete = false;
+                    break;
+                }
+                pages.push(Value::object([
+                    ("key", Value::from(key.as_str())),
+                    ("title", entry.get("title").cloned().unwrap_or(Value::Null)),
+                    ("kind", entry.get("kind").cloned().unwrap_or(Value::Null)),
+                ]));
+            }
+        } else {
+            spent += folded(head);
+            if spent > budget {
+                complete = false;
+            } else {
+                folders.push(Value::object([
+                    ("prefix", Value::from(head.as_str())),
+                    (
+                        "pages",
+                        Value::from(i64::try_from(members.len()).unwrap_or(i64::MAX)),
+                    ),
+                ]));
+            }
+        }
+        if !complete {
+            break;
+        }
+    }
+    Ok(Value::object([
+        ("object_type", Value::from("index")),
+        ("space", Value::from(space)),
+        ("prefix", Value::from(prefix)),
+        (
+            "total",
+            Value::from(i64::try_from(entries.len()).unwrap_or(i64::MAX)),
+        ),
+        ("pages", Value::Array(pages)),
+        ("groups", Value::Array(folders)),
+        ("complete", Value::Bool(complete)),
+    ]))
+}
+
+struct Term {
+    text: String,
+    weight: f32,
+}
+
+/// Pages read during one recall, each at most once. A page outside the
+/// requested key scope counts as absent.
+struct Loaded<'a> {
+    view: &'a dyn Reader,
+    namespace_id: &'a str,
+    scope: &'a str,
+    pages: HashMap<String, Option<Page>>,
+}
+
+impl Loaded<'_> {
+    fn fetch(&mut self, record_id: &str) -> Result<bool> {
+        if !self.pages.contains_key(record_id) {
+            let page = load_page(self.view, self.namespace_id, record_id)?
+                .filter(|page| page.key.starts_with(self.scope));
+            self.pages.insert(record_id.to_string(), page);
+        }
+        Ok(self.page(record_id).is_some())
+    }
+
+    fn page(&self, record_id: &str) -> Option<&Page> {
+        self.pages.get(record_id).and_then(Option::as_ref)
+    }
+}
+
+/// Query terms with their weights. Each query counts the same, however
+/// long it is, so one wordy part of a task cannot crowd out the others.
+fn query_terms(
+    view: &dyn Reader,
+    namespace_id: &str,
+    queries: &[String],
+    pages: f32,
+) -> Result<Vec<Term>> {
+    let mut merged: BTreeMap<String, f32> = BTreeMap::new();
+    for query in queries {
+        let mut seen = BTreeSet::new();
+        let tokens = analyzer::tokens(query)
+            .into_iter()
+            .filter(|token| seen.insert(token.clone()))
+            .collect::<Vec<_>>();
+        let has_bigram = tokens
+            .iter()
+            .any(|token| analyzer::is_cjk_term(token) && token.chars().count() > 1);
+        let mut weighted = Vec::new();
+        for token in tokens {
+            let df = view.term_df(namespace_id, &token)? as f32;
+            if df <= 0.0 {
+                continue;
+            }
+            // A term in most pages tells them apart poorly and costs a long scan.
+            if pages >= 50.0 && df * 2.0 > pages {
+                continue;
+            }
+            let mut weight = (1.0 + (pages - df + 0.5) / (df + 0.5)).ln();
+            if has_bigram && analyzer::is_cjk_term(&token) && token.chars().count() == 1 {
+                weight *= UNIGRAM;
+            }
+            weighted.push((token, weight));
+        }
+        let total: f32 = weighted.iter().map(|(_, weight)| weight).sum();
+        if total <= 0.0 {
+            continue;
+        }
+        for (token, weight) in weighted {
+            *merged.entry(token).or_insert(0.0) += weight / total;
+        }
+    }
+    let mut terms = merged
+        .into_iter()
+        .map(|(text, weight)| Term { text, weight })
+        .collect::<Vec<_>>();
+    terms.sort_by(|left, right| {
+        right
+            .weight
+            .total_cmp(&left.weight)
+            .then(left.text.cmp(&right.text))
+    });
+    terms.truncate(MAX_TERMS);
+    Ok(terms)
+}
+
+/// The parts of `body` that say the most about the query, in their
+/// original order, within `allowance` tokens.
+fn excerpt(body: &str, terms: &[Term], allowance: usize) -> String {
+    let blocks = body
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|block| !block.is_empty())
+        .collect::<Vec<_>>();
+    let mut scored = blocks
+        .iter()
+        .enumerate()
+        .map(|(position, block)| {
+            let present = analyzer::tokens(block).into_iter().collect::<BTreeSet<_>>();
+            let score: f32 = terms
+                .iter()
+                .filter(|term| present.contains(&term.text))
+                .map(|term| term.weight)
+                .sum();
+            (position, score)
+        })
+        .collect::<Vec<_>>();
+    scored.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+    let mut chosen = BTreeSet::new();
+    let mut used = 0;
+    for (position, _) in scored {
+        let cost = estimate_tokens(blocks[position]) + 1;
+        if used + cost > allowance {
+            continue;
+        }
+        used += cost;
+        chosen.insert(position);
+    }
+    if chosen.is_empty() {
+        // No block fits whole: cut the best one.
+        let Some(first) = blocks.first() else {
+            return String::new();
+        };
+        let mut cut = String::new();
+        for ch in first.chars() {
+            if estimate_tokens(&cut) + 2 > allowance {
+                break;
+            }
+            cut.push(ch);
+        }
+        return format!("{cut} …");
+    }
+    let mut out = String::new();
+    let mut previous: Option<usize> = None;
+    for position in chosen {
+        if !out.is_empty() {
+            out.push_str(if previous.is_some_and(|last| last + 1 == position) {
+                "\n\n"
+            } else {
+                "\n…\n"
+            });
+        }
+        out.push_str(blocks[position]);
+        previous = Some(position);
+    }
+    out
+}
+
+/// Return the pages a task needs within a token budget.
+///
+/// Pages are ranked by BM25 over key, title, aliases and body. Selection is
+/// greedy over what the picks so far leave uncovered, so a task that touches
+/// several subjects gets a page for each instead of several pages on its
+/// loudest one. Pages a pick depends on follow it. Each page is shown whole
+/// when it fits, otherwise by its most relevant paragraphs.
+pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+    json::reject_unknown(
+        payload,
+        &[
+            "space",
+            "queries",
+            "budget",
+            "scope",
+            "strategy",
+            "max_pages",
+        ],
+        "recall",
+    )?;
+    let space = space_of(payload)?;
+    let queries = text_list(payload, "queries", "recall")?;
+    if queries.is_empty() || queries.len() > 8 {
+        return Err(invalid("recall", "Give 1 to 8 queries."));
+    }
+    let budget = count_field(payload, "budget", 1500, 200, 20_000)?;
+    let max_pages = count_field(payload, "max_pages", 8, 1, 30)?;
+    let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("");
+    let plain = match payload.get("strategy").and_then(Value::as_str) {
+        None | Some("auto") => false,
+        Some("topk") => true,
+        Some(_) => return Err(invalid("recall", "strategy is auto or topk.")),
+    };
+    let view = service.store.snapshot();
+    let result = |hits: Vec<Value>, more: Vec<Value>, used: usize| {
+        Value::object([
+            ("object_type", Value::from("recall_result")),
+            ("space", Value::from(space.as_str())),
+            ("hits", Value::Array(hits)),
+            ("more", Value::Array(more)),
+            (
+                "used_tokens",
+                Value::from(i64::try_from(used).unwrap_or(i64::MAX)),
+            ),
+            (
+                "budget",
+                Value::from(i64::try_from(budget).unwrap_or(i64::MAX)),
+            ),
+        ])
+    };
+    let Some(namespace_id) = namespace_of(&view, &space)? else {
+        return Ok(result(Vec::new(), Vec::new(), 0));
+    };
+    authorize(&view, session, &namespace_id, "read")?;
+    let namespace = namespace_row(&view, &namespace_id)?;
+    let pages = namespace.integer("active_records")?.max(1) as f32;
+    let average = (view.len_total(&namespace_id)? as f32 / pages).max(1.0);
+    let terms = query_terms(&view, &namespace_id, &queries, pages)?;
+
+    // Per page, what each query term contributes.
+    let mut lengths: HashMap<String, f32> = HashMap::new();
+    let mut matches: HashMap<String, Vec<(usize, f32)>> = HashMap::new();
+    for (position, term) in terms.iter().enumerate() {
+        for (record_id, tf) in view.postings(&namespace_id, &term.text)? {
+            let length = match lengths.get(&record_id) {
+                Some(length) => *length,
+                None => {
+                    let stored = view.doc_len(&namespace_id, &record_id)? as f32;
+                    let length = if stored > 0.0 { stored } else { average };
+                    lengths.insert(record_id.clone(), length);
+                    length
+                }
+            };
+            let tf = tf as f32;
+            let score =
+                term.weight * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * length / average));
+            matches
+                .entry(record_id)
+                .or_default()
+                .push((position, score));
+        }
+    }
+    let mut ranked = matches
+        .iter()
+        .map(|(record_id, parts)| {
+            (
+                record_id.as_str(),
+                parts.iter().map(|(_, score)| score).sum::<f32>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(right.0)));
+    ranked.truncate(CANDIDATES);
+
+    let mut loaded = Loaded {
+        view: &view,
+        namespace_id: &namespace_id,
+        scope,
+        pages: HashMap::new(),
+    };
+
+    // (record, the page that pulled it in)
+    let mut selected: Vec<(String, Option<String>)> = Vec::new();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    let mut remaining = vec![1.0_f32; terms.len()];
+    let cover = |remaining: &mut Vec<f32>, record_id: &str| {
+        if plain {
+            return;
+        }
+        for (position, _) in matches.get(record_id).map(Vec::as_slice).unwrap_or(&[]) {
+            remaining[*position] *= COVERED;
+        }
+    };
+    // A query that names a page key gets that page first.
+    for query in &queries {
+        for word in std::iter::once(query.trim()).chain(query.split_whitespace()) {
+            let word = word
+                .trim_matches(|ch: char| matches!(ch, ',' | ';' | '"' | '\'' | '(' | ')' | '`'));
+            if word.is_empty() || selected.len() >= max_pages {
+                continue;
+            }
+            let Some(entry) = view.catalog_entry(&namespace_id, word)? else {
+                continue;
+            };
+            let Some(record_id) = entry.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !taken.contains(record_id) && loaded.fetch(record_id)? {
+                taken.insert(record_id.to_string());
+                selected.push((record_id.to_string(), None));
+                cover(&mut remaining, record_id);
+            }
+        }
+    }
+    let mut first: Option<f32> = None;
+    while selected.len() < max_pages {
+        let mut best: Option<(&str, f32)> = None;
+        for (record_id, _) in &ranked {
+            if taken.contains(*record_id) {
+                continue;
+            }
+            let gain: f32 = matches[*record_id]
+                .iter()
+                .map(|(position, score)| remaining[*position] * score)
+                .sum();
+            if best.is_none_or(|(_, top)| gain > top) {
+                best = Some((*record_id, gain));
+            }
+        }
+        let Some((record_id, gain)) = best else {
+            break;
+        };
+        if gain <= 0.0 || first.is_some_and(|top| gain < top * CUTOFF) {
+            break;
+        }
+        taken.insert(record_id.to_string());
+        if !loaded.fetch(record_id)? {
+            continue;
+        }
+        first.get_or_insert(gain);
+        selected.push((record_id.to_string(), None));
+        cover(&mut remaining, record_id);
+    }
+    // What a selected page depends on, and what replaced it, comes along.
+    if !plain {
+        let mut position = 0;
+        while position < selected.len() && selected.len() < max_pages + 4 {
+            let record_id = selected[position].0.clone();
+            let mut followers = Vec::new();
+            for (relation, target) in view.edges_out(&namespace_id, &record_id)? {
+                if relation == "depends_on" {
+                    followers.push(target);
+                }
+            }
+            for (relation, source) in view.edges_in(&namespace_id, &record_id)? {
+                if relation == "supersedes" {
+                    followers.push(source);
+                }
+            }
+            let mut added = 0;
+            for follower in followers {
+                if added == 3 || taken.contains(&follower) {
+                    continue;
+                }
+                taken.insert(follower.clone());
+                if loaded.fetch(&follower)? {
+                    selected.insert(position + 1 + added, (follower, Some(record_id.clone())));
+                    added += 1;
+                }
+            }
+            position += 1;
+        }
+    }
+
+    // Pack the pages into the budget.
+    let share = (budget / 3).max(250);
+    let mut used = 0;
+    let mut hits = Vec::new();
+    let mut more = Vec::new();
+    let brief = |page: &Page| {
+        Value::object([
+            ("key", Value::from(page.key.as_str())),
+            ("title", Value::from(page.field("title"))),
+        ])
+    };
+    for (record_id, parent) in &selected {
+        let Some(page) = loaded.page(record_id) else {
+            continue;
+        };
+        let header = estimate_tokens(&page.key) + estimate_tokens(page.field("title")) + 12;
+        let left = budget.saturating_sub(used);
+        if left < header + 40 {
+            more.push(brief(page));
+            continue;
+        }
+        let allowance = share.min(left).saturating_sub(header);
+        let body = page.field("body");
+        let text = if estimate_tokens(body) <= allowance {
+            body.to_string()
+        } else {
+            excerpt(body, &terms, allowance)
+        };
+        used += header + estimate_tokens(&text);
+        let mut shown = card(&view, &namespace_id, page, text)?;
+        if let (Some(parent), Value::Object(fields)) = (parent, &mut shown)
+            && let Some(source) = loaded.page(parent)
+            && let Some(slot) = fields.iter_mut().find(|(name, _)| name == "via")
+        {
+            slot.1 = Value::from(source.key.as_str());
+        }
+        hits.push(shown);
+    }
+    // A page shown because another links to it already says so; the link
+    // back would only repeat it.
+    let shown = hits
+        .iter()
+        .filter_map(|hit| hit.get("key").and_then(Value::as_str).map(str::to_string))
+        .collect::<BTreeSet<_>>();
+    for hit in &mut hits {
+        if let Value::Object(fields) = hit
+            && let Some((_, Value::Array(links))) =
+                fields.iter_mut().find(|(name, _)| name == "links")
+        {
+            links.retain(|link| {
+                link.get("direction").and_then(Value::as_str) != Some("in")
+                    || !link
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .is_some_and(|key| shown.contains(key))
+            });
+        }
+    }
+    // Name what else matched, so the caller can ask for it.
+    for (record_id, _) in &ranked {
+        if more.len() >= 5 {
+            break;
+        }
+        if taken.contains(*record_id) || !loaded.fetch(record_id)? {
+            continue;
+        }
+        if let Some(page) = loaded.page(record_id) {
+            more.push(brief(page));
+        }
+    }
+    Ok(result(hits, more, used))
+}

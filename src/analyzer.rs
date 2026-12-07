@@ -9,6 +9,24 @@ pub fn index_text(original: &str) -> String {
     original.nfc().collect()
 }
 
+/// A rough token count for budgeting output: four ASCII characters or one
+/// wider character per token. It is an estimate, not a tokenizer.
+pub fn estimate_tokens(text: &str) -> usize {
+    let (mut narrow, mut wide) = (0_usize, 0_usize);
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            narrow += 1;
+        } else {
+            wide += 1;
+        }
+    }
+    narrow.div_ceil(4) + wide
+}
+
+pub fn is_cjk_term(term: &str) -> bool {
+    term.chars().next().is_some_and(is_cjk)
+}
+
 pub fn tokens(original: &str) -> Vec<String> {
     let text = index_text(original);
     let chars: Vec<char> = text.chars().collect();

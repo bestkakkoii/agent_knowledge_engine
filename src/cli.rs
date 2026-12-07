@@ -53,7 +53,11 @@ struct Invocation {
 }
 
 pub fn run() -> Result<i32> {
-    let invocation = parse(std::env::args().skip(1))?;
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(code) = crate::agent_cli::try_run(&args)? {
+        return Ok(code);
+    }
+    let invocation = parse(args)?;
     if invocation.command.is_empty() {
         print_help();
         return Ok(0);
@@ -62,7 +66,7 @@ pub fn run() -> Result<i32> {
         emit(&capabilities_document());
         return Ok(0);
     }
-    let config = load_config(invocation.config.as_deref())?;
+    let (config, _) = load_config(invocation.config.as_deref())?;
     let mut payload = load_payload(invocation.input.as_deref())?;
     if let Some(namespace) = &invocation.namespace {
         domain::id(namespace, "namespace")?;
@@ -188,7 +192,8 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
         .await
 }
 
-fn load_config(path: Option<&str>) -> Result<Config> {
+/// The configuration and the path it was read from.
+pub(crate) fn load_config(path: Option<&str>) -> Result<(Config, String)> {
     let configured = match path {
         Some(path) => path.to_string(),
         None => std::env::var("AKE_CONFIG").map_err(|_| {
@@ -198,7 +203,7 @@ fn load_config(path: Option<&str>) -> Result<Config> {
             )
         })?,
     };
-    Config::load(Path::new(&configured))
+    Ok((Config::load(Path::new(&configured))?, configured))
 }
 
 fn load_payload(path: Option<&str>) -> Result<Value> {
@@ -292,7 +297,7 @@ fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String> 
     Ok(next.clone())
 }
 
-fn exit_code(envelope: &Value) -> i32 {
+pub(crate) fn exit_code(envelope: &Value) -> i32 {
     match envelope.get("code").and_then(Value::as_str) {
         Some("invalid_input") => 2,
         Some("capability_unavailable") => 3,
@@ -321,8 +326,9 @@ fn print_help() {
          ake --help\n  \
          ake capabilities\n  \
          ake --config <absolute-path> <command> [--input <absolute-path|->] [--namespace <id>] [--quiet]\n\n\
-         Commands:\n  {}",
-        COMMANDS.join("\n  ")
+         Commands:\n  {}\n\n{}",
+        COMMANDS.join("\n  "),
+        crate::agent_cli::HELP
     );
 }
 

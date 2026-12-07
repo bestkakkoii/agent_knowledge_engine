@@ -1,5 +1,6 @@
 //! Authorization, transactions and retrieval. One code path serves the CLI and the broker.
 
+mod agent;
 mod work;
 
 pub use work::restore_backup;
@@ -395,6 +396,11 @@ impl Service {
             "backup_create" => work::backup_create(self, &live, payload),
             "schema_migrate" => work::schema_migrate(self, &live, payload),
             "rag_context" => work::rag_context(self, &live, request_id, payload),
+            "remember" => agent::remember(self, &live, request_id, payload),
+            "forget" => agent::forget(self, &live, request_id, payload),
+            "recall" => agent::recall(self, &live, payload),
+            "get" => agent::page_get(self, &live, payload),
+            "index" => agent::index(self, &live, payload),
             _ => Err(invalid("request", "Operation is not recognized.")),
         }
     }
@@ -483,6 +489,15 @@ pub(crate) fn authorize(
     action: &str,
 ) -> Result<()> {
     domain::id(namespace_id, "namespace")?;
+    // The owner can issue itself any grant, so asking it to do so first
+    // would add a step and no protection.
+    if session.owner_admin {
+        return if view.exists(&NAMESPACES, &[namespace_id])? {
+            Ok(())
+        } else {
+            Err(missing("namespace"))
+        };
+    }
     if let Some(scope) = &session.namespace_scope
         && scope != namespace_id
     {

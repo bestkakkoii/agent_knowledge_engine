@@ -435,12 +435,12 @@ fn broker_persists_and_retrieves_without_semantic() {
                 "evidence",
                 evidence(
                     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                    "owner must not write knowledge",
+                    "a namespace that does not exist takes no evidence",
                 ),
             ),
         ])),
     );
-    assert_eq!(code, 5, "{denied:?}");
+    assert_eq!(code, 4, "{denied:?}");
     let created = namespace_create(&owner_config);
     let namespace_id = created
         .get("namespace_id")

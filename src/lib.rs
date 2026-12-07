@@ -1,6 +1,7 @@
 #![recursion_limit = "512"]
 #![deny(warnings)]
 
+mod agent_cli;
 pub mod analyzer;
 pub mod app;
 pub mod cli;

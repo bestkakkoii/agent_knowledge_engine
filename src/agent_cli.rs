@@ -1,0 +1,437 @@
+//! The commands agents use: `recall`, `remember`, `get`, `index`, `forget`.
+//! Arguments are plain words and flags, output is plain text sized for a
+//! model's context, and the broker is started when it is not running.
+
+use crate::cli;
+use crate::config::Config;
+use crate::error::{Code, Error, Result, invalid};
+use crate::json::Value;
+use crate::service::{self, CallResult};
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+const COMMANDS: &[&str] = &["recall", "remember", "get", "index", "forget"];
+
+pub const HELP: &str = "\
+Agent commands (plain text out, --json for JSON):
+  ake recall <task or question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
+  ake remember <key> --title <text> [--kind <kind>] [--body <text> | --file <path>]
+               [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
+  ake get <key>...
+  ake index [<key prefix>] [--budget <tokens>]
+  ake forget <key> --reason <text>
+  Every command takes [--space <name>] (default: main). The body of `remember`
+  is read from standard input when neither --body nor --file is given.
+  kinds: fact procedure decision experience failed_approach constraint research concept
+  relations: depends_on contradicts supersedes related_to";
+
+#[derive(Default)]
+struct Arguments {
+    command: String,
+    operands: Vec<String>,
+    config: Option<String>,
+    json: bool,
+    single: Vec<(String, String)>,
+    aliases: Vec<String>,
+    links: Vec<String>,
+}
+
+impl Arguments {
+    fn flag(&self, name: &str) -> Option<&str> {
+        self.single
+            .iter()
+            .find(|(flag, _)| flag == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+fn parse(args: &[String]) -> Result<Option<Arguments>> {
+    let mut parsed = Arguments::default();
+    let mut literal = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        index += 1;
+        if literal || !arg.starts_with("--") {
+            if parsed.command.is_empty() {
+                if !COMMANDS.contains(&arg) {
+                    return Ok(None);
+                }
+                parsed.command = arg.to_string();
+            } else {
+                parsed.operands.push(arg.to_string());
+            }
+            continue;
+        }
+        match arg {
+            "--" => literal = true,
+            "--json" => parsed.json = true,
+            "--help" => return Ok(None),
+            "--config" | "--space" | "--budget" | "--pages" | "--scope" | "--strategy"
+            | "--title" | "--kind" | "--body" | "--file" | "--source" | "--reason" | "--alias"
+            | "--link" => {
+                let Some(value) = args.get(index) else {
+                    // The general parser reports flags of the other commands.
+                    if parsed.command.is_empty() {
+                        return Ok(None);
+                    }
+                    return Err(invalid("cli", format!("{arg} requires a value.")));
+                };
+                index += 1;
+                match arg {
+                    "--config" => parsed.config = Some(value.clone()),
+                    "--alias" => parsed.aliases.push(value.clone()),
+                    "--link" => parsed.links.push(value.clone()),
+                    _ => parsed.single.push((arg.to_string(), value.clone())),
+                }
+            }
+            _ if parsed.command.is_empty() => return Ok(None),
+            _ => return Err(invalid("cli", format!("Unknown flag {arg}."))),
+        }
+    }
+    if parsed.command.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(parsed))
+}
+
+/// Run an agent command. `None` means the arguments name another command.
+pub fn try_run(args: &[String]) -> Result<Option<i32>> {
+    let Some(arguments) = parse(args)? else {
+        return Ok(None);
+    };
+    let payload = payload_of(&arguments)?;
+    let (config, config_path) = cli::load_config(arguments.config.as_deref())?;
+    let outcome = match service::call(&config, &arguments.command, &payload) {
+        Err(error) if matches!(error.code, Code::Unavailable) && error.stage == "broker" => {
+            start_broker(&config, &config_path)?;
+            service::call(&config, &arguments.command, &payload)?
+        }
+        other => other?,
+    };
+    let mut out = std::io::stdout().lock();
+    let (text, code) = match outcome {
+        CallResult::Done(value) if arguments.json => (value.canonical(), 0),
+        CallResult::Done(value) => (render(&arguments.command, &value), 0),
+        CallResult::Rejected(envelope) if arguments.json => {
+            let code = cli::exit_code(&envelope);
+            (envelope.canonical(), code)
+        }
+        CallResult::Rejected(envelope) => (
+            format!(
+                "error {}: {}",
+                envelope.get("code").and_then(Value::as_str).unwrap_or(""),
+                envelope
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The request was rejected."),
+            ),
+            cli::exit_code(&envelope),
+        ),
+    };
+    let _ = out.write_all(text.trim_end().as_bytes());
+    let _ = out.write_all(b"\n");
+    let _ = out.flush();
+    Ok(Some(code))
+}
+
+fn number(arguments: &Arguments, flag: &str) -> Result<Option<Value>> {
+    arguments
+        .flag(flag)
+        .map(|text| {
+            text.parse::<i64>()
+                .map(Value::from)
+                .map_err(|_| invalid("cli", format!("{flag} takes a whole number.")))
+        })
+        .transpose()
+}
+
+fn payload_of(arguments: &Arguments) -> Result<Value> {
+    let mut fields: Vec<(String, Value)> = Vec::new();
+    let mut put = |name: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            fields.push((name.to_string(), value));
+        }
+    };
+    let text = |flag: &str| arguments.flag(flag).map(Value::from);
+    let operands = || {
+        Value::Array(
+            arguments
+                .operands
+                .iter()
+                .map(|operand| Value::from(operand.as_str()))
+                .collect(),
+        )
+    };
+    let one_key = || match arguments.operands.as_slice() {
+        [key] => Ok(Value::from(key.as_str())),
+        _ => Err(invalid("cli", "Give exactly one page key.")),
+    };
+    put("space", text("--space"));
+    match arguments.command.as_str() {
+        "recall" => {
+            if arguments.operands.is_empty() {
+                return Err(invalid("cli", "Say what the task or question is."));
+            }
+            put("queries", Some(operands()));
+            put("budget", number(arguments, "--budget")?);
+            put("max_pages", number(arguments, "--pages")?);
+            put("scope", text("--scope"));
+            // For measuring retrieval: `topk` is plain ranking.
+            put("strategy", text("--strategy"));
+        }
+        "get" => {
+            if arguments.operands.is_empty() {
+                return Err(invalid("cli", "Give at least one page key."));
+            }
+            put("keys", Some(operands()));
+        }
+        "index" => {
+            if arguments.operands.len() > 1 {
+                return Err(invalid("cli", "Give at most one key prefix."));
+            }
+            put(
+                "prefix",
+                arguments
+                    .operands
+                    .first()
+                    .map(|prefix| Value::from(prefix.as_str())),
+            );
+            put("budget", number(arguments, "--budget")?);
+        }
+        "forget" => {
+            put("key", Some(one_key()?));
+            put("reason", text("--reason"));
+        }
+        _ => {
+            put("key", Some(one_key()?));
+            let body = match (arguments.flag("--body"), arguments.flag("--file")) {
+                (Some(_), Some(_)) => {
+                    return Err(invalid("cli", "Give --body or --file, not both."));
+                }
+                (Some(body), None) => body.to_string(),
+                (None, Some(path)) => std::fs::read_to_string(path).map_err(|error| {
+                    invalid("cli", format!("--file could not be read: {error}"))
+                })?,
+                (None, None) => {
+                    let mut body = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut body)
+                        .map_err(|error| invalid("cli", error.to_string()))?;
+                    body
+                }
+            };
+            // A leading markdown heading is the title when none is given.
+            let heading = body
+                .trim_start()
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("# "))
+                .map(|title| title.trim().to_string());
+            let (title, body) = match (arguments.flag("--title"), heading) {
+                (Some(title), _) => (title.to_string(), body),
+                // The heading moves to the title, so the page says it once.
+                (None, Some(heading)) => {
+                    let rest = body.trim_start();
+                    let rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
+                    (heading, rest.to_string())
+                }
+                (None, None) => {
+                    return Err(invalid(
+                        "cli",
+                        "Give --title, or start the body with a '# ' heading.",
+                    ));
+                }
+            };
+            put("title", Some(Value::from(title)));
+            put("body", Some(Value::from(body)));
+            put("kind", text("--kind"));
+            put("source", text("--source"));
+            put("reason", text("--reason"));
+            if !arguments.aliases.is_empty() {
+                put(
+                    "aliases",
+                    Some(Value::Array(
+                        arguments
+                            .aliases
+                            .iter()
+                            .map(|alias| Value::from(alias.as_str()))
+                            .collect(),
+                    )),
+                );
+            }
+            let mut links = Vec::new();
+            for link in &arguments.links {
+                let Some((relation, key)) = link.split_once(':') else {
+                    return Err(invalid("cli", "--link takes <relation>:<key>."));
+                };
+                links.push(Value::object([
+                    ("relation", Value::from(relation)),
+                    ("key", Value::from(key)),
+                ]));
+            }
+            if !links.is_empty() {
+                put("links", Some(Value::Array(links)));
+            }
+        }
+    }
+    Ok(Value::Object(fields))
+}
+
+/// Start the broker as its own process and wait until it accepts.
+fn start_broker(config: &Config, config_path: &str) -> Result<()> {
+    let program = std::env::current_exe()
+        .map_err(|error| crate::error::unavailable("broker", error.to_string()))?;
+    let mut command = std::process::Command::new(program);
+    command
+        .args(["--config", config_path, "serve", "start"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: the broker outlives
+        // this command and does not receive its console signals.
+        command.creation_flags(0x0000_0200 | 0x0800_0000);
+        // Whoever captures this command's output waits for every holder of
+        // the pipe to close it. The broker must not be one of them.
+        command.inherit_handles(false);
+    }
+    command
+        .spawn()
+        .map_err(|error| crate::error::unavailable("broker", error.to_string()))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        if crate::platform::pipe::connect(&config.endpoint).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(Error::new(
+        Code::Unavailable,
+        "broker",
+        "The broker did not start. Run `ake doctor`, and `ake store init` on a new machine.",
+    ))
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+    value.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+fn items<'a>(value: &'a Value, name: &str) -> &'a [Value] {
+    value.get(name).and_then(Value::as_array).unwrap_or(&[])
+}
+
+fn render_card(out: &mut String, page: &Value, command: &str) {
+    let key = field(page, "key");
+    out.push_str(&format!(
+        "[{key}] {} ({}, r{}, {})",
+        field(page, "title"),
+        field(page, "kind"),
+        page.get("revision").and_then(Value::as_i64).unwrap_or(0),
+        field(page, "updated"),
+    ));
+    let via = field(page, "via");
+    if !via.is_empty() {
+        out.push_str(&format!(" <- linked from {via}"));
+    }
+    out.push('\n');
+    out.push_str(field(page, "text"));
+    out.push('\n');
+    let aliases = items(page, "aliases")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    if !aliases.is_empty() {
+        out.push_str(&format!("aliases: {}\n", aliases.join(", ")));
+    }
+    let links = items(page, "links")
+        .iter()
+        .map(|link| {
+            let arrow = if field(link, "direction") == "in" {
+                "<- "
+            } else {
+                ""
+            };
+            format!("{arrow}{} {}", field(link, "relation"), field(link, "key"))
+        })
+        .collect::<Vec<_>>();
+    if !links.is_empty() {
+        out.push_str(&format!("links: {}\n", links.join("; ")));
+    }
+    if command == "recall" && page.get("truncated").and_then(Value::as_bool) == Some(true) {
+        out.push_str(&format!(
+            "(excerpt; whole page is ~{} tokens: ake get {key})\n",
+            page.get("tokens").and_then(Value::as_i64).unwrap_or(0),
+        ));
+    }
+}
+
+fn render(command: &str, value: &Value) -> String {
+    let mut out = String::new();
+    match command {
+        "recall" => {
+            let hits = items(value, "hits");
+            if hits.is_empty() {
+                out.push_str("no pages match\n");
+            }
+            for page in hits {
+                render_card(&mut out, page, command);
+                out.push('\n');
+            }
+            let more = items(value, "more")
+                .iter()
+                .map(|page| format!("{} — {}", field(page, "key"), field(page, "title")))
+                .collect::<Vec<_>>();
+            if !more.is_empty() {
+                out.push_str(&format!("also: {}\n", more.join(" | ")));
+            }
+        }
+        "get" => {
+            for page in items(value, "pages") {
+                render_card(&mut out, page, command);
+                out.push('\n');
+            }
+            let absent = items(value, "missing")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            if !absent.is_empty() {
+                out.push_str(&format!("no such page: {}\n", absent.join(", ")));
+            }
+        }
+        "index" => {
+            out.push_str(&format!(
+                "{} pages{}\n",
+                value.get("total").and_then(Value::as_i64).unwrap_or(0),
+                if value.get("complete").and_then(Value::as_bool) == Some(false) {
+                    " (listing cut at the budget; give a longer prefix)"
+                } else {
+                    ""
+                },
+            ));
+            for page in items(value, "pages") {
+                out.push_str(&format!(
+                    "{} — {}\n",
+                    field(page, "key"),
+                    field(page, "title")
+                ));
+            }
+            for group in items(value, "groups") {
+                out.push_str(&format!(
+                    "{}* ({} pages)\n",
+                    field(group, "prefix"),
+                    group.get("pages").and_then(Value::as_i64).unwrap_or(0),
+                ));
+            }
+        }
+        _ => out.push_str(&format!(
+            "{} {} r{}\n",
+            field(value, "status"),
+            field(value, "key"),
+            value.get("revision").and_then(Value::as_i64).unwrap_or(0),
+        )),
+    }
+    out
+}

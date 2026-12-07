@@ -276,10 +276,21 @@ pub static BRIDGES: Table = Table {
     indexes: &[],
 };
 
+/// Agent-facing names for namespaces.
+pub static SPACES: Table = Table {
+    name: "spaces",
+    space: Space::Rows,
+    tag: "s",
+    columns: &["name", "namespace_id"],
+    key: 1,
+    indexes: &[],
+};
+
 /// Tables an administrative backup carries. Derived entries are rebuilt.
 pub static BACKUP_TABLES: &[&Table] = &[
     &META,
     &NAMESPACES,
+    &SPACES,
     &CREDENTIALS,
     &EVIDENCE,
     &REVISIONS,
@@ -296,6 +307,15 @@ const POSTING: &str = "p";
 const RECORD_TERMS: &str = "pt";
 const TERM_DF: &str = "d";
 const VECTOR: &str = "x";
+/// `(ns, record)` -> weighted term count of the record.
+const DOC_LEN: &str = "dl";
+/// `(ns)` -> sum of every indexed record's length.
+const LEN_TOTAL: &str = "dt";
+/// `(ns, source, relation, target)` and its mirror `(ns, target, relation, source)`.
+const EDGE_OUT: &str = "go";
+const EDGE_IN: &str = "gi";
+/// `(ns, page key)` -> listing entry of a visible page.
+const CATALOG: &str = "k";
 
 #[derive(Clone)]
 pub struct Row {
@@ -573,6 +593,77 @@ pub trait Reader {
         .collect()
     }
 
+    fn doc_len(&self, namespace_id: &str, record_id: &str) -> Result<i64> {
+        self.raw_get(Space::Index, &key_of(DOC_LEN, &[namespace_id, record_id]))?
+            .map_or(Ok(0), |bytes| number(&bytes))
+    }
+
+    fn len_total(&self, namespace_id: &str) -> Result<i64> {
+        self.raw_get(Space::Index, &key_of(LEN_TOTAL, &[namespace_id]))?
+            .map_or(Ok(0), |bytes| number(&bytes))
+    }
+
+    /// `(relation, target record)` edges leaving a record.
+    fn edges_out(&self, namespace_id: &str, record_id: &str) -> Result<Vec<(String, String)>> {
+        self.edges(EDGE_OUT, namespace_id, record_id)
+    }
+
+    /// `(relation, source record)` edges arriving at a record.
+    fn edges_in(&self, namespace_id: &str, record_id: &str) -> Result<Vec<(String, String)>> {
+        self.edges(EDGE_IN, namespace_id, record_id)
+    }
+
+    #[doc(hidden)]
+    fn edges(
+        &self,
+        tag: &str,
+        namespace_id: &str,
+        record_id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        self.raw_scan(
+            Space::Index,
+            &prefix_of(tag, &[namespace_id, record_id]),
+            usize::MAX,
+        )?
+        .iter()
+        .map(|(key, _)| {
+            let mut parts = parts_of(key)?;
+            let other = parts.pop();
+            let relation = parts.pop();
+            relation
+                .zip(other)
+                .ok_or_else(|| corrupt("storage", "An edge key is malformed."))
+        })
+        .collect()
+    }
+
+    /// `(key, entry)` of visible pages whose key starts with `starts`, in
+    /// key order. The entry is what a listing shows, so no document is read.
+    fn catalog(
+        &self,
+        namespace_id: &str,
+        starts: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, Value)>> {
+        // No closing separator: the last part is a prefix.
+        let prefix = key_of(CATALOG, &[namespace_id, starts]);
+        self.raw_scan(Space::Index, &prefix, limit)?
+            .iter()
+            .map(|(key, bytes)| {
+                let page = parts_of(key)?
+                    .pop()
+                    .ok_or_else(|| corrupt("storage", "A catalog key is malformed."))?;
+                Ok((page, json::parse(bytes)?))
+            })
+            .collect()
+    }
+
+    fn catalog_entry(&self, namespace_id: &str, key: &str) -> Result<Option<Value>> {
+        self.raw_get(Space::Index, &key_of(CATALOG, &[namespace_id, key]))?
+            .map(|bytes| json::parse(&bytes))
+            .transpose()
+    }
+
     /// `(record_id, vector)` for every embedded record of a namespace.
     fn vectors(&self, namespace_id: &str) -> Result<Vec<(String, Vec<u8>)>> {
         self.raw_scan(
@@ -808,6 +899,22 @@ impl WriteTxn<'_> {
         text_value: &str,
         eligible: bool,
     ) -> Result<()> {
+        let counts = if eligible {
+            term_counts(text_value)
+        } else {
+            BTreeMap::new()
+        };
+        self.replace_terms(namespace_id, record_id, &counts)
+    }
+
+    /// Replace a record's postings with `current`. An empty map removes the
+    /// record from the lexical and vector indexes.
+    pub fn replace_terms(
+        &mut self,
+        namespace_id: &str,
+        record_id: &str,
+        current: &BTreeMap<String, i64>,
+    ) -> Result<()> {
         let terms_key = key_of(RECORD_TERMS, &[namespace_id, record_id]);
         let mut previous = BTreeSet::new();
         if let Some(bytes) = self.raw_get(Space::Index, &terms_key)? {
@@ -817,11 +924,6 @@ impl WriteTxn<'_> {
                 }
             }
         }
-        let current = if eligible {
-            term_counts(text_value)
-        } else {
-            BTreeMap::new()
-        };
         for term in &previous {
             if !current.contains_key(term) {
                 self.raw_delete(
@@ -831,7 +933,7 @@ impl WriteTxn<'_> {
                 self.shift_df(namespace_id, term, -1)?;
             }
         }
-        for (term, tf) in &current {
+        for (term, tf) in current {
             self.raw_put(
                 Space::Index,
                 key_of(POSTING, &[namespace_id, term, record_id]),
@@ -841,8 +943,14 @@ impl WriteTxn<'_> {
                 self.shift_df(namespace_id, term, 1)?;
             }
         }
+        let length_key = key_of(DOC_LEN, &[namespace_id, record_id]);
+        let total_key = key_of(LEN_TOTAL, &[namespace_id]);
+        let length: i64 = current.values().sum();
+        let total = self.len_total(namespace_id)? - self.doc_len(namespace_id, record_id)? + length;
+        self.raw_put(Space::Index, total_key, total.max(0).to_le_bytes().to_vec());
         if current.is_empty() {
             self.raw_delete(Space::Index, terms_key);
+            self.raw_delete(Space::Index, length_key);
             self.delete_vector(namespace_id, record_id);
         } else {
             let terms = Value::Array(
@@ -852,6 +960,48 @@ impl WriteTxn<'_> {
                     .collect(),
             );
             self.raw_put(Space::Index, terms_key, terms.canonical().into_bytes());
+            self.raw_put(Space::Index, length_key, length.to_le_bytes().to_vec());
+        }
+        Ok(())
+    }
+
+    /// Set or remove the listing entry of a page.
+    pub fn set_catalog(&mut self, namespace_id: &str, key: &str, entry: Option<&Value>) {
+        let stored = key_of(CATALOG, &[namespace_id, key]);
+        match entry {
+            Some(entry) => self.raw_put(Space::Index, stored, entry.canonical().into_bytes()),
+            None => self.raw_delete(Space::Index, stored),
+        }
+    }
+
+    /// Replace the edges leaving a record with `(relation, target)` pairs.
+    pub fn replace_edges(
+        &mut self,
+        namespace_id: &str,
+        record_id: &str,
+        edges: &[(String, String)],
+    ) -> Result<()> {
+        for (relation, target) in self.edges_out(namespace_id, record_id)? {
+            self.raw_delete(
+                Space::Index,
+                key_of(EDGE_OUT, &[namespace_id, record_id, &relation, &target]),
+            );
+            self.raw_delete(
+                Space::Index,
+                key_of(EDGE_IN, &[namespace_id, &target, &relation, record_id]),
+            );
+        }
+        for (relation, target) in edges {
+            self.raw_put(
+                Space::Index,
+                key_of(EDGE_OUT, &[namespace_id, record_id, relation, target]),
+                Vec::new(),
+            );
+            self.raw_put(
+                Space::Index,
+                key_of(EDGE_IN, &[namespace_id, target, relation, record_id]),
+                Vec::new(),
+            );
         }
         Ok(())
     }

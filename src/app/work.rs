@@ -691,7 +691,7 @@ fn apply_batch(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_batch(
+pub(super) fn write_batch(
     txn: &mut WriteTxn<'_>,
     session: &Session,
     request_id: &str,
@@ -1056,17 +1056,85 @@ fn write_revision(
     ))?;
     adjust_active(txn, namespace_id, was, eligible)?;
     txn.replace_citations(namespace_id, &record_id, &evidence_ids)?;
-    let indexed = format!(
-        "{key}\n{}\n{body}",
-        json::string_field(revision, "title", "revision")?
-    );
-    txn.replace_postings(namespace_id, &record_id, &indexed, eligible)?;
-    if semantic && eligible {
-        write_vector(txn, namespace_id, &record_id, &indexed)?;
-    } else {
-        txn.delete_vector(namespace_id, &record_id);
-    }
+    index_record(txn, namespace_id, &record_id, revision, eligible, semantic)?;
     Ok((record_id, revision_id))
+}
+
+/// How much a term in the key, the title or an alias counts against one in
+/// the body. These fields name the page, so a match there says more.
+const NAME_WEIGHT: i64 = 3;
+
+pub(super) fn aliases_of(document: &Value) -> Vec<&str> {
+    document
+        .get("aliases")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Derived entries of one record: postings, edges and the vector.
+fn index_record(
+    txn: &mut WriteTxn<'_>,
+    namespace_id: &str,
+    record_id: &str,
+    document: &Value,
+    eligible: bool,
+    semantic: bool,
+) -> Result<()> {
+    let key = json::string_field(document, "key", "revision")?;
+    let title = json::string_field(document, "title", "revision")?;
+    let body = json::string_field(document, "body", "revision")?;
+    let mut counts = BTreeMap::new();
+    let mut edges = Vec::new();
+    if eligible {
+        for token in crate::analyzer::tokens(body) {
+            *counts.entry(token).or_insert(0) += 1;
+        }
+        for name in [key, title].into_iter().chain(aliases_of(document)) {
+            for token in crate::analyzer::tokens(name) {
+                *counts.entry(token).or_insert(0) += NAME_WEIGHT;
+            }
+        }
+        for dependency in document
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .unwrap_or(&[])
+        {
+            edges.push((
+                json::string_field(dependency, "relation", "revision")?.to_string(),
+                json::string_field(dependency, "record_id", "revision")?.to_string(),
+            ));
+        }
+    }
+    txn.replace_terms(namespace_id, record_id, &counts)?;
+    txn.replace_edges(namespace_id, record_id, &edges)?;
+    let entry = eligible.then(|| {
+        let tokens = crate::analyzer::estimate_tokens(body);
+        Value::object([
+            ("id", Value::from(record_id)),
+            ("title", Value::from(title)),
+            ("kind", document.get("kind").cloned().unwrap_or(Value::Null)),
+            (
+                "at",
+                document.get("created_at").cloned().unwrap_or(Value::Null),
+            ),
+            (
+                "tokens",
+                Value::from(i64::try_from(tokens).unwrap_or(i64::MAX)),
+            ),
+        ])
+    });
+    txn.set_catalog(namespace_id, key, entry.as_ref());
+    if semantic && eligible {
+        let names = aliases_of(document).join("\n");
+        let text = format!("{key}\n{title}\n{names}\n{body}");
+        write_vector(txn, namespace_id, record_id, &text)?;
+    } else {
+        txn.delete_vector(namespace_id, record_id);
+    }
+    Ok(())
 }
 
 fn adjust_active(txn: &mut WriteTxn<'_>, namespace_id: &str, was: bool, now: bool) -> Result<()> {
@@ -2300,10 +2368,6 @@ fn rebuild_indexes(txn: &mut WriteTxn<'_>, semantic: bool) -> Result<()> {
         let record_id = row.text("record_id")?;
         let document = json::parse(row.str("document_json")?.as_bytes())?;
         let eligible = row.integer("eligible")? == 1;
-        let key = json::string_field(&document, "key", "restore")?;
-        let title = json::string_field(&document, "title", "restore")?;
-        let body = json::string_field(&document, "body", "restore")?;
-        let indexed = format!("{key}\n{title}\n{body}");
         let mut evidence_ids = Vec::new();
         if let Some(citations) = document.get("citations").and_then(Value::as_array) {
             for citation in citations {
@@ -2313,10 +2377,14 @@ fn rebuild_indexes(txn: &mut WriteTxn<'_>, semantic: bool) -> Result<()> {
             }
         }
         txn.replace_citations(&namespace_id, &record_id, &evidence_ids)?;
-        txn.replace_postings(&namespace_id, &record_id, &indexed, eligible)?;
-        if semantic && eligible {
-            write_vector(txn, &namespace_id, &record_id, &indexed)?;
-        }
+        index_record(
+            txn,
+            &namespace_id,
+            &record_id,
+            &document,
+            eligible,
+            semantic,
+        )?;
     }
     Ok(())
 }
@@ -2336,7 +2404,7 @@ fn write_exclusive(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn namespace_row(view: &dyn Reader, namespace_id: &str) -> Result<Row> {
+pub(super) fn namespace_row(view: &dyn Reader, namespace_id: &str) -> Result<Row> {
     view.get(&NAMESPACES, &[namespace_id])?
         .ok_or_else(|| missing("namespace"))
 }
@@ -2501,6 +2569,21 @@ fn validate_revision_shape(revision: &Value, namespace_id: &str) -> Result<()> {
     if json::string_field(revision, "change_reason", "revision")?.is_empty() {
         return Err(invalid("revision", "change_reason is required."));
     }
+    if let Some(aliases) = revision.get("aliases") {
+        let valid = aliases.as_array().is_some_and(|items| {
+            items.len() <= 16
+                && items.iter().all(|item| {
+                    item.as_str()
+                        .is_some_and(|text| !text.is_empty() && text.chars().count() <= 128)
+                })
+        });
+        if !valid {
+            return Err(invalid(
+                "revision",
+                "aliases must be at most 16 short strings.",
+            ));
+        }
+    }
     let compiled = json::require(revision, "compiled", "revision")?
         .as_bool()
         .ok_or_else(|| invalid("revision", "compiled must be a boolean."))?;
@@ -2548,7 +2631,7 @@ fn optional_object<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Value>>
     }
 }
 
-fn set_field(value: &mut Value, key: &str, new_value: Value) {
+pub(super) fn set_field(value: &mut Value, key: &str, new_value: Value) {
     if let Value::Object(fields) = value {
         if let Some(slot) = fields.iter_mut().find(|(name, _)| name == key) {
             slot.1 = new_value;
