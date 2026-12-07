@@ -292,3 +292,82 @@ that screen was 2650 ms. This is not a finalist percentile, a power-loss
 result, or G02 acceptance. `production_release_allowed` stays false.
 `evidence/concurrency_retry_20261207.json` records the earlier 311/39 and
 716/284 samples beside this screen. Unix sockets were not executed.
+
+### Lead handover and source review, 2026-12-07
+
+Implementation leadership moved from the previous agent to a new lead at
+`a8be29ba6aea9e9a14987a57fbdc4e9a37ab7330`. The "Grok" owner entries in the
+gate table now mean the implementation lead. Receipts above this section were
+recorded by the previous lead and were not re-executed by the new lead unless
+a later receipt says so.
+
+The following gaps were found by reading the source at that commit. They are
+observations from code, not test results, and each one blocks the gate named.
+
+| Gap | Location | Blocks |
+| --- | --- | --- |
+| A batch is authorized by command name outside the transaction. `record revise` checks only `revise`, yet its batch may carry evidence and withdrawals, which are applied. | `src/app/work.rs` `record_revise`, `apply_batch`, `write_batch` | G03 |
+| `maintain run` marks queued `recompile` jobs `succeeded` without performing or verifying any work. No lease, retry bound or failure state exists. | `src/app/work.rs` `maintain_run` | G06 |
+| `backup create` reads each table on an autocommit connection, so the dump is not one snapshot under concurrent writers. It writes the destination in place and records no audit entry. | `src/app/work.rs` `backup_create` | G07 |
+| `backup restore` creates the database in place, keeps the old generation epochs and leaves an uninitialized database when it fails. | `src/app/work.rs` `restore_backup` | G07 |
+| `schema migrate` accepts only version 1 to 1 and changes nothing. No migration exists. | `src/app/work.rs` `schema_migrate` | G07 |
+| `compile prepare` inserts its plan outside the bounded retry and without idempotency. | `src/app/work.rs` `compile_prepare` | G06 |
+| Evidence withdrawal decrements `active_records` once per citing record even when that record was already ineligible. | `src/app/work.rs` `withdraw_one` | G05 |
+| Every mutation updates the namespace `generation` row, `active_records` and shared `term_df` rows, so concurrent writers in one namespace conflict and retry. The recorded 8-client write p99 was 2650 ms against a 100 ms target. Duplicate detection scans `evidence` by `content_sha` without an index. | `src/store.rs` `publish`, `replace_postings`; `src/app/work.rs` `find_duplicate` | G02 |
+| `query` never returns a continuation cursor. An item-limited result is `complete=false` with no way to continue. | `src/app/work.rs` `query` | G05 |
+| `capabilities` reports `semantic_query` and `hybrid_query` as available. The implementation is a 256-bucket hashed TF-IDF vector, which is lexical statistics and not a semantic model. | `src/cli.rs`, `src/store.rs` `hash_embedding` | G08 |
+| `foundation.json`, `README_AI.md` and the checker still declare that no engine exists, while `ake capabilities` reports `runtime_implemented: true`. | `foundation.json`, `tools/check_contracts.py`, `src/cli.rs` | G10 |
+| CI runs no native build, lint or test step. | `.github/workflows/ci.yml` | G10 |
+
+### Recoverable credential publication, 2026-12-07
+
+Executed by the new lead on the working tree that became the commit recording
+this receipt. Host and toolchain as in the G01 receipt: Windows 11 x64, nightly
+rustc 1.102.0 (`61893d563`, 2026-12-04). Cold release build 12 m 43 s.
+
+| Command | Actual result |
+| --- | --- |
+| `cargo fmt --check` | Exit 0 |
+| `cargo clippy --locked --all-targets -- -D warnings` | Exit 0, no diagnostics |
+| `cargo test --release --locked -- --test-threads=1` | Exit 0; lib 14 passed, `broker_roundtrip` 13 passed, 0 failed, 0 ignored |
+
+New cases and what each one establishes on Windows named pipes:
+
+- `gate_interrupted_init_publishes_owner_credential_once`: `store init` killed
+  after COMMIT leaves no token file. A second `store init` publishes the staged
+  token and returns the receipt. A third is a conflict and mints nothing. The
+  recovered token administers the store.
+- `gate_init_killed_before_commit_never_publishes_a_token`: a kill before
+  COMMIT publishes nothing, and the next `store init` reports a database that
+  was never initialized instead of reusing it.
+- `gate_interrupted_credential_issue_settles_on_restart`: a broker killed
+  after COMMIT publishes the worker token at the next `serve start`; killed
+  before COMMIT it discards the stage. Replaying the idempotency key returns
+  the original receipt without a second token. A different request cannot take
+  a published destination.
+- `gate_concurrent_issue_to_one_destination_publishes_one_token`: four
+  concurrent issues to one output file give one receipt and three conflicts.
+  Revoking the receipt's credential disables the published token.
+- Six `stage::tests` unit cases cover reservation, lost partial, repeated
+  publication, an occupied destination, foreign partials and a tampered stage.
+
+Not established: power loss, directory-entry durability, Unix permissions
+(the `0o700` directory mode is unexecuted on this host), and any gate G02-G10.
+
+The previous lead's Python tool `tools/workload.py` failed the configured
+checks at `a8be29b` (ruff format 1 file, ruff check 9 errors, mypy 81 errors),
+which is why hosted CI failed on that commit. After annotation the lead ran,
+with a freshly prepared verifier on CPython 3.15.2:
+
+| Command | Actual result |
+| --- | --- |
+| `python tools/resolve_sources.py --check` | Exit 0 |
+| `python tools/check_contracts.py` | Exit 0; `ok: true`, `runtime_verified: false` |
+| `python -m unittest discover -s tests` | Exit 0; 26 tests |
+| `python -m compileall -q tools tests dependencies` | Exit 0 |
+| `python -m ruff format --check tools tests dependencies` | Exit 0; 6 files already formatted |
+| `python -m ruff check tools tests dependencies` | Exit 0 |
+| `python -m mypy tools tests dependencies` | Exit 0; no issues in 5 source files |
+
+The workload itself was not re-run after annotation, so the 8-client screen
+above remains the previous lead's measurement.
