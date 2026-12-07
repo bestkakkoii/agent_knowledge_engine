@@ -45,7 +45,7 @@ const STRAY: &[&str] = &[
 ];
 /// Of those, the ones that mark a data file too.
 const STRAY_DATA: &[&str] = &["evidence", "receipt", "report", "finding", "audit"];
-/// Directories that belong to an agent harness or are emptied anyway.
+/// Directories that belong to an agent harness.
 const EXEMPT: &[&str] = &[
     "memory",
     "memories",
@@ -56,10 +56,10 @@ const EXEMPT: &[&str] = &[
     ".grok",
     ".git",
     "node_modules",
-    "tmp",
-    "temp",
-    "scratchpad",
 ];
+/// A directory with one of these words in its name is emptied anyway:
+/// `tmp`, `chat-scratch`, `claude_temp`, `.cache`.
+const DISPOSABLE: &[&str] = &["tmp", "temp", "scratch", "scratchpad", "cache", "caches"];
 
 /// The word that makes a new file at `path` a stray document, if one does.
 /// Whether the file exists is the caller's question: an existing file is
@@ -74,9 +74,12 @@ pub fn stray(path: &Path) -> Option<&'static str> {
         return None;
     };
     let exempt = path.parent()?.components().any(|part| match part {
-        Component::Normal(name) => name
-            .to_str()
-            .is_some_and(|name| EXEMPT.contains(&name.to_ascii_lowercase().as_str())),
+        Component::Normal(name) => name.to_str().is_some_and(|name| {
+            EXEMPT.contains(&name.to_ascii_lowercase().as_str())
+                || words(name)
+                    .iter()
+                    .any(|word| DISPOSABLE.contains(&word.as_str()))
+        }),
         _ => false,
     });
     if exempt || path.starts_with(std::env::temp_dir()) {
@@ -293,6 +296,8 @@ mod tests {
             "/repo/planner.md",
             "/home/agent/.claude/plans/plan.md",
             "/home/agent/memory/feedback_review_style.md",
+            "/home/agent/orca/chat-scratch/7230/report.md",
+            "/data/claude_temp/session/notes.md",
             "/repo/notes",
         ] {
             assert_eq!(stray(Path::new(path)), None, "{path}");
