@@ -736,6 +736,24 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(write(&docs.join("guide").join("test-plan.md")), "");
     assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
 
+    // The allowance names its key and how to take it back.
+    let key = out
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .map(|(key, _)| key)
+        .expect("allowance key");
+    assert!(
+        out.contains(&format!("ake forget {key} --space work")),
+        "{out}"
+    );
+    let out = machine.run_in(
+        &machine.root,
+        &["forget", key, "--space", "work", "--reason", "Released."],
+        "",
+    );
+    assert!(out.starts_with("forgotten "), "{out}");
+    assert!(write(&docs.join("release-notes-2.md")).contains("\"deny\""));
+
     // One allowance never covers a place of work, or more than one.
     let (real, inside) = machine.place();
     let above = place.parent().expect("parent");

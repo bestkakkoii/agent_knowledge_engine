@@ -117,12 +117,15 @@ command to use instead:
   directory), any new prose file (`.md`, `.txt` and the like) but a README-type
   file or a log.
 
-A message to another agent is the message: give it with `--body`, or write it
-under your temporary directory, which is emptied anyway, and pass that file.
-Build products, deploy artifacts, evidence bundles and archives are outputs,
-not documents. A document the user asked for by name, or one the project
-ships, is a deliverable: `ake allow <path> --reason "<why>"`, then write it.
-Allowing a directory covers what is created in it.
+A report, notes, findings or a plan stay pages when a spec or another agent
+asks for them as a file: write the pages and answer with their keys. A message
+to another agent is the message: give it with `--body`, or write it under
+your temporary directory, which is emptied anyway, and pass that file. Build
+products, deploy artifacts, evidence bundles and archives are outputs, not
+documents. A deliverable is a document the owner named, a file the project
+ships, or the index of an evidence bundle: `ake allow <path> --reason
+"<why>"`, then write it. Allowing a directory covers what is created in it;
+the command prints the allowance's key and how to take it back.
 
 ## Work in progress
 

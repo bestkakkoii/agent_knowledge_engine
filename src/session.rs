@@ -177,7 +177,12 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
             let reason = arguments
                 .flag("--reason")
                 .filter(|reason| !reason.trim().is_empty())
-                .ok_or_else(|| invalid("cli", "Say with --reason what the user asked for."))?;
+                .ok_or_else(|| {
+                    invalid(
+                        "cli",
+                        "Say with --reason who named this deliverable or why the project ships it.",
+                    )
+                })?;
             let path = here()?.join(local(path));
             // One allowance must not switch the rule off for a whole place
             // of work or for more than one.
@@ -197,12 +202,13 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
                      Allow the file, or a directory inside the place.",
                 ));
             }
+            let key = allowance(&path);
             engine
                 .tell(
                     "remember",
                     &Value::object([
                         ("space", Value::from(SPACE)),
-                        ("key", Value::from(allowance(&path))),
+                        ("key", Value::from(key.as_str())),
                         (
                             "title",
                             Value::from(truncate(&path.display().to_string(), 200)),
@@ -211,7 +217,13 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
                         ("body", Value::from(reason)),
                     ]),
                 )?
-                .map(|_| format!("allowed {}\n", path.display()))
+                .map(|_| {
+                    format!(
+                        "allowed {} ({key}; to take it back: ake forget {key} --space {SPACE} \
+                         --reason <why>)\n",
+                        path.display()
+                    )
+                })
         }
     };
     Ok(match outcome {
@@ -771,10 +783,11 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
             .and_then(|name| name.to_str())
             .unwrap_or(target);
         let reason = format!(
-            "{name} is a stray document ({why}). Knowledge: `{ake} remember <key>`, \
-             unfinished work: `{ake} handoff` (text on stdin). A file the user asked for or \
-             the project ships: `{ake} allow <path> --reason <why>`, then write it again; a \
-             directory covers its files. A message body or draft: your temporary directory.",
+            "{name} is a stray document ({why}). Knowledge, also a file a spec asks for: \
+             `{ake} remember <key>`, reply with the key; work state: `{ake} handoff`. Only a \
+             file the owner named or the project ships: `{ake} allow <path>`, then write it \
+             again. A message body or draft: your temporary directory; an allowed directory \
+             covers its files; an evidence bundle's index is allowed like a shipped file.",
             name = truncate(name, 40),
             ake = engine.config.command,
         );

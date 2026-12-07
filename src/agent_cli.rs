@@ -24,7 +24,7 @@ Agent commands (plain text out, --json for JSON):
   ake forget <key> --reason <text>
   ake resume [--budget <tokens>]        the state of work in this directory's repository
   ake handoff [--body <text> | --file <path>] [--done]     write that state, or close the work
-  ake allow <path> --reason <text>      let one document be created where the user asked for it
+  ake allow <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
   ake hook                              answer an agent harness hook read from standard input
   Every command takes [--space <name>] (default: main). The body of `remember`
   is read from standard input when neither --body nor --file is given.
