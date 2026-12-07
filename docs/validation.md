@@ -200,6 +200,7 @@ as it stands, and the row above is the run after that change.
 | Pages written before a model was configured have no vector until they are written again. | not built |
 | Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. | not built |
 | Every `remember` leaves an idempotency row that is never removed. | `src/app/agent.rs` `commit` |
+| A revision keeps the aliases and links it does not state, so `ake remember` can replace a set but cannot empty it: a page that has an alias or a link keeps at least one. | `src/app/agent.rs` `remember` |
 | Agents other than the owner credential cannot use a space until a grant is written by hand. | `src/app/agent.rs` `create_space` |
 | Stray documents already on disk are not collected. | not built |
 | The stray-document rule goes by file name and extension only, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. That an existing file is left alone is not covered by a test. | `src/guard.rs`, `src/session.rs` `guarded` |
