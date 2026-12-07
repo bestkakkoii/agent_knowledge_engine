@@ -933,6 +933,16 @@ impl WaitFault for Child {
 }
 
 fn provision(semantic: bool) -> (Scratch, Broker, PathBuf, String, String) {
+    provision_with(
+        semantic,
+        &["read", "write_evidence", "revise", "compile", "revoke"],
+    )
+}
+
+fn provision_with(
+    semantic: bool,
+    worker_actions: &[&str],
+) -> (Scratch, Broker, PathBuf, String, String) {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
@@ -954,12 +964,7 @@ fn provision(semantic: bool) -> (Scratch, Broker, PathBuf, String, String) {
         .and_then(Value::as_str)
         .expect("epoch")
         .to_string();
-    let actions = Value::Array(
-        ["read", "write_evidence", "revise", "compile", "revoke"]
-            .into_iter()
-            .map(Value::from)
-            .collect(),
-    );
+    let actions = Value::Array(worker_actions.iter().copied().map(Value::from).collect());
     grant_worker(
         &owner_config,
         &namespace_id,
@@ -1753,4 +1758,288 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     );
     assert_eq!(token.trim().len(), 64);
     drop(broker);
+}
+
+fn set(value: &mut Value, name: &str, new: Value) {
+    let Value::Object(fields) = value else {
+        panic!("not an object");
+    };
+    match fields.iter_mut().find(|(field, _)| field == name) {
+        Some(slot) => slot.1 = new,
+        None => fields.push((name.to_string(), new)),
+    }
+}
+
+fn revise_batch(
+    namespace_id: &str,
+    epoch: &str,
+    evidence: Vec<Value>,
+    revisions: Vec<Value>,
+    withdrawals: Vec<Value>,
+) -> Value {
+    Value::object([(
+        "batch",
+        Value::object([
+            ("namespace_id", Value::from(namespace_id)),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
+            ("expected_generation_epoch", Value::from(epoch)),
+            ("policy_revision", Value::from(2)),
+            ("evidence", Value::Array(evidence)),
+            ("withdrawals", Value::Array(withdrawals)),
+            ("expected_heads", Value::Array(vec![])),
+            ("read_set", Value::Array(vec![])),
+            ("revisions", Value::Array(revisions)),
+        ]),
+    )])
+}
+
+fn withdrawal(evidence_id: &str, digest: &str) -> Value {
+    Value::object([
+        ("evidence_id", Value::from(evidence_id)),
+        (
+            "event_id",
+            Value::from(crypto::random_id().expect("id").as_str()),
+        ),
+        ("body_sha256", Value::from(digest)),
+        ("reason", Value::from("The source was retired.")),
+        ("recorded_at", Value::from("2026-12-07T00:00:02Z")),
+    ])
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("missing {name}: {value:?}"))
+}
+
+fn exact_hit_count(worker: &Path, namespace_id: &str, epoch: &str, key: &str) -> usize {
+    let (code, found) = invoke(
+        worker,
+        &["query"],
+        Some(&query(namespace_id, epoch, "exact", None, Some(key))),
+    );
+    assert_eq!(code, 0, "{found:?}");
+    hit_ids(&found).len()
+}
+
+#[cfg(windows)]
+#[test]
+fn gate_batch_needs_every_grant_for_its_contents() {
+    // A principal that may only read and revise.
+    let (scratch, broker, reviser, namespace_id, epoch) =
+        provision_with(false, &["read", "revise"]);
+    let item = evidence(&namespace_id, "smuggled evidence body");
+    let smuggled = revision(
+        &namespace_id,
+        "g.smuggle",
+        "smuggle",
+        "a revision that brings its own evidence",
+        field(&item, "evidence_id"),
+        field(&item, "body_sha256"),
+        false,
+        None,
+    );
+    let (code, refused) = invoke(
+        &reviser,
+        &["record", "revise"],
+        Some(&revise_batch(
+            &namespace_id,
+            &epoch,
+            vec![item.clone()],
+            vec![smuggled],
+            vec![],
+        )),
+    );
+    assert_eq!(code, 5, "revise must not grant write_evidence: {refused:?}");
+    assert_eq!(
+        exact_hit_count(&reviser, &namespace_id, &epoch, "g.smuggle"),
+        0,
+        "a refused batch stores nothing"
+    );
+
+    let (code, refused) = invoke(
+        &reviser,
+        &["record", "revise"],
+        Some(&revise_batch(
+            &namespace_id,
+            &epoch,
+            vec![],
+            vec![],
+            vec![withdrawal(
+                field(&item, "evidence_id"),
+                field(&item, "body_sha256"),
+            )],
+        )),
+    );
+    assert_eq!(code, 5, "revise must not grant revoke: {refused:?}");
+
+    let (code, empty) = invoke(
+        &reviser,
+        &["record", "revise"],
+        Some(&revise_batch(&namespace_id, &epoch, vec![], vec![], vec![])),
+    );
+    assert_eq!(code, 2, "an empty batch is invalid: {empty:?}");
+    drop(broker);
+    drop(scratch);
+
+    // The same compound batch commits once every needed grant is held.
+    let (scratch, broker, worker, namespace_id, epoch) = provision(false);
+    let item = evidence(&namespace_id, "granted evidence body");
+    let granted = revision(
+        &namespace_id,
+        "g.granted",
+        "granted",
+        "a revision that brings its own evidence",
+        field(&item, "evidence_id"),
+        field(&item, "body_sha256"),
+        false,
+        None,
+    );
+    let (code, committed) = invoke(
+        &worker,
+        &["record", "revise"],
+        Some(&revise_batch(
+            &namespace_id,
+            &epoch,
+            vec![item],
+            vec![granted],
+            vec![],
+        )),
+    );
+    assert_eq!(code, 0, "{committed:?}");
+    assert_eq!(
+        exact_hit_count(&worker, &namespace_id, &epoch, "g.granted"),
+        1
+    );
+    drop(broker);
+    drop(scratch);
+}
+
+fn maintain(worker: &Path, namespace_id: &str) -> (i64, Vec<String>) {
+    let (code, receipt) = invoke(
+        worker,
+        &["maintain", "run"],
+        Some(&Value::object([(
+            "namespace_id",
+            Value::from(namespace_id),
+        )])),
+    );
+    assert_eq!(code, 0, "{receipt:?}");
+    let pending = receipt
+        .get("pending_record_ids")
+        .and_then(Value::as_array)
+        .expect("pending_record_ids")
+        .iter()
+        .map(|id| id.as_str().expect("id").to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        receipt.get("pending").and_then(Value::as_i64),
+        Some(pending.len() as i64),
+        "{receipt:?}"
+    );
+    (
+        receipt
+            .get("processed")
+            .and_then(Value::as_i64)
+            .expect("processed"),
+        pending,
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn gate_maintain_closes_only_repaired_records() {
+    let (scratch, broker, worker, namespace_id, epoch) = provision_with(
+        false,
+        &["read", "write_evidence", "revise", "revoke", "maintain"],
+    );
+    let (evidence_id, digest) = put_evidence(&worker, &namespace_id, &epoch, "retired source");
+    let first = revision(
+        &namespace_id,
+        "g.repair",
+        "repair",
+        "a page whose only source is later withdrawn",
+        &evidence_id,
+        &digest,
+        false,
+        None,
+    );
+    let record_id = field(&first, "record_id").to_string();
+    let first_revision = field(&first, "revision_id").to_string();
+    commit_revisions(&worker, &namespace_id, &epoch, vec![first.clone()]);
+    assert_eq!(maintain(&worker, &namespace_id), (0, vec![]));
+
+    let (code, withdrawn) = invoke(
+        &worker,
+        &["record", "revise"],
+        Some(&revise_batch(
+            &namespace_id,
+            &epoch,
+            vec![],
+            vec![],
+            vec![withdrawal(&evidence_id, &digest)],
+        )),
+    );
+    assert_eq!(code, 0, "{withdrawn:?}");
+    assert_eq!(
+        exact_hit_count(&worker, &namespace_id, &epoch, "g.repair"),
+        0
+    );
+
+    // Nothing repaired the record, so the job must stay open however often
+    // maintenance runs.
+    for _ in 0..2 {
+        assert_eq!(
+            maintain(&worker, &namespace_id),
+            (0, vec![record_id.clone()])
+        );
+    }
+
+    let (fresh_id, fresh_digest) =
+        put_evidence(&worker, &namespace_id, &epoch, "replacement source");
+    let mut repaired = revision(
+        &namespace_id,
+        "g.repair",
+        "repair",
+        "the page now cites a source that still stands",
+        &fresh_id,
+        &fresh_digest,
+        false,
+        None,
+    );
+    set(&mut repaired, "record_id", Value::from(record_id.as_str()));
+    set(&mut repaired, "revision_number", Value::from(2));
+    set(
+        &mut repaired,
+        "parent_revision_id",
+        Value::from(first_revision.as_str()),
+    );
+    commit_revisions(&worker, &namespace_id, &epoch, vec![repaired]);
+    assert_eq!(
+        exact_hit_count(&worker, &namespace_id, &epoch, "g.repair"),
+        1
+    );
+
+    assert_eq!(maintain(&worker, &namespace_id), (1, vec![]));
+    assert_eq!(maintain(&worker, &namespace_id), (0, vec![]));
+    drop(broker);
+    drop(scratch);
+
+    // Maintenance needs its own grant.
+    let (scratch, broker, worker, namespace_id, _epoch) = provision(false);
+    let (code, refused) = invoke(
+        &worker,
+        &["maintain", "run"],
+        Some(&Value::object([(
+            "namespace_id",
+            Value::from(namespace_id.as_str()),
+        )])),
+    );
+    assert_eq!(code, 5, "{refused:?}");
+    drop(broker);
+    drop(scratch);
 }

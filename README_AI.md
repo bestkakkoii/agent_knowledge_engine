@@ -7,12 +7,16 @@ immutable evidence, incrementally maintains durable compiled knowledge, and
 reduces repeated research. Direct lookup, lexical retrieval, wiki compilation,
 semantic retrieval and RAG are independently selectable capabilities.
 
-This branch contains an implementation foundation, schemas, executable offline
-conformance checks and a product Skill. **It does not contain a working `ake`
-engine.** The unsafe imported prototype is retained only in Git history at
-`00e6f761ed47ae252400fd6b799c52658b6cc677`. Do not run it against private data.
-`foundation.json` is the machine-readable implementation status. An offline
-validator passing is not evidence of production authorization or durability.
+This branch contains the foundation (schemas, offline conformance checks, a
+product Skill) and an **unqualified `ake` engine under implementation** in
+`src/`: a local broker, a Turso MVCC store, the CLI and lexical retrieval. No
+runtime gate G02-G10 has passed. Do not run it against private data and do not
+release it. The gate table, executed receipts and the list of known gaps in
+[validation](docs/validation.md) are the actual status. `foundation.json` still
+carries the foundation-phase declaration until those gates move. The unsafe
+imported prototype is retained only in Git history at
+`00e6f761ed47ae252400fd6b799c52658b6cc677`. An offline validator passing is not
+evidence of production authorization or durability.
 
 ## Authority and reading order
 
@@ -31,7 +35,7 @@ each linked document owns its stated subject. Do not duplicate these contracts.
 | [dependencies](docs/dependencies.md) | Resolution, reproducibility and toolchain policy |
 | [research](docs/research.md) | Primary-source evidence and unresolved measurements |
 | [prototype audit](docs/prototype_audit.md) | Original-file findings and dispositions |
-| [Grok handoff](docs/grok_handoff.md) | Ordered implementation work and completion evidence |
+| [implementation handoff](docs/grok_handoff.md) | Ordered implementation work and completion evidence |
 
 If shapes and semantics disagree, stop the affected change, resolve the
 inconsistency and update its single authority. Never silently choose the weaker
@@ -41,8 +45,9 @@ rule. Plans and research are not evidence of implemented capabilities.
 
 - Work on `development`; inspect the current head and working tree first.
   Preserve unrelated changes and original history. No force pushes, `main`
-  merges or releases. Grok owns implementation; independent integration review
-  remains separate. Coordinate edits through explicit file/module ownership.
+  merges or releases. One implementation lead owns implementation; independent
+  integration review remains separate. Documents that name "Grok" mean that
+  lead. Coordinate edits through explicit file/module ownership.
 - Internal documentation, comments and agent handoffs use concise technical
   English. Owner communication uses Traditional Chinese (Taiwan). Pass these
   rules to active delegates and include their inheritance in handoffs.

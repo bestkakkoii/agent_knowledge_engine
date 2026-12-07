@@ -502,6 +502,7 @@ impl Service {
         }
     }
 
+    /// Authorization against the state visible to `conn`.
     async fn effective(
         &self,
         conn: &Connection,
@@ -509,39 +510,72 @@ impl Service {
         namespace_id: &str,
         action: &str,
     ) -> Result<()> {
-        domain::id(namespace_id, "namespace")?;
-        if let Some(scope) = &session.namespace_scope
-            && scope != namespace_id
-        {
-            return Err(denied("namespace"));
-        }
-        if !session.actions.contains(action) {
-            return Err(denied("namespace"));
-        }
-        let rows = store::query(
-            conn,
-            "SELECT policy_json FROM namespaces WHERE namespace_id = ?1",
-            vec![store::t(namespace_id)],
-        )
-        .await?;
-        let Some(row) = rows.first() else {
-            return Err(missing("namespace"));
-        };
-        let policy = json::parse(store::text(row, 0)?.as_bytes())?;
-        let grants = json::require(&policy, "grants", "policy")?
-            .as_array()
-            .ok_or_else(|| invalid("policy", "Grants must be an array."))?;
-        let allowed = grants.iter().any(|grant| {
-            grant.get("principal_id").and_then(Value::as_str) == Some(session.principal_id.as_str())
-                && grant
-                    .get("actions")
-                    .and_then(Value::as_array)
-                    .is_some_and(|actions| actions.iter().any(|item| item.as_str() == Some(action)))
-        });
-        if allowed {
-            Ok(())
-        } else {
-            Err(denied("namespace"))
-        }
+        authorize(conn, session, namespace_id, action).await
+    }
+}
+
+/// Fail when the session's credential is revoked, expired or gone in the
+/// state visible to `conn`.
+pub(crate) async fn credential_live(conn: &Connection, session: &Session) -> Result<()> {
+    let rows = store::query(
+        conn,
+        "SELECT revoked_at, expires_at FROM credentials WHERE credential_id = ?1",
+        vec![store::t(&session.credential_id)],
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        return Err(denied("credential"));
+    };
+    if !matches!(row.first(), Some(turso::Value::Null)) {
+        return Err(denied("credential"));
+    }
+    if time_utc::parse(&store::text(row, 1)?)? < time_utc::parse(&time_utc::now())? {
+        return Err(denied("credential"));
+    }
+    Ok(())
+}
+
+/// Check one action for a session against the namespace policy visible to
+/// `conn`. On a transaction connection this is the commit-time check: it
+/// reads the same snapshot the mutation writes into.
+pub(crate) async fn authorize(
+    conn: &Connection,
+    session: &Session,
+    namespace_id: &str,
+    action: &str,
+) -> Result<()> {
+    domain::id(namespace_id, "namespace")?;
+    if let Some(scope) = &session.namespace_scope
+        && scope != namespace_id
+    {
+        return Err(denied("namespace"));
+    }
+    if !session.actions.contains(action) {
+        return Err(denied("namespace"));
+    }
+    let rows = store::query(
+        conn,
+        "SELECT policy_json FROM namespaces WHERE namespace_id = ?1",
+        vec![store::t(namespace_id)],
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        return Err(missing("namespace"));
+    };
+    let policy = json::parse(store::text(row, 0)?.as_bytes())?;
+    let grants = json::require(&policy, "grants", "policy")?
+        .as_array()
+        .ok_or_else(|| invalid("policy", "Grants must be an array."))?;
+    let allowed = grants.iter().any(|grant| {
+        grant.get("principal_id").and_then(Value::as_str) == Some(session.principal_id.as_str())
+            && grant
+                .get("actions")
+                .and_then(Value::as_array)
+                .is_some_and(|actions| actions.iter().any(|item| item.as_str() == Some(action)))
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(denied("namespace"))
     }
 }

@@ -599,6 +599,40 @@ fn grants_for_revision(revision: &Value) -> Result<Vec<&'static str>> {
     }
 }
 
+/// Every grant a batch needs. Import and generalization are authorized as
+/// one operation on the destination. Every other batch is authorized by its
+/// contents, so a command cannot carry a mutation its caller may not make.
+fn required_actions(operation: &str, batch: &Value) -> Result<BTreeSet<&'static str>> {
+    let mut actions = BTreeSet::new();
+    match operation {
+        "bundle_import" => {
+            actions.insert("import");
+            return Ok(actions);
+        }
+        "record_generalize_target" => {
+            actions.extend(["write_evidence", "import", "declassify"]);
+            return Ok(actions);
+        }
+        "compile_commit" => {
+            actions.insert("compile");
+        }
+        _ => {}
+    }
+    if !array_field(batch, "evidence", "commit")?.is_empty() {
+        actions.insert("write_evidence");
+    }
+    if !array_field(batch, "withdrawals", "commit")?.is_empty() {
+        actions.insert("revoke");
+    }
+    for revision in array_field(batch, "revisions", "commit")? {
+        actions.extend(grants_for_revision(revision)?);
+    }
+    if actions.is_empty() || (operation == "compile_commit" && actions.len() == 1) {
+        return Err(invalid("commit", "A commit batch is empty."));
+    }
+    Ok(actions)
+}
+
 fn rules_digest(batch: &Value) -> Option<String> {
     batch
         .get("revisions")
@@ -686,6 +720,12 @@ async fn write_batch(
     .await?
     {
         return Ok(replayed);
+    }
+    // Authority is decided here, on the transaction's own snapshot, from
+    // what the batch actually contains. The command name grants nothing.
+    super::credential_live(conn, session).await?;
+    for action in required_actions(operation, batch)? {
+        super::authorize(conn, session, namespace_id, action).await?;
     }
     let epoch = json::string_field(batch, "expected_generation_epoch", "commit")?.to_string();
     domain::id(&epoch, "commit")?;
@@ -884,7 +924,11 @@ async fn withdraw_one(conn: &Connection, namespace_id: &str, value: &Value) -> R
     .await?;
     for dependent in dependents {
         let record_id = store::text(&dependent, 0)?;
-        store::exec(conn, "UPDATE records SET eligible = 0 WHERE namespace_id = ?1 AND record_id = ?2 AND eligible = 1", vec![store::t(namespace_id), store::t(&record_id)]).await?;
+        let lost = store::exec(conn, "UPDATE records SET eligible = 0 WHERE namespace_id = ?1 AND record_id = ?2 AND eligible = 1", vec![store::t(namespace_id), store::t(&record_id)]).await?;
+        if lost == 0 {
+            // Already ineligible: its count, postings and repair job exist.
+            continue;
+        }
         store::exec(conn, "UPDATE namespaces SET active_records = active_records - 1 WHERE namespace_id = ?1 AND active_records > 0", vec![store::t(namespace_id)]).await?;
         store::replace_postings(conn, namespace_id, &record_id, "", "", false).await?;
         let job_id = random_id()?;
@@ -1983,6 +2027,14 @@ pub async fn lint(service: &Service, session: &Session, payload: &Value) -> Resu
     ]))
 }
 
+/// Settle queued repair jobs for one namespace.
+///
+/// A `recompile` job records that a withdrawal made a record ineligible. The
+/// engine does not write knowledge itself, so a job is closed only when the
+/// record is eligible again or has left the active lifecycle. Every other job
+/// stays queued and is returned as a repair obligation for an authorized
+/// agent. Nothing is marked done on the engine's own word. One run visits
+/// the 32 least-visited jobs.
 pub async fn maintain_run(
     service: &Service,
     session: &Session,
@@ -1991,27 +2043,96 @@ pub async fn maintain_run(
 ) -> Result<Value> {
     let _ = request_id;
     let namespace_id = json::string_field(payload, "namespace_id", "maintain")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "maintain")
-        .await?;
-    let jobs = store::query(
-        &conn,
-        "SELECT job_id FROM jobs WHERE namespace_id = ?1 AND state = 'queued' LIMIT 32",
-        vec![store::t(&namespace_id)],
+    domain::id(&namespace_id, "maintain")?;
+    let actor = session.clone();
+    let deadline = store::request_deadline(service.deadline_ms);
+    store::retry(
+        &service.store.db,
+        deadline,
+        // Re-running settles the same jobs, so an uncertain commit needs no receipt.
+        async |_conn: &Connection| Ok(None),
+        async move |conn: &Connection| {
+            super::credential_live(conn, &actor).await?;
+            super::authorize(conn, &actor, &namespace_id, "maintain").await?;
+            let jobs = store::query(
+                conn,
+                "SELECT job_id, detail_json FROM jobs
+                 WHERE namespace_id = ?1 AND state = 'queued' AND kind = 'recompile'
+                 ORDER BY attempts, job_id LIMIT 32",
+                vec![store::t(&namespace_id)],
+            )
+            .await?;
+            let mut closed = 0_i64;
+            let mut pending = BTreeSet::new();
+            for row in jobs {
+                let job_id = store::text(&row, 0)?;
+                let detail = json::parse(store::text(&row, 1)?.as_bytes())?;
+                let record_id = json::string_field(&detail, "record_id", "maintain")?.to_string();
+                let record = store::query(
+                    conn,
+                    "SELECT lifecycle, eligible FROM records WHERE namespace_id = ?1 AND record_id = ?2",
+                    vec![store::t(&namespace_id), store::t(&record_id)],
+                )
+                .await?;
+                let settled = match record.first() {
+                    Some(row) => store::integer(row, 1)? == 1 || store::text(row, 0)? != "active",
+                    None => {
+                        return Err(crate::error::corrupt(
+                            "maintain",
+                            "A repair job names a record that does not exist.",
+                        ));
+                    }
+                };
+                if settled {
+                    store::exec(
+                        conn,
+                        "UPDATE jobs SET state = 'succeeded', attempts = attempts + 1
+                         WHERE namespace_id = ?1 AND job_id = ?2 AND state = 'queued'",
+                        vec![store::t(&namespace_id), store::t(&job_id)],
+                    )
+                    .await?;
+                    closed += 1;
+                } else {
+                    // Counting the visit rotates the bounded window, so a
+                    // long queue of unrepaired records cannot hide a job
+                    // that has since been settled.
+                    store::exec(
+                        conn,
+                        "UPDATE jobs SET attempts = attempts + 1
+                         WHERE namespace_id = ?1 AND job_id = ?2 AND state = 'queued'",
+                        vec![store::t(&namespace_id), store::t(&job_id)],
+                    )
+                    .await?;
+                    pending.insert(record_id);
+                }
+            }
+            if closed > 0 {
+                store::audit(
+                    conn,
+                    Some(&namespace_id),
+                    &actor.principal_id,
+                    "maintain_run",
+                    &format!("{{\"closed\":{closed}}}"),
+                )
+                .await?;
+            }
+            Ok(Value::object([
+                ("schema_version", Value::from(1)),
+                ("object_type", Value::from("maintain_receipt")),
+                ("processed", Value::from(closed)),
+                (
+                    "pending",
+                    Value::from(i64::try_from(pending.len()).unwrap_or(i64::MAX)),
+                ),
+                (
+                    "pending_record_ids",
+                    Value::Array(pending.iter().map(|id| Value::from(id.as_str())).collect()),
+                ),
+                ("rewritten_records", Value::from(0)),
+            ]))
+        },
     )
-    .await?;
-    let mut processed = 0_i64;
-    for row in jobs {
-        store::exec(&conn, "UPDATE jobs SET state = 'succeeded', attempts = attempts + 1 WHERE namespace_id = ?1 AND job_id = ?2", vec![store::t(&namespace_id), store::t(&store::text(&row, 0)?)]).await?;
-        processed += 1;
-    }
-    Ok(Value::object([
-        ("schema_version", Value::from(1)),
-        ("object_type", Value::from("maintain_receipt")),
-        ("processed", Value::from(processed)),
-        ("rewritten_records", Value::from(0)),
-    ]))
+    .await
 }
 
 pub async fn bundle_export(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
