@@ -38,6 +38,7 @@ credential unless `--delete-data` is given.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -195,6 +196,29 @@ def patiently(action: Callable[[], object], path: Path) -> None:
             if attempt == 49:
                 raise failure(f"{path} is in use and could not be changed.") from None
             time.sleep(0.1)
+
+
+def put_executable(source: Path, binary: Path, stop: Callable[[], object]) -> None:
+    """Put the new executable in place of one a broker runs. A hook of any
+    live session may start a broker again right after the stop; Windows
+    lets a running executable be renamed though, so it is moved aside, the
+    new one is put in its place, and the broker of the old one is stopped."""
+    if binary.is_file():
+        stop()
+    try:
+        patiently(lambda: shutil.copyfile(source, binary), binary)
+    except failure:
+        if sys.platform != "win32":
+            raise
+        aside = binary.with_name(f"{binary.name}.{time.time_ns()}.old")
+        binary.replace(aside)
+        shutil.copyfile(source, binary)
+        stop()
+    shutil.copymode(source, binary)
+    # An executable moved aside earlier goes once nothing runs it.
+    for aside in binary.parent.glob(f"{binary.name}.*.old"):
+        with contextlib.suppress(PermissionError):
+            aside.unlink()
 
 
 def default_root() -> Path:
@@ -508,10 +532,11 @@ def install(arguments: argparse.Namespace) -> int:
 
     # A running broker holds the executable open, and lets go of it a moment
     # after it has answered the stop.
-    if binary.is_file() and config.is_file():
-        run(binary, config, "serve", "stop")
-    patiently(lambda: shutil.copyfile(source, binary), binary)
-    shutil.copymode(source, binary)
+    def stop() -> None:
+        if binary.is_file() and config.is_file():
+            run(binary, config, "serve", "stop")
+
+    put_executable(source, binary, stop)
 
     entries: list[Path] = []
     if arguments.entry_dir:
@@ -652,6 +677,8 @@ def uninstall(arguments: argparse.Namespace) -> int:
         config = item.with_name("ake.config.json")
         if item.name == EXECUTABLE and item.is_file() and config.is_file():
             run(item, config, "serve", "stop")
+            for aside in item.parent.glob(f"{item.name}.*.old"):
+                patiently(aside.unlink, aside)
     for item in placed:
         if is_link(item) or item.is_file():
             patiently(item.unlink, item)

@@ -79,6 +79,21 @@ class installer(unittest.TestCase):
         install.unwire(created, found)
         self.assertFalse(created.exists())
 
+    def test_the_new_executable_takes_the_place_of_the_old_and_nothing_is_left_aside(
+        self,
+    ) -> None:
+        source, binary = self.root / "new.exe", self.root / "bin" / "ake.exe"
+        binary.parent.mkdir()
+        source.write_bytes(b"new")
+        binary.write_bytes(b"old")
+        aside = binary.with_name("ake.exe.1.old")
+        aside.write_bytes(b"older")
+        stops: list[int] = []
+        install.put_executable(source, binary, lambda: stops.append(1))
+        self.assertEqual(binary.read_bytes(), b"new")
+        self.assertEqual(stops, [1])
+        self.assertEqual(sorted(path.name for path in binary.parent.iterdir()), ["ake.exe"])
+
     def test_grok_memory_is_turned_off_and_put_back_unless_the_user_set_it(self) -> None:
         home = self.root / "grok"
         home.mkdir()
