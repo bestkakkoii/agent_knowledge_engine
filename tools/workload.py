@@ -7,6 +7,8 @@ measures at least 120 seconds, and repeats at least five times. Shorter runs
 are screening evidence.
 """
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -17,57 +19,66 @@ import struct
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
+from typing import IO, BinaryIO, cast
+
+type json_value = bool | int | float | str | list[json_value] | dict[str, json_value] | None
+type json_object = dict[str, json_value]
 
 STAMP = "2026-12-07T00:00:00Z"
 
 
-def percentile(samples, fraction):
-    if not samples:
-        return None
+def _ordered_percentile(samples: Sequence[float], fraction: float) -> float:
     ordered = sorted(samples)
     index = min(len(ordered) - 1, max(0, math.ceil(fraction * len(ordered)) - 1))
     return ordered[index]
 
 
-def summarize(samples):
+def percentile(samples: Sequence[float], fraction: float) -> float | None:
+    if not samples:
+        return None
+    return _ordered_percentile(samples, fraction)
+
+
+def summarize(samples: Sequence[float]) -> json_object:
     if not samples:
         return {"count": 0}
     return {
         "count": len(samples),
-        "p50_ms": round(percentile(samples, 0.50), 3),
-        "p95_ms": round(percentile(samples, 0.95), 3),
-        "p99_ms": round(percentile(samples, 0.99), 3),
+        "p50_ms": round(_ordered_percentile(samples, 0.50), 3),
+        "p95_ms": round(_ordered_percentile(samples, 0.95), 3),
+        "p99_ms": round(_ordered_percentile(samples, 0.99), 3),
         "max_ms": round(max(samples), 3),
         "mean_ms": round(statistics.fmean(samples), 3),
     }
 
 
-def write_frame(stream, value):
+def write_frame(stream: BinaryIO, value: json_object) -> None:
     body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     stream.write(struct.pack(">I", len(body)))
     stream.write(body)
     stream.flush()
 
 
-def read_frame(stream):
+def read_frame(stream: BinaryIO) -> json_object:
     prefix = stream.read(4)
     if len(prefix) != 4:
         raise RuntimeError("broker closed the frame length")
-    length = struct.unpack(">I", prefix)[0]
+    length = cast(int, struct.unpack(">I", prefix)[0])
     if length > 8 * 1024 * 1024:
         raise RuntimeError("frame exceeds 8 MiB")
     body = stream.read(length)
     if len(body) != length:
         raise RuntimeError("broker closed the frame body")
-    return json.loads(body)
+    return cast(json_object, json.loads(body))
 
 
-def connect(endpoint):
-    last = None
+def connect(endpoint: str) -> BinaryIO:
+    last: OSError | None = None
     for _ in range(50):
         try:
-            return open(endpoint, "r+b", buffering=0)
+            return Path(endpoint).open("r+b", buffering=0)
         except OSError as error:
             last = error
             time.sleep(0.05)
@@ -75,7 +86,7 @@ def connect(endpoint):
 
 
 class Session:
-    def __init__(self, endpoint, token):
+    def __init__(self, endpoint: str, token: str) -> None:
         self.stream = connect(endpoint)
         write_frame(
             self.stream,
@@ -85,7 +96,7 @@ class Session:
         if session.get("object_type") != "session" or session.get("authenticated") is not True:
             raise RuntimeError(f"authentication failed: {session}")
 
-    def call(self, operation, payload):
+    def call(self, operation: str, payload: json_object) -> tuple[json_object, float]:
         started = time.perf_counter()
         write_frame(
             self.stream,
@@ -102,19 +113,19 @@ class Session:
             raise RuntimeError(f"{operation} failed: {response}")
         return response, elapsed_ms
 
-    def close(self):
+    def close(self) -> None:
         self.stream.close()
 
 
-def identifier():
+def identifier() -> str:
     return secrets.token_hex(16)
 
 
-def digest(text):
+def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def evidence(namespace_id, body):
+def evidence(namespace_id: str, body: str) -> json_object:
     return {
         "schema_version": 1,
         "object_type": "evidence",
@@ -135,7 +146,7 @@ def evidence(namespace_id, body):
     }
 
 
-def revision(namespace_id, key, body, item):
+def revision(namespace_id: str, key: str, body: str, item: json_object) -> json_object:
     return {
         "schema_version": 1,
         "object_type": "revision",
@@ -177,7 +188,7 @@ def revision(namespace_id, key, body, item):
     }
 
 
-def one_kib_body(index):
+def one_kib_body(index: int) -> str:
     prefix = f"synthetic record {index} term{index % 1000} bounded queue\n"
     encoded = prefix.encode("utf-8")
     if len(encoded) > 1024:
@@ -185,7 +196,9 @@ def one_kib_body(index):
     return prefix + ("a" * (1024 - len(encoded)))
 
 
-def batch(namespace_id, epoch, item, record):
+def batch(
+    namespace_id: str, epoch: json_value, item: json_object, record: json_object
+) -> json_object:
     return {
         "namespace_id": namespace_id,
         "idempotency_key": identifier(),
@@ -199,8 +212,14 @@ def batch(namespace_id, epoch, item, record):
     }
 
 
-def query(namespace_id, epoch, strategy, text=None, key=None):
-    payload = {
+def query(
+    namespace_id: str,
+    epoch: json_value,
+    strategy: str,
+    text: str | None = None,
+    key: str | None = None,
+) -> json_object:
+    payload: json_object = {
         "namespace_id": namespace_id,
         "strategy": strategy,
         "minimum_generation": 0,
@@ -217,7 +236,7 @@ def query(namespace_id, epoch, strategy, text=None, key=None):
     return payload
 
 
-def working_set(pid):
+def working_set(pid: int) -> int | None:
     import ctypes
     from ctypes import wintypes
 
@@ -246,10 +265,12 @@ def working_set(pid):
     kernel.CloseHandle(handle)
     if not ok:
         return None
-    return int(counters.working_set)
+    return int(cast(int, counters.working_set))
 
 
-def prepare(binary, root, endpoint):
+def prepare(
+    binary: str, root: Path, endpoint: str
+) -> tuple[subprocess.Popen[str], Session, str, str, json_value]:
     data = root / "data"
     owner = root / "owner.token"
     worker_token = root / "worker.token"
@@ -287,8 +308,8 @@ def prepare(binary, root, endpoint):
         text=True,
     )
     try:
-        receipt = broker.stdout.readline()
-        parsed = json.loads(receipt)
+        receipt = cast(IO[str], broker.stdout).readline()
+        parsed = cast(json_object, json.loads(receipt))
         if parsed.get("object_type") != "serve_receipt":
             raise RuntimeError(receipt)
     except Exception:
@@ -309,10 +330,10 @@ def prepare(binary, root, endpoint):
             },
         },
     )
-    namespace_id = created["namespace_id"]
+    namespace_id = cast(str, created["namespace_id"])
     epoch = created["generation_epoch"]
     principal = identifier()
-    actions = ["read", "write_evidence", "revise"]
+    actions: list[json_value] = ["read", "write_evidence", "revise"]
     owner_session.call(
         "credential_issue",
         {
@@ -340,27 +361,38 @@ def prepare(binary, root, endpoint):
             },
         },
     )
-    return broker, owner_session, worker_token.read_text(encoding="utf-8").strip(), namespace_id, epoch
+    worker_text = worker_token.read_text(encoding="utf-8").strip()
+    return broker, owner_session, worker_text, namespace_id, epoch
 
 
-def load_records(endpoint, token, namespace_id, epoch, records, clients):
+def load_records(
+    endpoint: str,
+    token: str,
+    namespace_id: str,
+    epoch: json_value,
+    records: int,
+    clients: int,
+) -> json_object:
     from concurrent.futures import ThreadPoolExecutor
 
     sessions = [Session(endpoint, token) for _ in range(clients)]
-    assigned = [[] for _ in sessions]
+    assigned: list[list[int]] = [[] for _ in sessions]
     for index in range(records):
         assigned[index % clients].append(index)
     started = time.perf_counter()
 
-    def worker(session, indexes):
-        samples = []
-        failures = []
+    def worker(session: Session, indexes: list[int]) -> tuple[list[float], list[str]]:
+        samples: list[float] = []
+        failures: list[str] = []
         for index in indexes:
             body = one_kib_body(index)
             item = evidence(namespace_id, body)
             record = revision(namespace_id, f"load.{index}", body, item)
             try:
-                _, elapsed = session.call("record_revise", {"batch": batch(namespace_id, epoch, item, record)})
+                _, elapsed = session.call(
+                    "record_revise",
+                    {"batch": batch(namespace_id, epoch, item, record)},
+                )
                 samples.append(elapsed)
             except RuntimeError as error:
                 failures.append(str(error))
@@ -368,73 +400,104 @@ def load_records(endpoint, token, namespace_id, epoch, records, clients):
                     break
         return samples, failures
 
+    def run_assigned(pair: tuple[Session, list[int]]) -> tuple[list[float], list[str]]:
+        session, indexes = pair
+        return worker(session, indexes)
+
     try:
         with ThreadPoolExecutor(max_workers=clients) as pool:
-            results = list(pool.map(lambda pair: worker(*pair), zip(sessions, assigned, strict=True)))
+            results = list(pool.map(run_assigned, zip(sessions, assigned, strict=True)))
     finally:
         for session in sessions:
             session.close()
-    samples = []
-    failures = []
+    samples: list[float] = []
+    failures: list[str] = []
     for item in results:
         samples.extend(item[0])
         failures.extend(item[1])
+    failure_sample: list[json_value] = []
+    failure_sample.extend(failures[:5])
     return {
         "elapsed_s": round(time.perf_counter() - started, 3),
         "writes": summarize(samples),
         "failure_count": len(failures),
-        "failure_sample": failures[:5],
+        "failure_sample": failure_sample,
     }
 
 
-def verify_exact(endpoint, token, namespace_id, epoch, records):
+def verify_exact(
+    endpoint: str,
+    token: str,
+    namespace_id: str,
+    epoch: json_value,
+    records: int,
+) -> json_object:
     session = Session(endpoint, token)
-    missing = []
-    extra = []
+    missing: list[int] = []
+    extra: list[int] = []
     try:
         for index in range(records):
             response, _elapsed = session.call(
                 "query",
                 query(namespace_id, epoch, "exact", key=f"load.{index}"),
             )
-            hits = response.get("hits") or []
+            hits = cast(Sequence[object], response.get("hits") or [])
             if len(hits) == 0:
                 missing.append(index)
             elif len(hits) != 1:
                 extra.append(index)
     finally:
         session.close()
+    missing_sample: list[json_value] = []
+    duplicate_sample: list[json_value] = []
+    missing_sample.extend(missing[:5])
+    duplicate_sample.extend(extra[:5])
     return {
         "expected": records,
         "missing_count": len(missing),
         "duplicate_count": len(extra),
-        "missing_sample": missing[:5],
-        "duplicate_sample": extra[:5],
+        "missing_sample": missing_sample,
+        "duplicate_sample": duplicate_sample,
         "exact_singleton_count": records - len(missing) - len(extra),
     }
 
 
-def measure_round(endpoint, token, namespace_id, epoch, records, clients, duration_s):
+def measure_round(
+    endpoint: str,
+    token: str,
+    namespace_id: str,
+    epoch: json_value,
+    records: int,
+    clients: int,
+    duration_s: float,
+) -> json_object:
     sessions = [Session(endpoint, token) for _ in range(clients)]
-    exact = []
-    lexical = []
-    writes = []
-    failures = []
+    exact: list[float] = []
+    lexical: list[float] = []
+    writes: list[float] = []
+    failures: list[str] = []
     read_interval = clients / 180 if clients else 1
     write_interval = clients / 20 if clients else 1
     if duration_s <= 0:
         for session in sessions:
             session.close()
-        return {"exact": summarize([]), "lexical": summarize([]), "writes": summarize([]), "failures": []}
+        return {
+            "exact": summarize([]),
+            "lexical": summarize([]),
+            "writes": summarize([]),
+            "failures": [],
+        }
     started = time.perf_counter()
 
-    def worker(slot, session):
+    def worker(
+        slot: int, session: Session
+    ) -> tuple[list[float], list[float], list[float], list[str]]:
         next_read = slot * read_interval / max(clients, 1)
         next_write = slot * write_interval / max(clients, 1)
-        local_exact = []
-        local_lexical = []
-        local_writes = []
-        local_failures = []
+        local_exact: list[float] = []
+        local_lexical: list[float] = []
+        local_writes: list[float] = []
+        local_failures: list[str] = []
         while True:
             if time.perf_counter() - started > duration_s + 30:
                 local_failures.append("measurement exceeded the duration cap")
@@ -455,17 +518,31 @@ def measure_round(endpoint, token, namespace_id, epoch, records, clients, durati
             try:
                 if kind == "read":
                     if slot % 2 == 0:
-                        session.call("query", query(namespace_id, epoch, "exact", key=f"load.{index}"))
+                        session.call(
+                            "query",
+                            query(namespace_id, epoch, "exact", key=f"load.{index}"),
+                        )
                         local_exact.append((time.perf_counter() - scheduled) * 1000)
                     else:
-                        session.call("query", query(namespace_id, epoch, "lexical", text=f"term{index % 1000}"))
+                        session.call(
+                            "query",
+                            query(
+                                namespace_id,
+                                epoch,
+                                "lexical",
+                                text=f"term{index % 1000}",
+                            ),
+                        )
                         local_lexical.append((time.perf_counter() - scheduled) * 1000)
                     next_read += read_interval
                 else:
                     body = one_kib_body(records + slot + len(local_writes) * clients)
                     item = evidence(namespace_id, body)
                     record = revision(namespace_id, f"live.{slot}.{len(local_writes)}", body, item)
-                    session.call("record_revise", {"batch": batch(namespace_id, epoch, item, record)})
+                    session.call(
+                        "record_revise",
+                        {"batch": batch(namespace_id, epoch, item, record)},
+                    )
                     local_writes.append((time.perf_counter() - scheduled) * 1000)
                     next_write += write_interval
             except RuntimeError as error:
@@ -480,8 +557,14 @@ def measure_round(endpoint, token, namespace_id, epoch, records, clients, durati
 
     from concurrent.futures import ThreadPoolExecutor
 
+    def run_slot(
+        pair: tuple[int, Session],
+    ) -> tuple[list[float], list[float], list[float], list[str]]:
+        slot, session = pair
+        return worker(slot, session)
+
     with ThreadPoolExecutor(max_workers=clients) as pool:
-        results = list(pool.map(lambda pair: worker(*pair), enumerate(sessions)))
+        results = list(pool.map(run_slot, enumerate(sessions)))
     for session in sessions:
         session.close()
     for item in results:
@@ -489,16 +572,18 @@ def measure_round(endpoint, token, namespace_id, epoch, records, clients, durati
         lexical.extend(item[1])
         writes.extend(item[2])
         failures.extend(item[3])
+    failure_sample: list[json_value] = []
+    failure_sample.extend(failures[:5])
     return {
         "exact": summarize(exact),
         "lexical": summarize(lexical),
         "writes": summarize(writes),
         "failure_count": len(failures),
-        "failure_sample": failures[:5],
+        "failure_sample": failure_sample,
     }
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
     parser.add_argument("--root", required=True)
@@ -507,29 +592,43 @@ def main():
     parser.add_argument("--warmup-seconds", type=float, default=0)
     parser.add_argument("--measure-seconds", type=float, default=0)
     parser.add_argument("--repetitions", type=int, default=1)
-    args = parser.parse_args()
-    root = Path(args.root)
+    raw = parser.parse_args()
+    binary = cast(str, raw.binary)
+    root = Path(cast(str, raw.root))
+    records = cast(int, raw.records)
+    clients = cast(int, raw.clients)
+    warmup_seconds = cast(float, raw.warmup_seconds)
+    measure_seconds = cast(float, raw.measure_seconds)
+    repetitions = cast(int, raw.repetitions)
     root.mkdir(parents=True, exist_ok=True)
     endpoint = rf"\\.\pipe\ake-workload-{secrets.token_hex(6)}"
-    broker, owner, token, namespace_id, epoch = prepare(args.binary, root, endpoint)
+    broker, owner, token, namespace_id, epoch = prepare(binary, root, endpoint)
     try:
-        loaded = load_records(endpoint, token, namespace_id, epoch, args.records, args.clients)
-        verified = verify_exact(endpoint, token, namespace_id, epoch, args.records)
+        loaded = load_records(endpoint, token, namespace_id, epoch, records, clients)
+        verified = verify_exact(endpoint, token, namespace_id, epoch, records)
         time.sleep(1)
         resident = working_set(broker.pid)
-        rounds = []
-        for _ in range(args.repetitions):
-            if args.warmup_seconds:
-                measure_round(endpoint, token, namespace_id, epoch, args.records, args.clients, args.warmup_seconds)
+        rounds: list[json_object] = []
+        for _ in range(repetitions):
+            if warmup_seconds:
+                measure_round(
+                    endpoint,
+                    token,
+                    namespace_id,
+                    epoch,
+                    records,
+                    clients,
+                    warmup_seconds,
+                )
             rounds.append(
                 measure_round(
                     endpoint,
                     token,
                     namespace_id,
                     epoch,
-                    args.records,
-                    args.clients,
-                    args.measure_seconds,
+                    records,
+                    clients,
+                    measure_seconds,
                 )
             )
         owner.call("serve_stop", {})
@@ -537,17 +636,17 @@ def main():
         report = {
             "schema_version": 1,
             "object_type": "workload_screening",
-            "records_requested": args.records,
-            "clients": args.clients,
-            "warmup_seconds": args.warmup_seconds,
-            "measure_seconds": args.measure_seconds,
-            "repetitions": args.repetitions,
+            "records_requested": records,
+            "clients": clients,
+            "warmup_seconds": warmup_seconds,
+            "measure_seconds": measure_seconds,
+            "repetitions": repetitions,
             "finalist_procedure": bool(
-                args.records >= 100_000
-                and args.clients >= 20
-                and args.warmup_seconds >= 30
-                and args.measure_seconds >= 120
-                and args.repetitions >= 5
+                records >= 100_000
+                and clients >= 20
+                and warmup_seconds >= 30
+                and measure_seconds >= 120
+                and repetitions >= 5
             ),
             "setup": loaded,
             "verification": verified,
