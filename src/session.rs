@@ -5,7 +5,7 @@
 //! summary a compaction made.
 
 use crate::agent_cli::{self, Arguments, field, items};
-use crate::analyzer::estimate_tokens;
+use crate::analyzer::{estimate_tokens, fill_level};
 use crate::cli;
 use crate::config::Config;
 use crate::crypto;
@@ -27,6 +27,10 @@ const BUDGET: i64 = 2000;
 const SESSION: usize = 1000;
 /// The most one message of the user takes in a resume, in tokens.
 const MESSAGE: usize = 400;
+/// What the time before a message costs, and the least of a message
+/// worth showing, in tokens.
+const STAMP: usize = 8;
+const LEAST: usize = 24;
 /// The longest message kept, in characters.
 const LONGEST: usize = 20_000;
 /// A prompt shorter than this asks nothing the store could answer.
@@ -321,9 +325,14 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
     };
     let closed = page("closed").map_or("", |page| field(page, "at"));
     let mut out = String::new();
-    let mut left = budget;
+    // A quarter is held back for what the user said: a summary retells
+    // it, and only the kept messages have it word for word.
+    let held = budget / 4;
+    let mut left = budget - held;
     // Each is shown when it is newer than what was shown before it.
     let mut since = closed;
+    // A state the agent wrote carries the instructions given before it.
+    let mut heard = closed;
     let parts = [
         ("state", "state written by the agent here", budget / 2),
         (
@@ -349,33 +358,48 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         if part != "last" {
             since = field(page, "at");
         }
+        if part == "state" {
+            heard = field(page, "at");
+        }
     }
-    // Newest first while they fit, then shown in the order they were said.
+    // Short messages come whole and long ones share what is left, so a
+    // long one, pasted or sent by a machine, does not push out a short
+    // instruction. The oldest go when there is too little for all.
     let prefix = work.page("said.");
-    let mut said = Vec::new();
-    for page in pages.iter().rev() {
-        if !field(page, "key").starts_with(&prefix) || field(page, "at") <= since {
-            continue;
+    let mut said = pages
+        .iter()
+        .filter(|page| field(page, "key").starts_with(&prefix) && field(page, "at") > heard)
+        .collect::<Vec<_>>();
+    let left = left + held;
+    let level = loop {
+        let needs = said
+            .iter()
+            .map(|page| estimate_tokens(field(page, "text")).min(MESSAGE) + STAMP)
+            .collect::<Vec<_>>();
+        let level = fill_level(&needs, left);
+        if level >= STAMP + LEAST || said.len() <= 1 {
+            break level;
         }
-        let (text, cut) = clip(field(page, "text"), MESSAGE);
-        let cost = estimate_tokens(&text);
-        if cost > left && !said.is_empty() {
-            break;
-        }
-        left = left.saturating_sub(cost);
-        said.push(format!(
-            "[{}] {text}{}\n",
-            field(page, "at"),
-            if cut { " (cut)" } else { "" }
-        ));
-    }
+        said.remove(0);
+    };
     if !said.is_empty() {
-        out.push_str(if since.is_empty() || since == closed {
+        out.push_str(if heard == closed {
             "the user said:\n"
         } else {
             "the user said after that:\n"
         });
-        out.extend(said.into_iter().rev());
+    }
+    for page in said {
+        let (text, cut) = clip(
+            field(page, "text"),
+            level.saturating_sub(STAMP).min(MESSAGE),
+        );
+        out.push_str(&format!(
+            "[{}] {}{}\n",
+            field(page, "at"),
+            text.trim_end(),
+            if cut { " (cut)" } else { "" }
+        ));
     }
     if out.is_empty() {
         return Ok(out);
@@ -512,7 +536,7 @@ fn answer(
         "pretooluse" => guarded(arguments, event, directory, work),
         "userpromptsubmit" => prompted(&Engine::open(arguments)?, work, event),
         "postcompact" => {
-            let summary = event.text("compact_summary", "compactSummary");
+            let summary = digest(event.text("compact_summary", "compactSummary"));
             keep(
                 &Engine::open(arguments)?,
                 work,
@@ -542,6 +566,16 @@ fn answer(
         }
         _ => Ok(String::new()),
     }
+}
+
+/// The summary a harness wrote, without the draft some write before it
+/// and without the tags around it.
+fn digest(summary: &str) -> &str {
+    let text = summary
+        .rsplit_once("</analysis>")
+        .map_or(summary, |(_, rest)| rest);
+    let text = text.trim().strip_prefix("<summary>").unwrap_or(text.trim());
+    text.strip_suffix("</summary>").unwrap_or(text).trim()
 }
 
 /// Keep one page of work in progress, replacing what the page held.
@@ -711,8 +745,9 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
 }
 
 /// Keep what the user said, word for word, and name the pages of the shared
-/// store that may bear on it. The agent is told keys and titles only: a
-/// prompt the store cannot help costs nothing, and one it can costs a line.
+/// store that bear on it. The agent is told keys and titles only: a prompt
+/// the store cannot help costs nothing, and one it can costs a line. Most
+/// prompts are not questions, so only a page near in meaning is named.
 fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
     let prompt = event.text("prompt", "prompt").trim();
     if prompt.chars().count() < SHORTEST || NOTICES.iter().any(|tag| prompt.starts_with(tag)) {
@@ -764,6 +799,7 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
             ),
             ("budget", Value::from(200)),
             ("max_pages", Value::from(i64::try_from(HINTS).unwrap_or(4))),
+            ("strategy", Value::from("hint")),
         ]),
     )?
     else {

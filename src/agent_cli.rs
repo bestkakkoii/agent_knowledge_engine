@@ -215,7 +215,8 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
             put("budget", number(arguments, "--budget")?);
             put("max_pages", number(arguments, "--pages")?);
             put("scope", text("--scope"));
-            // For measuring retrieval: `topk` is plain ranking.
+            // For measuring retrieval: `topk` is plain ranking, `hint` what
+            // a prompt hook names.
             put("strategy", text("--strategy"));
         }
         "get" => {

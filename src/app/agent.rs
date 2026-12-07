@@ -4,7 +4,7 @@
 
 use super::work::{aliases_of, namespace_row, write_batch};
 use super::{ACTIONS, Service, Session, authorize};
-use crate::analyzer::{self, estimate_tokens};
+use crate::analyzer::{self, estimate_tokens, fill_level};
 use crate::crypto::{self, random_id};
 use crate::domain;
 use crate::embed::{self, Model};
@@ -48,6 +48,11 @@ const NEAR: f32 = 0.2;
 /// returns one page instead of seven.
 const COVER: f32 = 0.35;
 const COVER_WORDS_ONLY: f32 = 0.15;
+/// A page this close in meaning, with the middle of the space taken out
+/// of both, is named beside a prompt that did not ask for it. Mail and
+/// briefs that agents really got scored under 0.35 against pages they had
+/// nothing to do with, and 0.37 to 0.63 against the pages they were about.
+const SURE: f32 = 0.35;
 /// A page far below the nearest one in meaning is not offered.
 const NEAR_SHARE: f32 = 0.5;
 
@@ -1054,22 +1059,6 @@ fn excerpt(body: &str, terms: &[Term], allowance: usize) -> String {
     out
 }
 
-/// The largest level such that giving every page `min(need, level)` tokens
-/// stays within `budget`.
-fn fill_level(needs: &[usize], budget: usize) -> usize {
-    let mut sorted = needs.to_vec();
-    sorted.sort_unstable();
-    let mut left = budget;
-    for (position, need) in sorted.iter().enumerate() {
-        let sharers = sorted.len() - position;
-        if need * sharers > left {
-            return left / sharers;
-        }
-        left -= need;
-    }
-    usize::MAX
-}
-
 /// Return the pages a task needs within a token budget.
 ///
 /// Each query is ranked by BM25 over key, title, aliases and body, and the
@@ -1098,10 +1087,11 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     let budget = count_field(payload, "budget", 1500, 200, 20_000)?;
     let max_pages = count_field(payload, "max_pages", 8, 1, 30)?;
     let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("");
-    let plain = match payload.get("strategy").and_then(Value::as_str) {
-        None | Some("auto") => false,
-        Some("topk") => true,
-        Some(_) => return Err(invalid("recall", "strategy is auto or topk.")),
+    let (plain, hint) = match payload.get("strategy").and_then(Value::as_str) {
+        None | Some("auto") => (false, false),
+        Some("topk") => (true, false),
+        Some("hint") => (false, true),
+        Some(_) => return Err(invalid("recall", "strategy is auto, topk or hint.")),
     };
     let view = service.store.snapshot();
     let result = |hits: Vec<Value>, more: Vec<Value>, used: usize| {
@@ -1197,14 +1187,32 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     // that says it differently or in another language.
     if let (Some(model), false) = (&service.model, plain) {
         let vectors = view.vectors(&namespace_id)?;
-        let by_meaning = queries.iter().map(|query| {
-            let vector = model.query(query);
-            let scores = vectors
+        let asked = queries
+            .iter()
+            .map(|query| model.query(query))
+            .collect::<Vec<_>>();
+        let width = asked.first().map_or(0, Vec::len);
+        // A prompt is long and about everything a little, a question
+        // asked on purpose is neither: only a hint takes the middle out.
+        let (middle, least) = if hint {
+            let pages = vectors.iter().map(|(_, packed)| packed.as_slice());
+            (embed::middle(pages, width), SURE)
+        } else {
+            (vec![0.0; width], NEAR)
+        };
+        let by_meaning = asked.iter().map(|vector| {
+            let query = embed::Query::new(vector, &middle);
+            let scores: Vec<(String, f32)> = vectors
                 .iter()
-                .map(|(record_id, packed)| (record_id.clone(), embed::similarity(&vector, packed)))
+                .map(|(record_id, packed)| (record_id.clone(), query.similarity(packed)))
                 .collect();
-            Facet::new(Vec::new(), scores, NEAR_SHARE, NEAR)
+            Facet::new(Vec::new(), scores, NEAR_SHARE, least)
         });
+        // A hint is by meaning alone: a long page holds some word of
+        // almost any prompt.
+        if hint {
+            facets.clear();
+        }
         // Meaning goes first: with few pages allowed, it is the ranking
         // that more often holds the page a question is about.
         facets = by_meaning.chain(facets).collect();
@@ -1267,7 +1275,7 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
     }
     // What a selected page depends on, and what replaced it, comes along.
-    if !plain {
+    if !plain && !hint {
         let mut position = 0;
         while position < selected.len() && selected.len() < max_pages + 4 {
             let record_id = selected[position].0.clone();

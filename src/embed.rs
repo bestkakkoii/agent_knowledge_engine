@@ -25,6 +25,8 @@ const LEAD: usize = 80;
 /// Tokens of one text that are read at most.
 const LIMIT: usize = 512;
 const LONGEST_WORD: usize = 100;
+/// Pages that weigh as much as no page when the middle of a space is taken.
+const FEW: f32 = 8.0;
 
 pub struct Model {
     vocabulary: HashMap<Box<str>, u32>,
@@ -252,6 +254,84 @@ pub fn similarity(query: &[f32], packed: &[u8]) -> f32 {
     if norm > 0.0 { dot / norm.sqrt() } else { 0.0 }
 }
 
+/// What the pages of a space have in common: the mean of their unit
+/// vectors. A text is the mean of its words, so every text leans toward
+/// the same middle and a long one most, and two long texts on different
+/// subjects look alike. With the middle taken out of both, what is left is
+/// what each is about. The mean of a few pages is mostly their subjects, so
+/// it counts in full only as the pages become many.
+pub fn middle<'a>(pages: impl Iterator<Item = &'a [u8]>, width: usize) -> Vec<f32> {
+    let mut sum = vec![0_f32; width];
+    let mut count = 0_f32;
+    for packed in pages.filter(|packed| packed.len() == width) {
+        let norm = packed
+            .iter()
+            .map(|byte| f32::from(i8::from_le_bytes([*byte])).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        if norm > 0.0 {
+            for (slot, byte) in sum.iter_mut().zip(packed) {
+                *slot += f32::from(i8::from_le_bytes([*byte])) / norm;
+            }
+            count += 1.0;
+        }
+    }
+    sum.iter_mut().for_each(|value| *value /= count + FEW);
+    sum
+}
+
+/// A unit query vector set against the middle of a space.
+pub struct Query<'a> {
+    vector: &'a [f32],
+    middle: &'a [f32],
+    /// The query along the middle, and the middle along itself.
+    along: f32,
+    own: f32,
+}
+
+impl<'a> Query<'a> {
+    pub fn new(vector: &'a [f32], middle: &'a [f32]) -> Self {
+        let dot = |left: &[f32], right: &[f32]| {
+            left.iter()
+                .zip(right)
+                .map(|(left, right)| left * right)
+                .sum::<f32>()
+        };
+        Self {
+            vector,
+            middle,
+            along: dot(vector, middle),
+            own: dot(middle, middle),
+        }
+    }
+
+    /// Cosine of the query and a packed page vector, each without the
+    /// middle. A vector of another width, written under another model,
+    /// and a query of no known word score nothing.
+    pub fn similarity(&self, packed: &[u8]) -> f32 {
+        if self.vector.len() != packed.len() || self.middle.len() != packed.len() {
+            return 0.0;
+        }
+        let (mut query, mut middle, mut norm) = (0_f32, 0_f32, 0_f32);
+        for ((left, among), right) in self.vector.iter().zip(self.middle).zip(packed) {
+            let right = f32::from(i8::from_le_bytes([*right]));
+            query += left * right;
+            middle += among * right;
+            norm += right * right;
+        }
+        if norm == 0.0 || self.vector.iter().all(|value| *value == 0.0) {
+            return 0.0;
+        }
+        let (query, middle) = (query / norm.sqrt(), middle / norm.sqrt());
+        let lengths = (1.0 - 2.0 * self.along + self.own) * (1.0 - 2.0 * middle + self.own);
+        if lengths > 0.0 {
+            (query - self.along - middle + self.own) / lengths.sqrt()
+        } else {
+            0.0
+        }
+    }
+}
+
 /// The ideograph blocks the BERT normalizer sets apart as single tokens.
 fn is_ideograph(ch: char) -> bool {
     matches!(
@@ -361,6 +441,44 @@ mod tests {
         assert_eq!(similarity(&model.query("unrelated"), &page), 0.0);
         assert_eq!(similarity(&[1.0], &page), 0.0);
         std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn what_all_pages_share_does_not_make_a_text_near_them() {
+        // Two subjects on two axes and a third axis every text leans on.
+        let page = |subject: [f32; 2]| pack(&[subject[0], subject[1], 1.0]);
+        let pages = (0..40)
+            .map(|at| page(if at % 2 == 0 { [1.0, 0.0] } else { [0.0, 1.0] }))
+            .collect::<Vec<_>>();
+        let unit = |vector: [f32; 3]| {
+            let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+            vector.map(|value| value / norm)
+        };
+        let middle = middle(pages.iter().map(Vec::as_slice), 3);
+        let none = vec![0.0; 3];
+
+        // A text on neither subject is near every page only by what all share.
+        let general = unit([0.0, 0.0, 1.0]);
+        assert!(similarity(&general, &pages[0]) > 0.7);
+        assert!(Query::new(&general, &middle).similarity(&pages[0]) < 0.2);
+        // A text on a subject stays near its pages and leaves the others.
+        let first = unit([1.0, 0.0, 1.0]);
+        let about = Query::new(&first, &middle);
+        assert!(
+            about.similarity(&pages[0]) > 0.9,
+            "{}",
+            about.similarity(&pages[0])
+        );
+        assert!(about.similarity(&pages[1]) < 0.0);
+        // With no middle it is the plain cosine.
+        let plain = Query::new(&first, &none).similarity(&pages[1]);
+        assert!((plain - similarity(&first, &pages[1])).abs() < 1e-6);
+        // Few pages say little about what all share: one page is not
+        // taken out of itself.
+        let alone = super::middle(pages[..1].iter().map(Vec::as_slice), 3);
+        assert!(Query::new(&first, &alone).similarity(&pages[0]) > 0.9);
+        assert_eq!(Query::new(&[0.0; 3], &middle).similarity(&pages[0]), 0.0);
+        assert_eq!(Query::new(&[1.0], &middle).similarity(&pages[0]), 0.0);
     }
 
     #[test]

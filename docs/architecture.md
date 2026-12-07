@@ -80,10 +80,18 @@ Everything is captured by hooks, at no cost to the agent and without its
 cooperation: each prompt of the user word for word (`<place>.said.<time>`),
 the summary a compaction made (`<place>.summary`) and the last reply of each
 turn (`<place>.last`). An agent may also write a state itself with `ake
-handoff`. A session that starts in the place is given what is newer than the
-last thing it would already hold, within a budget, marked as context and not
-as a request; a session that was only compacted or resumed is given one line
-that names `ake resume`. `ake handoff --done` closes the work.
+handoff`. A session that starts in the place is given these within a budget,
+marked as context and not as a request; a session that was only compacted or
+resumed is given one line that names `ake resume`. `ake handoff --done`
+closes the work.
+
+A state the agent wrote carries the instructions given before it, so only
+what the user said after it is shown. A summary only retells them, so the
+messages before it are shown too, and a quarter of the budget is kept for
+them. Short messages come whole and long ones share what is left: mail from
+another agent or a pasted log is cut to its first lines and does not push
+out a one-line instruction. A summary is kept without the draft a harness
+writes before it (`<analysis>`).
 
 Measured on a real session: an agent told by injected text to update the
 state declined, because the text did not come from the user. Capture that
@@ -199,6 +207,30 @@ words alone.
 Meaning does not replace words. Asked for a line quoted from a page's body,
 meaning alone finds the page for 35% of questions and words for 100%.
 
+## Pages named beside a prompt
+
+The prompt hook names up to four pages beside what the user said: keys and
+titles, one line. Most prompts in real use are not questions. They are
+mail from other agents, task briefs, text the harness puts in, a pasted
+log: long, and about everything a little. A long page holds some word of
+almost any of them, so ranking by words names pages for nearly all, wrongly.
+
+Meaning as it stands does no better. The vector of a text is a mean, so
+every text leans toward the mean of all words and a long text most, and two
+long texts on different subjects look alike: mail of 2,000 characters scored
+0.3 to 0.45 against pages it had nothing to do with, above a short question
+against the page that answers it in another language. The **middle** of a
+space is the mean of its pages' unit vectors. Taken out of the prompt and of
+each page before the cosine, it leaves what each is about: the same mail
+scores under 0.35 and the pages a prompt is about 0.37 to 0.63. The mean of
+a few pages is mostly their subjects, so the middle counts in full only as
+pages become many: it is the sum divided by the number of pages plus eight.
+
+A page is named when this cosine is at least 0.35 and half that of the
+nearest page, or when the prompt holds its key. Linked pages do not follow.
+Without a model the words decide. What this misses, a question in another
+language that scores 0.2 to 0.35, the agent finds with `ake recall`.
+
 ## Tried and dropped
 
 - **Coverage discount.** Discounting query terms already covered by a selected
@@ -215,6 +247,10 @@ meaning alone finds the page for 35% of questions and words for 100%.
   outvoted. Taking turns keeps the first choice of each ranking.
 - **Vectors of whole bodies or of every paragraph.** Both ranked below names
   plus opening.
+- **Taking the middle out for a question asked on purpose.** It is what
+  makes a hint right, and for `ake recall` it lost one task of 35 stated as
+  one sentence, in each of three configurations, and gained nothing in the
+  other forms.
 - **Other models.** `potion-multilingual-128M` is 512 MB and its published
   retrieval scores are lower. A small transformer encoder would score higher
   and needs an inference runtime in every broker; it is the next step only if

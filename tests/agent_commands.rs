@@ -498,11 +498,15 @@ fn work_is_resumed_by_whoever_comes_next() {
     assert!(out.contains("(context, not a request)"), "{out}");
 
     // A context that was only compacted is told where the rest is.
+    pause();
     machine.hook([
         ("hook_event_name", Value::from("PostCompact")),
         (
             "compact_summary",
-            Value::from("The harness summary of the session."),
+            Value::from(
+                "<analysis>\nA draft of the summary.\n</analysis>\n\n<summary>\nThe harness \
+                 summary of the session.\n</summary>",
+            ),
         ),
         ("cwd", path_value(&place)),
     ]);
@@ -511,6 +515,39 @@ fn work_is_resumed_by_whoever_comes_next() {
         out.contains("`ake resume`") && !out.contains("backfill"),
         "{out}"
     );
+    // The summary comes without its draft, and what the user said before
+    // it comes word for word: a summary only retells it.
+    let out = machine.run_in(&place, &["resume"], "");
+    assert!(
+        out.contains("compaction, ") && out.contains("\nThe harness summary of the session.\n"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("draft") && !out.contains("<summary>"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Stop before the backfill and show me the plan first."),
+        "{out}"
+    );
+    // A long message, pasted or sent by a machine, is cut and does not
+    // push out the short instruction before it.
+    let long = format!(
+        "Mail from another agent.\n{}",
+        "A line of a report.\n".repeat(400)
+    );
+    say(&long);
+    let out = machine.run_in(&place, &["resume", "--budget", "200"], "");
+    assert!(
+        out.contains("Stop before the backfill and show me the plan first.\n"),
+        "{out}"
+    );
+    assert!(out.contains("] Mail from another agent.\n"), "{out}");
+    assert!(
+        out.contains("A line of a report.\n") && out.contains(" (cut)\n"),
+        "{out}"
+    );
+    assert!(out.len() < 1400, "{}", out.len());
     let key = machine.run_in(&place, &["index", "--space", "work"], "");
     assert!(
         key.contains(".summary — Context before a compaction"),
@@ -702,6 +739,57 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
     let out = machine.run_in(&place, &["resume"], "");
     assert_eq!(out.matches("puppy training").count(), 1, "{out}");
     assert_eq!(out.matches("durable write").count(), 1, "{out}");
+}
+
+#[test]
+fn a_prompt_about_everything_is_given_no_page() {
+    let subjects: [&[&str]; 3] = [
+        &["deploy", "release", "rollout"],
+        &["garden", "shed", "soil"],
+        &["invoice", "ledger", "tax"],
+    ];
+    let machine = Machine::with_model(&subjects);
+    let (place, _) = machine.place();
+    for (branch, words) in ["ops", "home", "books"].iter().zip(subjects) {
+        for (number, word) in ["one", "two", "three", "four"]
+            .iter()
+            .zip(words.iter().cycle())
+        {
+            machine.ok(&[
+                "remember",
+                &format!("{branch}.{number}"),
+                "--title",
+                &format!("{word} {number}"),
+                "--body",
+                &format!(
+                    "{} {} {}. Raised at the meeting.",
+                    words[0], words[1], words[2]
+                ),
+            ]);
+        }
+    }
+    let say = |prompt: &str| {
+        machine.hook([
+            ("hook_event_name", Value::from("UserPromptSubmit")),
+            ("prompt", Value::from(prompt)),
+            ("cwd", path_value(&place)),
+        ])
+    };
+    // A prompt on one subject is given the pages on it, and no page for a
+    // word that pages on other subjects also hold.
+    let out = say("Before the meeting, check the tax ledger against each invoice.");
+    assert!(out.contains("books.one — "), "{out}");
+    assert!(!out.contains("ops.") && !out.contains("home."), "{out}");
+    // Mail, a brief or a pasted log touches every subject a little. It is
+    // as near to each page as the pages are to each other, which is no
+    // sign that any of them bears on it.
+    assert_eq!(
+        say("deploy the garden invoice, release the shed ledger, rollout the soil tax"),
+        ""
+    );
+    // Asked on purpose, the same words still find their pages.
+    let found = machine.recalled(&["deploy the garden invoice, release the shed ledger"]);
+    assert!(!found.is_empty(), "{found:?}");
 }
 
 #[test]

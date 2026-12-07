@@ -30,11 +30,15 @@ object parsed at once; a stray document refused for a write tool, a shell
 command, a patch and a Grok-shaped event, with every way out inside the 256
 characters Grok shows of a refusal, and let through once allowed; the
 user's prompts, a compaction summary and a last reply given to the next
-session of the same place, and kept out of recall; a harness memory file
+session of the same place, and kept out of recall; a summary kept without
+the draft before it, the messages before it still shown, and a long message
+cut without pushing out a short one; a harness memory file
 recalled as a page; earlier work and page hints given to a Grok session at
 its next tool call, once, and to no other session; an allowance refused for
 a whole place of work; a prompt answered with the page that bears on it and an
-unrelated one with nothing; a prompt reported twice kept once and a task
+unrelated one with nothing; with a model, a prompt on one subject given its
+pages and a prompt that touches every subject given none; a prompt reported
+twice kept once and a task
 notice of the harness not kept; a revision that restates its
 link accepted, one that states none keeping kind, aliases and links, a link
 back refused as a cycle and two ways to one page accepted.
@@ -103,6 +107,30 @@ private to the development host; the tool takes any corpus and `--model`.
 The tasks were written by the developer of the engine from the documents'
 descriptions, which favours a ranking by names; agents asking in their own
 words have not been measured.
+
+### Pages named beside the prompts agents really got
+
+The prompt hook names pages beside a prompt. Measured on the 61 prompts the
+hooks kept on this host in one day, in 12 places, against the 60 pages the
+store then held: 8 were typed by the owner, 5 by an agent trying another
+tool, and 48 were mail from agents, task briefs and text a harness puts in.
+They are 12 to 17,961 characters long.
+Then 16 written prompts: 8 that a page answers and 8 on other subjects.
+
+| Rule | Real prompts given pages | Pages named | Tokens per prompt | Answerable, needed page named | Unrelated given a page |
+| --- | --- | --- | --- | --- | --- |
+| words and meaning, as asked recall ranks | 60 of 61 | 219 | 144 | 8 of 8 | 2 of 8 |
+| meaning without the middle of the space, 0.35 or more | 11 of 61 | 31 | 20 | 7 of 8 | 0 of 8 |
+
+By the developer's reading, each of the 11 is about the pages it was given:
+mail from the agents that wrote those pages, a brief for the work they
+describe, a question they answer. The 50 given nothing are verdicts,
+status mail, briefs that open with 2,000 characters of the harness's own
+text, and remarks. The answerable prompt that lost its page is a question
+in Chinese about a page in English, at 0.21. Tokens are estimated at four
+characters each. Recall asked for on purpose is unchanged and gives the
+table above again. The prompts and pages are private to the development
+host.
 
 ### Installation (`tools/install.py`)
 
@@ -176,8 +204,7 @@ as it stands, and the row above is the run after that change.
   first thing expected to slow down.
 - The working set of the broker with the model loaded.
 - The Unix socket transport. Only the Windows named pipe is exercised.
-- Whether an agent acts on the one-line page hint a prompt gets, and what
-  the hint costs when it is wrong.
+- Whether an agent acts on the one-line page hint a prompt gets.
 - How often the stray-document rule refuses a file a project needs, and how
   often an agent then uses `ake allow` correctly.
 - Hook latency inside Codex, and a Grok session that is not headless.
@@ -195,7 +222,9 @@ as it stands, and the row above is the run after that change.
 | `compile prepare` is not idempotent: a repeated call stores a second plan. | `src/app/work.rs` `compile_prepare` |
 | `query` never returns a continuation cursor. | `src/app/work.rs` `query` |
 | An unanswerable question that still matches a page gives that page the whole budget. | `src/app/agent.rs` `recall` |
-| The ranking by meaning reads every vector of the space for each recall. | `src/app/agent.rs` `recall` |
+| The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | `src/app/agent.rs` `recall` |
+| A prompt is read by its first 2,000 characters, so a brief that opens with the harness's own text is given no page for the task it ends with. A question in another language than its page scores 0.2 to 0.35 and is given no page either. | `src/session.rs` `prompted` |
+| Mail from agents and text a harness puts in are kept as what the user said. In a resume they are cut to their first lines; they are not told apart from the user. | `src/session.rs` `prompted`, `resume` |
 | A page chosen by meaning is excerpted by the question's words, which it may not contain. | `src/app/agent.rs` `excerpt` |
 | Pages written before a model was configured have no vector until they are written again. | not built |
 | Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. | not built |

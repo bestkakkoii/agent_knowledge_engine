@@ -136,6 +136,22 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
+/// The largest level such that giving every page `min(need, level)` tokens
+/// stays within `budget`.
+pub fn fill_level(needs: &[usize], budget: usize) -> usize {
+    let mut sorted = needs.to_vec();
+    sorted.sort_unstable();
+    let mut left = budget;
+    for (position, need) in sorted.iter().enumerate() {
+        let sharers = sorted.len() - position;
+        if need * sharers > left {
+            return left / sharers;
+        }
+        left -= need;
+    }
+    usize::MAX
+}
+
 #[cfg(test)]
 mod tests {
     use super::tokens;
