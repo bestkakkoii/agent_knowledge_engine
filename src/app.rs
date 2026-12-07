@@ -8,6 +8,7 @@ pub use work::restore_backup;
 use crate::config::Config;
 use crate::crypto::{self, random_id};
 use crate::domain;
+use crate::embed::Model;
 use crate::error::{Result, conflict, denied, invalid, missing, unavailable};
 use crate::json::{self, Value};
 use crate::platform;
@@ -35,7 +36,8 @@ pub(crate) const ACTIONS: &[&str] = &[
 #[derive(Clone)]
 pub struct Service {
     pub store: Store,
-    pub semantic_enabled: bool,
+    /// The embedding model, when the configuration names one.
+    pub model: Option<Arc<Model>>,
     pub max_results: i64,
     pub max_output_bytes: i64,
     pub deadline_ms: i64,
@@ -155,13 +157,10 @@ pub async fn initialize(config: &Config) -> Result<Value> {
 }
 
 pub async fn open_service(config: &Config) -> Result<Service> {
-    let store = Store::open(
-        &store::database_path(&config.data_root),
-        config.semantic_enabled,
-    )?;
+    let store = Store::open(&store::database_path(&config.data_root))?;
     Ok(Service {
         store,
-        semantic_enabled: config.semantic_enabled,
+        model: Model::configured(config)?,
         max_results: config.max_results,
         max_output_bytes: config.max_output_bytes,
         deadline_ms: config.deadline_ms,
@@ -191,7 +190,7 @@ fn resume_initialize(config: &Config) -> Result<Value> {
             "The data root holds a database that was never initialized. Remove the data root and run store init again.",
         )
     };
-    let store = Store::open_any(&store::database_path(&config.data_root), false)
+    let store = Store::open_any(&store::database_path(&config.data_root))
         .map_err(|error| never_initialized().with_cause(error.code.as_str(), error.message))?;
     let view = store.snapshot();
     let instance_id = match view.meta("instance_id") {
@@ -446,7 +445,7 @@ impl Service {
                 "stored_schema_version",
                 Value::from(version.unwrap_or_default()),
             ),
-            ("semantic_enabled", Value::Bool(self.semantic_enabled)),
+            ("semantic_enabled", Value::Bool(self.model.is_some())),
             (
                 "namespace_count",
                 Value::from(i64::try_from(namespaces).unwrap_or(i64::MAX)),

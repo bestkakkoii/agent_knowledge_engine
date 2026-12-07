@@ -2,6 +2,7 @@ use super::{INSTANCE_SCOPE, Service, Session, authorize, credential_live};
 use crate::config::Config;
 use crate::crypto::{self, random_id};
 use crate::domain;
+use crate::embed::{self, Model};
 use crate::error::{Code, Error, Result, conflict, denied, invalid, missing};
 use crate::json::{self, Value};
 use crate::platform;
@@ -475,7 +476,7 @@ pub fn compile_commit(
     let hash = json::canonical_hash(batch);
     let batch = batch.clone();
     let actor = session.clone();
-    let semantic = service.semantic_enabled;
+    let model = service.model.clone();
     let request_id = request_id.to_string();
     service
         .store
@@ -521,7 +522,7 @@ pub fn compile_commit(
                 "compile_commit",
                 &batch,
                 &namespace_id,
-                semantic,
+                model.as_deref(),
                 true,
             )?;
             plan.set("consumed", Value::from(1))?;
@@ -669,7 +670,7 @@ fn apply_batch(
     namespace_id: &str,
 ) -> Result<Value> {
     required_key(batch)?;
-    let semantic = service.semantic_enabled;
+    let model = service.model.clone();
     let batch = batch.clone();
     let actor = session.clone();
     let namespace_id = namespace_id.to_string();
@@ -684,7 +685,7 @@ fn apply_batch(
                 operation,
                 &batch,
                 &namespace_id,
-                semantic,
+                model.as_deref(),
                 true,
             )
         })
@@ -698,7 +699,7 @@ pub(super) fn write_batch(
     operation: &str,
     batch: &Value,
     namespace_id: &str,
-    semantic: bool,
+    model: Option<&Model>,
     publish: bool,
 ) -> Result<Value> {
     let key = required_key(batch)?;
@@ -769,7 +770,7 @@ pub(super) fn write_batch(
     let mut heads = Vec::new();
     for value in array_field(batch, "revisions", "commit")? {
         let rewritten = rewrite_ids(value, &id_map);
-        let (record_id, revision_id) = write_revision(txn, namespace_id, &rewritten, semantic)?;
+        let (record_id, revision_id) = write_revision(txn, namespace_id, &rewritten, model)?;
         heads.push(Value::object([
             ("record_id", Value::from(record_id)),
             ("revision_id", Value::from(revision_id)),
@@ -916,7 +917,7 @@ fn write_revision(
     txn: &mut WriteTxn<'_>,
     namespace_id: &str,
     revision: &Value,
-    semantic: bool,
+    model: Option<&Model>,
 ) -> Result<(String, String)> {
     validate_revision_shape(revision, namespace_id)?;
     let record_id = json::string_field(revision, "record_id", "revision")?.to_string();
@@ -1056,7 +1057,7 @@ fn write_revision(
     ))?;
     adjust_active(txn, namespace_id, was, eligible)?;
     txn.replace_citations(namespace_id, &record_id, &evidence_ids)?;
-    index_record(txn, namespace_id, &record_id, revision, eligible, semantic)?;
+    index_record(txn, namespace_id, &record_id, revision, eligible, model)?;
     Ok((record_id, revision_id))
 }
 
@@ -1074,14 +1075,14 @@ pub(super) fn aliases_of(document: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Derived entries of one record: postings, edges and the vector.
+/// Derived entries of one record: postings, edges, catalog and vector.
 fn index_record(
     txn: &mut WriteTxn<'_>,
     namespace_id: &str,
     record_id: &str,
     document: &Value,
     eligible: bool,
-    semantic: bool,
+    model: Option<&Model>,
 ) -> Result<()> {
     let key = json::string_field(document, "key", "revision")?;
     let title = json::string_field(document, "title", "revision")?;
@@ -1127,12 +1128,12 @@ fn index_record(
         ])
     });
     txn.set_catalog(namespace_id, key, entry.as_ref());
-    if semantic && eligible {
-        let names = aliases_of(document).join("\n");
-        let text = format!("{key}\n{title}\n{names}\n{body}");
-        write_vector(txn, namespace_id, record_id, &text)?;
-    } else {
-        txn.delete_vector(namespace_id, record_id);
+    match model.filter(|_| eligible) {
+        Some(model) => {
+            let names = [key, title].into_iter().chain(aliases_of(document));
+            txn.put_vector(namespace_id, record_id, model.page(names, body));
+        }
+        None => txn.delete_vector(namespace_id, record_id),
     }
     Ok(())
 }
@@ -1146,23 +1147,6 @@ fn adjust_active(txn: &mut WriteTxn<'_>, namespace_id: &str, was: bool, now: boo
     let next = if now { active + 1 } else { (active - 1).max(0) };
     row.set("active_records", Value::from(next))?;
     txn.put(&row)
-}
-
-fn write_vector(
-    txn: &mut WriteTxn<'_>,
-    namespace_id: &str,
-    record_id: &str,
-    text: &str,
-) -> Result<()> {
-    let counts = store::term_counts(text);
-    let docs = namespace_row(&*txn, namespace_id)?.integer("active_records")?;
-    let mut dfs = BTreeMap::new();
-    for term in counts.keys() {
-        dfs.insert(term.clone(), txn.term_df(namespace_id, term)?);
-    }
-    let bytes = store::hash_embedding(&counts, &|term| dfs.get(term).copied().unwrap_or(0), docs);
-    txn.put_vector(namespace_id, record_id, bytes);
-    Ok(())
 }
 
 fn validate_dependencies(
@@ -1293,7 +1277,7 @@ pub fn query(
     let view = service.store.snapshot();
     authorize(&view, session, &namespace_id, "read")?;
     let strategy = json::string_field(payload, "strategy", "query")?;
-    if matches!(strategy, "semantic" | "hybrid") && !service.semantic_enabled {
+    if matches!(strategy, "semantic" | "hybrid") && service.model.is_none() {
         return Err(Error::new(
             Code::CapabilityUnavailable,
             "query",
@@ -1342,10 +1326,10 @@ pub fn query(
         )?
     } else {
         let text = json::string_field(payload, "text", "query")?;
-        let ranking = match strategy {
-            "lexical" => lexical_ranking(&view, &namespace_id, text)?,
-            "semantic" => semantic_ranking(&view, &namespace_id, text)?,
-            "hybrid" => hybrid_ranking(&view, &namespace_id, text)?,
+        let ranking = match (strategy, service.model.as_deref()) {
+            ("lexical", _) => lexical_ranking(&view, &namespace_id, text)?,
+            ("semantic", Some(model)) => semantic_ranking(&view, &namespace_id, text, model)?,
+            ("hybrid", Some(model)) => hybrid_ranking(&view, &namespace_id, text, model)?,
             _ => return Err(invalid("query", "Query strategy is not recognized.")),
         };
         // One more than the limit shows whether the result is complete.
@@ -1447,33 +1431,33 @@ fn lexical_ranking(view: &dyn Reader, namespace_id: &str, text: &str) -> Result<
     Ok(ranked(scores))
 }
 
-fn semantic_ranking(view: &dyn Reader, namespace_id: &str, text: &str) -> Result<Vec<String>> {
-    let counts = store::term_counts(text);
-    let docs = view
-        .get(&NAMESPACES, &[namespace_id])?
-        .map(|row| row.integer("active_records"))
-        .transpose()?
-        .unwrap_or(0);
-    let mut dfs = BTreeMap::new();
-    for term in counts.keys() {
-        dfs.insert(term.clone(), view.term_df(namespace_id, term)?);
-    }
-    let query_vector =
-        store::hash_embedding(&counts, &|term| dfs.get(term).copied().unwrap_or(0), docs);
+/// Pages by how close their names and opening are to the meaning of `text`.
+fn semantic_ranking(
+    view: &dyn Reader,
+    namespace_id: &str,
+    text: &str,
+    model: &Model,
+) -> Result<Vec<String>> {
+    let query = model.query(text);
     let scores = view
         .vectors(namespace_id)?
         .into_iter()
-        .map(|(record_id, vector)| (record_id, store::cosine(&query_vector, &vector)))
+        .map(|(record_id, vector)| (record_id, embed::similarity(&query, &vector)))
         .collect();
     Ok(ranked(scores))
 }
 
 /// Reciprocal rank fusion of the lexical and vector rankings.
-fn hybrid_ranking(view: &dyn Reader, namespace_id: &str, text: &str) -> Result<Vec<String>> {
+fn hybrid_ranking(
+    view: &dyn Reader,
+    namespace_id: &str,
+    text: &str,
+    model: &Model,
+) -> Result<Vec<String>> {
     let mut scores = BTreeMap::<String, f32>::new();
     for ranking in [
         lexical_ranking(view, namespace_id, text)?,
-        semantic_ranking(view, namespace_id, text)?,
+        semantic_ranking(view, namespace_id, text, model)?,
     ] {
         for (rank, record_id) in ranking.into_iter().enumerate() {
             *scores.entry(record_id).or_insert(0.0) += 1.0 / (60.0 + rank as f32 + 1.0);
@@ -1744,7 +1728,7 @@ pub fn record_generalize(
             "Sanitized content still contains source identity.",
         ));
     }
-    let semantic = service.semantic_enabled;
+    let model = service.model.clone();
     let actor = session.clone();
     let hash = json::canonical_hash(payload);
     let key = required_key(payload)?;
@@ -1823,7 +1807,7 @@ pub fn record_generalize(
                 "record_generalize_target",
                 &target_batch,
                 &target,
-                semantic,
+                model.as_deref(),
                 false,
             )?;
             let bridge_id = random_id()?;
@@ -2280,7 +2264,7 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
             "Restore target already contains a database.",
         ));
     }
-    let semantic = config.semantic_enabled;
+    let model = Model::configured(config)?;
     let store = Store::create(&database)?;
     let content = content.clone();
     store.write(store::request_deadline(config.deadline_ms), move |txn| {
@@ -2293,7 +2277,7 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
                 txn.put(&Row::from_object(table, object))?;
             }
         }
-        rebuild_indexes(txn, semantic)
+        rebuild_indexes(txn, model.as_deref())
     })?;
     Ok(Value::object([
         ("schema_version", Value::from(1)),
@@ -2362,7 +2346,7 @@ pub fn rag_context(
     ]))
 }
 
-fn rebuild_indexes(txn: &mut WriteTxn<'_>, semantic: bool) -> Result<()> {
+fn rebuild_indexes(txn: &mut WriteTxn<'_>, model: Option<&Model>) -> Result<()> {
     for row in txn.scan(&RECORDS, &[])? {
         let namespace_id = row.text("namespace_id")?;
         let record_id = row.text("record_id")?;
@@ -2377,14 +2361,7 @@ fn rebuild_indexes(txn: &mut WriteTxn<'_>, semantic: bool) -> Result<()> {
             }
         }
         txn.replace_citations(&namespace_id, &record_id, &evidence_ids)?;
-        index_record(
-            txn,
-            &namespace_id,
-            &record_id,
-            &document,
-            eligible,
-            semantic,
-        )?;
+        index_record(txn, &namespace_id, &record_id, &document, eligible, model)?;
     }
     Ok(())
 }

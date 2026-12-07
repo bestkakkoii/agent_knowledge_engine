@@ -899,11 +899,12 @@ impl WriteTxn<'_> {
         text_value: &str,
         eligible: bool,
     ) -> Result<()> {
-        let counts = if eligible {
-            term_counts(text_value)
-        } else {
-            BTreeMap::new()
-        };
+        let mut counts = BTreeMap::new();
+        if eligible {
+            for token in analyzer::tokens(text_value) {
+                *counts.entry(token).or_insert(0) += 1;
+            }
+        }
         self.replace_terms(namespace_id, record_id, &counts)
     }
 
@@ -1071,7 +1072,6 @@ impl Drop for Inner {
 #[derive(Clone)]
 pub struct Store {
     inner: Arc<Inner>,
-    pub semantic_enabled: bool,
 }
 
 impl Store {
@@ -1084,12 +1084,12 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .map_err(|error| unavailable("store", error.to_string()))?;
         }
-        Self::start(path, false)
+        Self::start(path)
     }
 
     /// Open an initialized store. Never creates one.
-    pub fn open(path: &Path, semantic_enabled: bool) -> Result<Self> {
-        let store = Self::open_any(path, semantic_enabled)?;
+    pub fn open(path: &Path) -> Result<Self> {
+        let store = Self::open_any(path)?;
         if store.snapshot().meta("schema_version")?.as_deref() != Some("1") {
             return Err(corrupt(
                 "store",
@@ -1100,17 +1100,17 @@ impl Store {
     }
 
     /// Open a store that may have stopped before its first commit.
-    pub fn open_any(path: &Path, semantic_enabled: bool) -> Result<Self> {
+    pub fn open_any(path: &Path) -> Result<Self> {
         if !path.is_dir() {
             return Err(error::invalid(
                 "store",
                 "The configured store does not exist. Read-only commands do not create it.",
             ));
         }
-        Self::start(path, semantic_enabled)
+        Self::start(path)
     }
 
-    fn start(path: &Path, semantic_enabled: bool) -> Result<Self> {
+    fn start(path: &Path) -> Result<Self> {
         let db = Database::builder(path)
             .cache_size(CACHE_BYTES)
             .max_journaling_size(JOURNAL_BYTES)
@@ -1141,7 +1141,6 @@ impl Store {
                 queue: Some(queue),
                 writer: Some(writer),
             }),
-            semantic_enabled,
         })
     }
 
@@ -1248,59 +1247,6 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
             };
             let _ = reply.send(outcome);
         }
-    }
-}
-
-pub fn term_counts(text_value: &str) -> BTreeMap<String, i64> {
-    let mut counts = BTreeMap::new();
-    for token in analyzer::tokens(text_value) {
-        *counts.entry(token).or_insert(0) += 1;
-    }
-    counts
-}
-
-pub fn hash_embedding(
-    tokens: &BTreeMap<String, i64>,
-    df_lookup: &dyn Fn(&str) -> i64,
-    documents: i64,
-) -> Vec<u8> {
-    let mut accum = [0_f32; 256];
-    for (term, tf) in tokens {
-        let digest = crypto::sha256(term.as_bytes());
-        let bucket = u16::from_le_bytes([digest[0], digest[1]]) as usize % 256;
-        let sign = if digest[2] & 1 == 0 { 1.0 } else { -1.0 };
-        let df = df_lookup(term).max(0);
-        let idf = ((documents as f32 + 1.0) / (df as f32 + 1.0)).ln() + 1.0;
-        let weight = (1.0 + (*tf as f32).ln()) * idf * sign;
-        accum[bucket] += weight;
-    }
-    let mut bytes = Vec::with_capacity(256 * 4);
-    for value in accum {
-        bytes.extend_from_slice(&((value * 1000.0) as i32).to_le_bytes());
-    }
-    bytes
-}
-
-pub fn cosine(left: &[u8], right: &[u8]) -> f32 {
-    if left.len() != 256 * 4 || right.len() != 256 * 4 {
-        return 0.0;
-    }
-    let mut dot = 0_f32;
-    let mut left_norm = 0_f32;
-    let mut right_norm = 0_f32;
-    for index in 0..256 {
-        let a =
-            i32::from_le_bytes(left[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4])) as f32;
-        let b =
-            i32::from_le_bytes(right[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4])) as f32;
-        dot += a * b;
-        left_norm += a * a;
-        right_norm += b * b;
-    }
-    if left_norm == 0.0 || right_norm == 0.0 {
-        0.0
-    } else {
-        dot / (left_norm.sqrt() * right_norm.sqrt())
     }
 }
 
@@ -1443,7 +1389,7 @@ mod tests {
             })
             .expect("write");
         drop(store);
-        let store = Store::open(&path, false).expect("open");
+        let store = Store::open(&path).expect("open");
         assert!(
             store
                 .snapshot()

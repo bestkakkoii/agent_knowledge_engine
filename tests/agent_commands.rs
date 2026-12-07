@@ -14,6 +14,12 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
+        Self::with_model(&[])
+    }
+
+    /// A machine whose embedding model knows the given subjects; see
+    /// `ake::embed::write_fixture`. No subjects, no model.
+    fn with_model(subjects: &[&[&str]]) -> Self {
         let id = crypto::random_id().expect("id");
         let root = std::env::temp_dir().join(format!("ake-agent-{id}"));
         fs::create_dir_all(&root).expect("scratch");
@@ -23,6 +29,10 @@ impl Machine {
         } else {
             root.join("broker.sock").to_str().expect("utf8").to_string()
         };
+        let model = root.join("model.bin");
+        if !subjects.is_empty() {
+            ake::embed::write_fixture(&model, subjects).expect("model");
+        }
         let document = Value::object([
             ("schema_version", Value::from(1)),
             (
@@ -34,7 +44,15 @@ impl Machine {
                 "credential_file",
                 Value::from(root.join("owner.token").to_str().expect("utf8")),
             ),
-            ("semantic_enabled", Value::Bool(false)),
+            ("semantic_enabled", Value::Bool(!subjects.is_empty())),
+            (
+                "embedding_model",
+                if subjects.is_empty() {
+                    Value::Null
+                } else {
+                    Value::from(model.to_str().expect("utf8"))
+                },
+            ),
             ("max_results", Value::from(20)),
             ("max_output_bytes", Value::from(32768)),
             ("deadline_ms", Value::from(15000)),
@@ -237,7 +255,7 @@ fn each_part_of_a_task_gets_a_page() {
     );
     // The task is stated as its three parts, the loud one at most length.
     let parts = [
-        "the build is slow because the compiler cache is cold after the compiler changed",
+        "the build is slow, the compiler cache is cold, the compiler changes",
         "sign the release",
         "upload through the proxy",
     ];
@@ -252,6 +270,50 @@ fn each_part_of_a_task_gets_a_page() {
     merged.extend_from_slice(&parts);
     let plain = machine.recalled(&merged);
     assert!(!plain.iter().any(|key| key == "net.proxy"), "{plain:?}");
+    // One known word in a question about something else is not an answer.
+    assert_eq!(
+        machine.ok(&[
+            "recall",
+            "train a puppy to stop barking near the proxy at night"
+        ]),
+        "no pages match\n"
+    );
+}
+
+#[test]
+fn a_page_is_found_by_meaning_when_no_word_is_shared() {
+    let machine = Machine::with_model(&[&["ship", "rollout", "部", "署"], &["garden", "shed"]]);
+    machine.ok(&[
+        "remember",
+        "ops.release",
+        "--title",
+        "Ship a build",
+        "--body",
+        "Tag it.",
+    ]);
+    machine.ok(&[
+        "remember",
+        "home.shed",
+        "--title",
+        "Garden shed",
+        "--body",
+        "Oil it.",
+    ]);
+    // The question is in another language and shares no word with the page.
+    assert_eq!(machine.recalled(&["部署"]), ["ops.release"]);
+    assert_eq!(machine.recalled(&["--strategy", "topk", "部署"]), [""; 0]);
+    // A question near no page gets none.
+    assert_eq!(machine.ok(&["recall", "zeppelin"]), "no pages match\n");
+}
+
+#[test]
+fn a_command_right_after_a_stop_starts_the_broker_again() {
+    let machine = Machine::new();
+    machine.ok(&["remember", "a.b", "--title", "t", "--body", "b"]);
+    for _ in 0..3 {
+        machine.run(&["serve", "stop"], None);
+        assert_eq!(machine.ok(&["index"]), "1 pages\na.b — t\n");
+    }
 }
 
 #[test]

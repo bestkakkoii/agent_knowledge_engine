@@ -21,8 +21,11 @@ python -m mypy tools tests dependencies
 `cargo test` covers, among others: a failed or panicking write job changes
 nothing; concurrent revisions all commit; a broker that exits just before the
 group commit leaves none of the group and one that exits just after leaves all
-of it; a batch needs every grant for its contents;
-the agent commands end to end with the broker started by the CLI.
+of it; a batch needs every grant for its contents; the agent commands end to
+end with the broker started by the CLI, including right after a stop; a page
+found by meaning with no word in common, on a model built by the test; a
+question the store cannot answer returning nothing; a 200,000-member JSON
+object parsed at once.
 
 ## Measured
 
@@ -57,31 +60,46 @@ stemmer were added and have not been repeated since.
 ### Recall on a real corpus (`tools/recall_eval.py`)
 
 Corpus: 287 real instruction documents, 2.5 MB, English with some Chinese,
-most of them long. Tasks: 35, each needing two or three specific documents,
-written without their names. "Split" gives the task as its two or three
-questions; "one sentence" gives it as written. Eight pages at most.
+most of them long. Four sets of questions, eight pages at most:
 
-| Task form | Budget | Every needed page returned | Needed pages returned | Pages | p50, whole command |
-| --- | --- | --- | --- | --- | --- |
-| split | 1500 tokens | 88.6% | 90.0% | 8.0 | 39 ms |
-| one sentence | 1500 tokens | 65.7% | 76.2% | 8.0 | 42 ms |
-| split | 800 tokens | 77.1% | 83.3% | 4.1 | 31 ms |
-| split | 3000 tokens | 88.6% | 90.0% | 8.0 | 43 ms |
+- **split**: 35 tasks that each need two or three specific documents,
+  written without their names, given as their two or three questions;
+- **one sentence**: the same tasks as written;
+- **quoted line**: 40 lines taken from document bodies, each holding a word
+  no other document has; one document needed;
+- **unanswerable**: 8 questions about subjects the corpus does not hold.
 
-The first version of recall scored 34% on the split form. The four split
-tasks that still fail are vocabulary mismatches: a Chinese document asked for
-in English, and paraphrases that share no word with the document. The corpus
-and tasks are private to the development host; the tool takes any corpus.
+The share of tasks for which every needed page came back, and what an
+unanswerable question costs:
+
+| Ranking | Budget | Split | One sentence | Quoted line | Unanswerable | p50, whole command |
+| --- | --- | --- | --- | --- | --- | --- |
+| words and meaning, 512 dimensions | 1500 tokens | 97.1% | 88.6% | 100% | 1.4 pages, 937 tokens | 41 ms |
+| words and meaning, 512 dimensions | 800 tokens | 85.7% | 74.3% | 97.5% | 1.2 pages, 500 tokens | 33 ms |
+| words and meaning, 256 dimensions | 1500 tokens | 100% | 85.7% | 100% | 2.0 pages, 942 tokens | 40 ms |
+| words only | 1500 tokens | 88.6% | 65.7% | 100% | 5.1 pages, 1110 tokens | 42 ms |
+| words only | 800 tokens | 77.1% | 48.6% | 97.5% | 2.6 pages, 599 tokens | 32 ms |
+
+One task is 2.9 points, so differences of one or two tasks between rows are
+not findings. The first version of recall scored 34% on the split form. The
+broker starts in 0.3 s with the 103 MB model. The corpus and tasks are
+private to the development host; the tool takes any corpus and `--model`.
+The tasks were written by the developer of the engine from the documents'
+descriptions, which favours a ranking by names; agents asking in their own
+words have not been measured.
 
 ## Not measured
 
 - Behaviour on power loss. The journal is flushed on every group; no pulled
   plug has tested it.
-- A store of 100,000 pages or more.
+- A store of 100,000 pages or more, where the vector comparison is the
+  first thing expected to slow down.
+- The working set of the broker with the model loaded.
 - The Unix socket transport. Only the Windows named pipe is exercised.
 - Whether agents follow the Skill: recall before work, split questions,
   pages instead of files. This needs different agents doing unrelated tasks.
-- Token savings in real sessions.
+- Token savings, time and files left on disk in real sessions, against the
+  same tasks done without the engine. This comparison is the acceptance bar.
 
 ## Open gaps
 
@@ -92,7 +110,11 @@ and tasks are private to the development host; the tool takes any corpus.
 | `schema migrate` accepts only version 1 to 1 and changes nothing. | `src/app/work.rs` `schema_migrate` |
 | `compile prepare` is not idempotent: a repeated call stores a second plan. | `src/app/work.rs` `compile_prepare` |
 | `query` never returns a continuation cursor. | `src/app/work.rs` `query` |
-| `capabilities` reports `semantic_query` and `hybrid_query`; they are hashed TF-IDF vectors, not a semantic model. | `src/cli.rs`, `src/store.rs` |
+| An unanswerable question that still matches a page gives that page the whole budget. | `src/app/agent.rs` `recall` |
+| The ranking by meaning reads every vector of the space for each recall. | `src/app/agent.rs` `recall` |
+| A page chosen by meaning is excerpted by the question's words, which it may not contain. | `src/app/agent.rs` `excerpt` |
+| The model is fetched and placed by hand; pages written before it was configured have no vector until they are written again. | not built |
+| Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. | not built |
 | Every `remember` leaves an idempotency row that is never removed. | `src/app/agent.rs` `commit` |
 | Agents other than the owner credential cannot use a space until a grant is written by hand. | `src/app/agent.rs` `create_space` |
 | Nothing stops or collects stray report files written by agents; the Skill only asks. | not built |

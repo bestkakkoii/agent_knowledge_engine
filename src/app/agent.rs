@@ -7,11 +7,13 @@ use super::{ACTIONS, Service, Session, authorize};
 use crate::analyzer::{self, estimate_tokens};
 use crate::crypto::{self, random_id};
 use crate::domain;
+use crate::embed::{self, Model};
 use crate::error::{Result, invalid, missing};
 use crate::json::{self, Value};
 use crate::store::{self, NAMESPACES, RECORDS, Reader, Row, SPACES, WriteTxn};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 const DEFAULT_SPACE: &str = "main";
 const KINDS: &[&str] = &[
@@ -37,6 +39,17 @@ const UNIGRAM: f32 = 0.3;
 const MIN_SHARE: usize = 100;
 const MAX_TERMS: usize = 64;
 const CANDIDATES: usize = 200;
+/// A page this close in meaning to a query may be about it. Against a real
+/// corpus the nearest page to an unrelated query scores about 0.2.
+const NEAR: f32 = 0.2;
+/// The share of a query's weight a page must hold to be offered for its
+/// words. Stricter when a ranking by meaning is there to find the pages
+/// that say it differently; a question the space cannot answer then
+/// returns one page instead of seven.
+const COVER: f32 = 0.35;
+const COVER_WORDS_ONLY: f32 = 0.15;
+/// A page far below the nearest one in meaning is not offered.
+const NEAR_SHARE: f32 = 0.5;
 
 fn space_of(payload: &Value) -> Result<String> {
     let name = match payload.get("space") {
@@ -219,7 +232,7 @@ fn commit(
         operation,
         &batch,
         namespace_id,
-        caller.semantic,
+        caller.model.as_deref(),
         true,
     )
 }
@@ -228,7 +241,7 @@ fn commit(
 struct Caller {
     session: Session,
     request_id: String,
-    semantic: bool,
+    model: Option<Arc<Model>>,
 }
 
 impl Caller {
@@ -236,7 +249,7 @@ impl Caller {
         Self {
             session: session.clone(),
             request_id: request_id.to_string(),
-            semantic: service.semantic_enabled,
+            model: service.model.clone(),
         }
     }
 }
@@ -843,12 +856,52 @@ struct Facet {
     terms: Vec<Term>,
     /// Matching pages with their score, best first.
     ranked: Vec<(String, f32)>,
+    /// Pages scoring below this are not picked.
+    floor: f32,
     /// How far down `ranked` this query has picked.
     next: usize,
 }
 
-/// The terms of one query with weights that sum to one, so a wordy query
-/// counts no more than a short one.
+impl Facet {
+    fn new(terms: Vec<Term>, mut ranked: Vec<(String, f32)>, share: f32, least: f32) -> Self {
+        ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+        ranked.truncate(CANDIDATES);
+        let floor = ranked
+            .first()
+            .map_or(0.0, |(_, top)| top * share)
+            .max(least);
+        Self {
+            terms,
+            ranked,
+            floor,
+            next: 0,
+        }
+    }
+
+    /// The best page of this ranking that is not taken yet and is in scope.
+    fn pick(
+        &mut self,
+        taken: &mut BTreeSet<String>,
+        loaded: &mut Loaded<'_>,
+    ) -> Result<Option<String>> {
+        while let Some((record_id, score)) = self.ranked.get(self.next) {
+            if *score < self.floor {
+                self.next = self.ranked.len();
+                break;
+            }
+            self.next += 1;
+            if taken.insert(record_id.clone()) && loaded.fetch(record_id)? {
+                return Ok(Some(record_id.clone()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The terms of one query that the space knows, weighted as shares of the
+/// whole query, so a wordy query counts no more than a short one. Words the
+/// space has never seen keep their share: a page that matches the rest
+/// covers only part of the question.
 fn query_terms(
     view: &dyn Reader,
     namespace_id: &str,
@@ -868,11 +921,9 @@ fn query_terms(
         .iter()
         .any(|token| analyzer::is_cjk_term(token) && token.chars().count() > 1);
     let mut terms = Vec::new();
+    let mut unknown = 0.0;
     for token in tokens {
-        let df = view.term_df(namespace_id, &token)? as f32;
-        if df <= 0.0 {
-            continue;
-        }
+        let df = view.term_df(namespace_id, &token)?.max(0) as f32;
         // A term in most pages tells them apart poorly and costs a long scan.
         if pages >= 50.0 && df * 2.0 > pages {
             continue;
@@ -881,10 +932,14 @@ fn query_terms(
         if has_bigram && analyzer::is_cjk_term(&token) && token.chars().count() == 1 {
             weight *= UNIGRAM;
         }
-        terms.push(Term {
-            text: token,
-            weight,
-        });
+        if df > 0.0 {
+            terms.push(Term {
+                text: token,
+                weight,
+            });
+        } else {
+            unknown += weight;
+        }
     }
     terms.sort_by(|left, right| {
         right
@@ -893,7 +948,7 @@ fn query_terms(
             .then(left.text.cmp(&right.text))
     });
     terms.truncate(MAX_TERMS);
-    let total: f32 = terms.iter().map(|term| term.weight).sum();
+    let total = terms.iter().map(|term| term.weight).sum::<f32>() + unknown;
     for term in &mut terms {
         term.weight /= total;
     }
@@ -1036,12 +1091,19 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     let pages = namespace.integer("active_records")?.max(1) as f32;
     let average = (view.len_total(&namespace_id)? as f32 / pages).max(1.0);
     let mut lengths: HashMap<String, f32> = HashMap::new();
+    let cover = if service.model.is_some() && !plain {
+        COVER
+    } else {
+        COVER_WORDS_ONLY
+    };
     let mut facets = Vec::new();
     for query in &queries {
         let terms = query_terms(&view, &namespace_id, query, pages)?;
         let mut scores: HashMap<String, f32> = HashMap::new();
+        let mut covered: HashMap<String, f32> = HashMap::new();
         for term in &terms {
             for (record_id, tf) in view.postings(&namespace_id, &term.text)? {
+                *covered.entry(record_id.clone()).or_insert(0.0) += term.weight;
                 let length = match lengths.get(&record_id) {
                     Some(length) => *length,
                     None => {
@@ -1056,14 +1118,10 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
                     term.weight * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * length / average));
             }
         }
-        let mut ranked = scores.into_iter().collect::<Vec<_>>();
-        ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
-        ranked.truncate(CANDIDATES);
-        facets.push(Facet {
-            terms,
-            ranked,
-            next: 0,
-        });
+        // A page that holds too little of the question is not an answer to
+        // it, however often it repeats the part it holds.
+        scores.retain(|record_id, _| covered.get(record_id).is_some_and(|share| *share >= cover));
+        facets.push(Facet::new(terms, scores.into_iter().collect(), CUTOFF, 0.0));
     }
     // Every query's terms, for choosing which paragraphs of a page to show.
     let terms = {
@@ -1096,6 +1154,24 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
         ranked
     };
+
+    // With a model, every query also ranks the pages by meaning. Words find
+    // the page that holds an exact name or message; meaning finds the page
+    // that says it differently or in another language.
+    if let (Some(model), false) = (&service.model, plain) {
+        let vectors = view.vectors(&namespace_id)?;
+        let by_meaning = queries.iter().map(|query| {
+            let vector = model.query(query);
+            let scores = vectors
+                .iter()
+                .map(|(record_id, packed)| (record_id.clone(), embed::similarity(&vector, packed)))
+                .collect();
+            Facet::new(Vec::new(), scores, NEAR_SHARE, NEAR)
+        });
+        // Meaning goes first: with few pages allowed, it is the ranking
+        // that more often holds the page a question is about.
+        facets = by_meaning.chain(facets).collect();
+    }
 
     let mut loaded = Loaded {
         view: &view,
@@ -1137,9 +1213,9 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             }
         }
     }
-    // The queries take turns, each taking its best page not yet taken, so
-    // every query is served before any gets a second page. A query stops
-    // once its next page scores a small fraction of its first.
+    // The rankings take turns, each taking its best page not yet taken, so
+    // every query is served before any gets a second page. A ranking stops
+    // once its next page scores too far below its first.
     let mut open = !plain;
     while open && selected.len() < max_pages {
         open = false;
@@ -1147,18 +1223,9 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             if selected.len() >= max_pages {
                 break;
             }
-            let floor = facet.ranked.first().map_or(0.0, |(_, top)| top * CUTOFF);
-            while let Some((record_id, score)) = facet.ranked.get(facet.next) {
-                if *score < floor {
-                    facet.next = facet.ranked.len();
-                    break;
-                }
-                facet.next += 1;
-                if taken.insert(record_id.clone()) && loaded.fetch(record_id)? {
-                    selected.push((record_id.clone(), None));
-                    open = true;
-                    break;
-                }
+            if let Some(record_id) = facet.pick(&mut taken, &mut loaded)? {
+                selected.push((record_id, None));
+                open = true;
             }
         }
     }
@@ -1267,16 +1334,34 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
     }
     // Name what else matched, so the caller can ask for it.
-    for (record_id, _) in &ranked {
-        if more.len() >= 5 {
-            break;
-        }
-        if taken.contains(record_id) || !loaded.fetch(record_id)? {
-            continue;
-        }
-        if let Some(page) = loaded.page(record_id) {
-            more.push(brief(page));
+    let mut rest = Vec::new();
+    if plain {
+        for (record_id, _) in &ranked {
+            if more.len() + rest.len() >= 5 {
+                break;
+            }
+            if taken.insert(record_id.clone()) && loaded.fetch(record_id)? {
+                rest.push(record_id.clone());
+            }
         }
     }
+    let mut open = !plain;
+    while open {
+        open = false;
+        for facet in &mut facets {
+            if more.len() + rest.len() >= 5 {
+                break;
+            }
+            if let Some(record_id) = facet.pick(&mut taken, &mut loaded)? {
+                rest.push(record_id);
+                open = true;
+            }
+        }
+    }
+    more.extend(
+        rest.iter()
+            .filter_map(|record_id| loaded.page(record_id))
+            .map(brief),
+    );
     Ok(result(hits, more, used))
 }

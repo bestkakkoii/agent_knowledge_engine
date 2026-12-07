@@ -11,6 +11,8 @@ pub struct Config {
     pub endpoint: String,
     pub credential_file: PathBuf,
     pub semantic_enabled: bool,
+    /// The int8 embedding table; its `tokenizer.json` lies beside it.
+    pub embedding_model: Option<PathBuf>,
     pub max_results: i64,
     pub max_output_bytes: i64,
     pub deadline_ms: i64,
@@ -43,6 +45,7 @@ impl Config {
                 "endpoint",
                 "credential_file",
                 "semantic_enabled",
+                "embedding_model",
                 "max_results",
                 "max_output_bytes",
                 "deadline_ms",
@@ -65,6 +68,16 @@ impl Config {
         let semantic_enabled = json::require(document, "semantic_enabled", "config")?
             .as_bool()
             .ok_or_else(|| invalid("config", "semantic_enabled must be a boolean."))?;
+        let embedding_model = match document.get("embedding_model") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(absolute_field(document, "embedding_model")?),
+        };
+        if semantic_enabled && embedding_model.is_none() {
+            return Err(invalid(
+                "config",
+                "semantic_enabled needs embedding_model, the path of the embedding table.",
+            ));
+        }
         let max_results = bounded(document, "max_results", 1, 100)?;
         let max_output_bytes = bounded(document, "max_output_bytes", 1024, 262_144)?;
         let deadline_ms = bounded(document, "deadline_ms", 1, 30_000)?;
@@ -73,6 +86,7 @@ impl Config {
             endpoint,
             credential_file,
             semantic_enabled,
+            embedding_model,
             max_results,
             max_output_bytes,
             deadline_ms,

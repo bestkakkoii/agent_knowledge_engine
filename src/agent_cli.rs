@@ -298,14 +298,24 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
         // the pipe to close it. The broker must not be one of them.
         command.inherit_handles(false);
     }
-    command
-        .spawn()
-        .map_err(|error| crate::error::unavailable("broker", error.to_string()))?;
+    let mut spawn = || {
+        command
+            .spawn()
+            .map_err(|error| crate::error::unavailable("broker", error.to_string()))
+    };
+    let mut broker = spawn()?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
         if crate::platform::pipe::connect(&config.endpoint).is_ok() {
             return Ok(());
+        }
+        // A broker that was just stopped holds the store for a moment after
+        // it stops answering, and one started meanwhile gives up. Start
+        // another until one stays.
+        if matches!(broker.try_wait(), Ok(Some(_))) {
+            std::thread::sleep(Duration::from_millis(200));
+            broker = spawn()?;
         }
     }
     Err(Error::new(

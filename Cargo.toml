@@ -16,7 +16,6 @@ unicode-normalization = { git = "https://github.com/unicode-rs/unicode-normaliza
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
 debug = false
 overflow-checks = true
 

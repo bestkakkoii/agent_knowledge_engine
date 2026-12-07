@@ -37,6 +37,7 @@ file is the status; nothing else is.
 | `src/app.rs` | Sessions, authorization, dispatch |
 | `src/store.rs` | Tables and derived indexes over fjall; the writer thread |
 | `src/analyzer.rs`, `src/stem.rs` | Tokens for the lexical index |
+| `src/embed.rs` | Vectors for ranking by meaning, from a published model |
 | `src/service.rs`, `src/platform.rs` | Broker, named pipe, OS specifics |
 | `src/cli.rs` | Record-level and administrative commands |
 | `skills/agent-knowledge-engine/SKILL.md` | What agents are told |
@@ -66,7 +67,12 @@ Each subject has one owner document. When two disagree, fix the owner.
   tokens on every turn.
 - Build, then measure. A retrieval change is judged by `tools/recall_eval.py`
   on a real corpus, a storage change by `tools/workload.py`. Keep what the
-  numbers support and remove what they do not, including your own idea.
+  numbers support and remove what they do not, including your own idea. The
+  bar is a clear gain over working without the engine, not a perfect score:
+  stop tuning when the gain is clear.
+- The callers are models, never people. Design every command and output for a
+  model reading it, and use what the caller already knows.
+- Models are used as published. Nothing here trains, tunes or distils one.
 - Results live in the tables of validation.md, which are replaced when
   re-measured. Do not add receipt, evidence or log files, and do not append
   dated run records.

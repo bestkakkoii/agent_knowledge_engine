@@ -141,6 +141,11 @@ impl Drop for Broker {
 }
 
 fn write_config(path: &Path, data_root: &Path, endpoint: &str, credential: &Path, semantic: bool) {
+    // A model of two subjects stands in for the real embedding table.
+    let model = path.with_file_name("model.bin");
+    if semantic && !model.exists() {
+        ake::embed::write_fixture(&model, &[&["unique", "phrase"], &["other"]]).expect("model");
+    }
     let document = Value::object([
         ("schema_version", Value::from(1)),
         ("data_root", Value::from(data_root.to_str().expect("utf8"))),
@@ -150,6 +155,14 @@ fn write_config(path: &Path, data_root: &Path, endpoint: &str, credential: &Path
             Value::from(credential.to_str().expect("utf8")),
         ),
         ("semantic_enabled", Value::Bool(semantic)),
+        (
+            "embedding_model",
+            if semantic {
+                Value::from(model.to_str().expect("utf8"))
+            } else {
+                Value::Null
+            },
+        ),
         ("max_results", Value::from(20)),
         ("max_output_bytes", Value::from(32768)),
         ("deadline_ms", Value::from(15000)),
@@ -731,7 +744,7 @@ fn query(
 
 #[cfg(windows)]
 #[test]
-fn opted_in_semantic_query_uses_stored_vectors() {
+fn opted_in_semantic_query_uses_the_embedding_model() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
@@ -768,7 +781,7 @@ fn opted_in_semantic_query_uses_stored_vectors() {
     );
     let worker_config = scratch.path("worker.json");
     write_config(&worker_config, &data, &endpoint, &worker_token, true);
-    let body = "hashed local term frequencies identify this unique phrase";
+    let body = "the vector of this page points at a unique phrase";
     let item = evidence(&namespace_id, body);
     let evidence_id = item
         .get("evidence_id")

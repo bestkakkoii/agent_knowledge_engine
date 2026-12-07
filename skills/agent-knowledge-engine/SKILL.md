@@ -20,14 +20,18 @@ by itself; commands answer in plain text sized for your context.
 
    The questions take turns picking pages, so each one gets an answer. A single
    long sentence lets its loudest subject take every place: on a real corpus,
-   split questions returned every needed page for 89% of tasks and one sentence
-   for 66%.
+   split questions returned every needed page for 97% of tasks and one sentence
+   for 89%.
 
-2. Word each question the way a page about it would be worded. The engine
-   matches words and their stems, not meaning, so use tool names, identifiers
-   and the exact error text. Pages are mostly written in English: ask in
-   English, and add the user's own wording as one more question when the
-   subject may have been recorded in their language.
+2. State each question plainly and keep every exact name you have. A question
+   is matched two ways, and each finds pages the other cannot:
+   - by its words: tool names, identifiers, flags and error text match the
+     page that contains them exactly;
+   - by its meaning: a paraphrase, or a question in another language than the
+     page, matches the page that is about the same thing.
+
+   So "why does `cargo build` fail with os error 5 while the broker runs" beats
+   both "build problem" and the bare error code.
 
 3. Read the cards. Each one is `[key] title (kind, revision, date)`, then the
    page or its most relevant paragraphs, then its links.

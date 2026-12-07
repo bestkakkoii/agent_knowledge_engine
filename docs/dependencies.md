@@ -34,6 +34,25 @@ The native package is `Cargo.toml` with its `Cargo.lock`. Crates are pinned
 to an exact version or a full commit, and a change of either is a deliberate
 re-resolution, never a side effect of a build.
 
+## Embedding model
+
+Ranking by meaning reads one data file that is not in the repository and is
+never modified or trained:
+
+| Field | Value |
+| --- | --- |
+| Model | `hotchpotch/bekko-static-embedding-v1`, MIT |
+| Source | `https://huggingface.co/hotchpotch/bekko-static-embedding-v1`, revision `c18167b8f244c1bc6de21ce9b710bac8a29c4615` |
+| Table, 512 dimensions | `openvino/model_int8_dim512.bin`, 103,200,028 bytes, SHA-256 `5a524f8d2f1a157cc81c07b6ef26be55077f72f3a764dbe550bfaa6f3f76be48` |
+| Table, 256 dimensions | `openvino/model_int8_dim256.bin`, 52,000,028 bytes, SHA-256 `b35dd420028216304b4415439df20813f894e822f359302fbffd950e6324be7e` |
+| Vocabulary | `tokenizer.json`, 5,104,874 bytes, SHA-256 `308823060352e35bf9fff6b42ef343f31cc68fa800e284568cc44e9cc0f70a73` |
+
+The table hashes are the ones in the publisher's `backend_manifest.json`.
+Place one table and `tokenizer.json` in the same directory outside the
+repository and name the table in `embedding_model`. The engine reads the
+table's layout directly (one int8 row per token, then one scale per row) and
+refuses a file that does not fit the vocabulary.
+
 ## Foundation verifier and bounded exceptions
 
 The foundation tools are offline Python development utilities. They use the

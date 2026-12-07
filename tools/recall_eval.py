@@ -48,9 +48,9 @@ def run(binary: str, config: Path, arguments: list[str], stdin: str = "") -> tup
     return done.returncode, done.stdout + done.stderr
 
 
-def make_store(binary: str, root: Path) -> Path:
+def make_store(binary: str, root: Path, model: Path | None = None) -> Path:
     config = root / "config.json"
-    document = {
+    document: dict[str, object] = {
         "schema_version": 1,
         "data_root": str(root / "data"),
         "endpoint": (
@@ -59,11 +59,13 @@ def make_store(binary: str, root: Path) -> Path:
             else str(root / "broker.sock")
         ),
         "credential_file": str(root / "owner.token"),
-        "semantic_enabled": False,
+        "semantic_enabled": model is not None,
         "max_results": 20,
         "max_output_bytes": 32768,
         "deadline_ms": 15000,
     }
+    if model is not None:
+        document["embedding_model"] = str(model.resolve())
     config.write_text(json.dumps(document), encoding="utf-8")
     code, text = run(binary, config, ["store", "init"])
     if code != 0:
@@ -118,7 +120,8 @@ def ask(
 
 def report(name: str, outcomes: list[outcome]) -> None:
     complete = sum(1 for item in outcomes if item.found == item.needed) / len(outcomes)
-    share = statistics.fmean(item.found / item.needed for item in outcomes)
+    # A task that needs nothing measures what an unanswerable question costs.
+    share = statistics.fmean(item.found / item.needed if item.needed else 1.0 for item in outcomes)
     wanted = sum(item.found for item in outcomes) / max(1, sum(item.returned for item in outcomes))
     latency = sorted(item.seconds for item in outcomes)
     print(
@@ -139,11 +142,12 @@ def main() -> int:
     parser.add_argument("--pages", default="8")
     parser.add_argument("--strategies", default="auto,topk")
     parser.add_argument("--misses", action="store_true", help="list the tasks that missed a page")
+    parser.add_argument("--model", type=Path, help="embedding table; tokenizer.json beside it")
     arguments = parser.parse_args()
     binary = str(Path(arguments.binary).resolve())
     tasks = json.loads(arguments.tasks.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory(prefix="ake-eval-", ignore_cleanup_errors=True) as scratch:
-        config = make_store(binary, Path(scratch))
+        config = make_store(binary, Path(scratch), arguments.model)
         try:
             loaded, total = load_corpus(binary, config, arguments.corpus)
             print(f"{loaded}/{total} pages, {len(tasks)} tasks, budget {arguments.budget} tokens")

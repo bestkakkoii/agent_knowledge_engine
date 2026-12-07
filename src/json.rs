@@ -3,7 +3,11 @@
 //! and no insignificant whitespace.
 
 use crate::error::{Result, invalid};
+use std::collections::HashSet;
 use std::fmt::Write as _;
+
+/// Members after which an object's names are looked up in a set.
+const LARGE_OBJECT: usize = 32;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -302,7 +306,10 @@ impl Parser<'_> {
         if self.depth > 64 {
             return Err(invalid("json", "JSON exceeds depth 64."));
         }
-        let mut fields = Vec::new();
+        let mut fields: Vec<(String, Value)> = Vec::new();
+        // Names seen so far, kept once an object is too large to search
+        // member by member: a vocabulary has hundreds of thousands.
+        let mut names: Option<HashSet<String>> = None;
         loop {
             self.skip();
             if self.peek() == Some('}') {
@@ -323,7 +330,11 @@ impl Parser<'_> {
                 return Err(invalid("json", "JSON object member name must be a string."));
             }
             let key = self.string()?;
-            if fields.iter().any(|(name, _)| name == &key) {
+            let duplicate = match &mut names {
+                Some(names) => !names.insert(key.clone()),
+                None => fields.iter().any(|(name, _)| name == &key),
+            };
+            if duplicate {
                 return Err(invalid("json", "JSON object rejects duplicate members."));
             }
             self.skip();
@@ -332,6 +343,9 @@ impl Parser<'_> {
             }
             self.skip();
             fields.push((key, self.value()?));
+            if names.is_none() && fields.len() == LARGE_OBJECT {
+                names = Some(fields.iter().map(|(name, _)| name.clone()).collect());
+            }
         }
     }
 }
@@ -423,4 +437,26 @@ pub fn string_field<'a>(value: &'a Value, key: &str, stage: &'static str) -> Res
 
 pub fn canonical_hash(value: &Value) -> String {
     crate::crypto::hex_encode(&crate::crypto::sha256(value.canonical().as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_very_large_object_parses_at_once_and_still_rejects_a_repeated_member() {
+        let members = (0..200_000)
+            .map(|number| format!("\"token{number}\":{number}"))
+            .collect::<Vec<_>>();
+        let started = std::time::Instant::now();
+        let value = parse(format!("{{{}}}", members.join(",")).as_bytes()).expect("parse");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(
+            value.get("token199999").and_then(Value::as_i64),
+            Some(199_999)
+        );
+        let repeated = format!("{{{},\"token7\":0}}", members[..100].join(","));
+        assert!(parse(repeated.as_bytes()).is_err());
+        assert!(parse(b"{\"a\":1,\"a\":2}").is_err());
+    }
 }
