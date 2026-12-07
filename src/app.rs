@@ -11,13 +11,12 @@ use crate::error::{Result, conflict, denied, invalid, missing, unavailable};
 use crate::json::{self, Value};
 use crate::platform;
 use crate::stage;
-use crate::store::{self, Store};
+use crate::store::{self, CREDENTIALS, NAMESPACES, Reader, Row, Store};
 use crate::time_utc;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use turso::Connection;
 
 pub(crate) const INSTANCE_SCOPE: &str = "00000000000000000000000000000000";
 pub(crate) const ACTIONS: &[&str] = &[
@@ -57,12 +56,12 @@ pub struct Session {
 pub async fn initialize(config: &Config) -> Result<Value> {
     let database = store::database_path(&config.data_root);
     if database.exists() {
-        return resume_initialize(config).await;
+        return resume_initialize(config);
     }
     platform::reject_reparse(&config.data_root)?;
     if config.data_root.exists() {
-        // An init that stopped before creating the database leaves only the
-        // stage directory. Without a database no staged credential committed.
+        // An init that stopped before creating the store leaves only the
+        // stage directory. Without a store no staged credential committed.
         let entries = std::fs::read_dir(&config.data_root)
             .map_err(|error| invalid("store", error.to_string()))?;
         for entry in entries {
@@ -105,7 +104,7 @@ pub async fn initialize(config: &Config) -> Result<Value> {
         &config.credential_file,
         &token,
     )?;
-    let store = match Store::create(&database).await {
+    let store = match Store::create(&database) {
         Ok(store) => store,
         Err(error) => {
             let _ = stage::discard_stage(&config.data_root, &receipt_credential);
@@ -113,24 +112,29 @@ pub async fn initialize(config: &Config) -> Result<Value> {
         }
     };
     let deadline = store::request_deadline(config.deadline_ms);
-    let committed = store::retry(&store.db, deadline, async move |conn: &Connection| {
-        Ok(store::meta(conn, "instance_id").await?.map(|_| ()))
-    }, async move |conn: &Connection| {
-        store::put_meta(conn, "schema_version", "1").await?;
-        store::put_meta(conn, "instance_id", &instance_id).await?;
-        store::put_meta(conn, "cursor_secret", &secret).await?;
-        store::put_meta(conn, "created_at", &created).await?;
-        store::exec(
-            conn,
-            "INSERT INTO credentials (credential_id, principal_id, token_hash, namespace_id, actions_json, owner_admin, expires_at, revoked_at, created_at)
-             VALUES (?1, ?2, ?3, NULL, '[]', 1, ?4, NULL, ?5)",
-            vec![store::t(&credential_id), store::t(&principal_id), store::t(&token_hash), store::t(&expires), store::t(&created)],
-        ).await?;
-        store::audit(conn, None, &principal_id, "store_init", "{}").await?;
-        Ok(())
-    }).await;
+    let committed = store.write(deadline, move |txn| {
+        txn.put_meta("schema_version", "1")?;
+        txn.put_meta("instance_id", &instance_id)?;
+        txn.put_meta("cursor_secret", &secret)?;
+        txn.put_meta("created_at", &created)?;
+        txn.insert(&Row::new(
+            &CREDENTIALS,
+            vec![
+                Value::from(credential_id),
+                Value::from(principal_id.as_str()),
+                Value::from(token_hash),
+                Value::Null,
+                Value::from("[]"),
+                Value::from(1),
+                Value::from(expires),
+                Value::Null,
+                Value::from(created.as_str()),
+            ],
+        ))?;
+        txn.audit(None, &principal_id, "store_init", "{}")
+    });
     if let Err(error) = committed {
-        discard_uncommitted_stage(&config.data_root, &store.db, &receipt_credential).await;
+        discard_uncommitted_stage(&config.data_root, &store, &receipt_credential);
         return Err(error);
     }
     stage::publish_stage(&config.data_root, &receipt_credential)?;
@@ -153,13 +157,9 @@ pub async fn open_service(config: &Config) -> Result<Service> {
     let store = Store::open(
         &store::database_path(&config.data_root),
         config.semantic_enabled,
-    )
-    .await?;
+    )?;
     Ok(Service {
-        store: Store {
-            db: store.db,
-            semantic_enabled: config.semantic_enabled,
-        },
+        store,
         semantic_enabled: config.semantic_enabled,
         max_results: config.max_results,
         max_output_bytes: config.max_output_bytes,
@@ -179,27 +179,28 @@ pub struct StageReport {
     pub unresolved: Vec<(String, crate::error::Error)>,
 }
 
-/// `store init` on a root that already holds a database. An init that
+/// `store init` on a root that already holds a store. An init that
 /// committed and then stopped is completed from its stage and returns the
 /// receipt it could not return before. An initialized store with nothing
 /// pending is a conflict.
-async fn resume_initialize(config: &Config) -> Result<Value> {
+fn resume_initialize(config: &Config) -> Result<Value> {
     let never_initialized = || {
         conflict(
             "store",
             "The data root holds a database that was never initialized. Remove the data root and run store init again.",
         )
     };
-    let db = store::open_db(&store::database_path(&config.data_root)).await?;
-    let conn = store::connect(&db).await?;
-    let instance_id = match store::meta(&conn, "instance_id").await {
+    let store = Store::open_any(&store::database_path(&config.data_root), false)
+        .map_err(|error| never_initialized().with_cause(error.code.as_str(), error.message))?;
+    let view = store.snapshot();
+    let instance_id = match view.meta("instance_id") {
         Ok(Some(value)) => value,
         Ok(None) => return Err(never_initialized()),
         Err(error) => {
             return Err(never_initialized().with_cause(error.code.as_str(), error.message));
         }
     };
-    let mut report = settle_stages(&config.data_root, &conn).await?;
+    let mut report = settle_stages(&config.data_root, &view)?;
     let Some(position) = report
         .published
         .iter()
@@ -211,40 +212,39 @@ async fn resume_initialize(config: &Config) -> Result<Value> {
         return Err(conflict("store", "The data root is not empty."));
     };
     let credential_id = report.published.swap_remove(position).0;
-    let rows = store::query(
-        &conn,
-        "SELECT principal_id, expires_at FROM credentials
-         WHERE credential_id = ?1 AND owner_admin = 1 AND revoked_at IS NULL",
-        vec![store::t(&credential_id)],
-    )
-    .await?;
-    let row = rows.first().ok_or_else(|| {
-        conflict(
-            "credential",
-            "The recovered credential is not an owner credential.",
-        )
-    })?;
+    let row = view
+        .get(&CREDENTIALS, &[&credential_id])?
+        .filter(|row| {
+            row.integer("owner_admin").ok() == Some(1)
+                && row.is_null("revoked_at").ok() == Some(true)
+        })
+        .ok_or_else(|| {
+            conflict(
+                "credential",
+                "The recovered credential is not an owner credential.",
+            )
+        })?;
     Ok(Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("store_receipt")),
         ("instance_id", Value::from(instance_id)),
         ("credential_id", Value::from(credential_id.as_str())),
-        ("principal_id", Value::from(store::text(row, 0)?)),
+        ("principal_id", Value::from(row.text("principal_id")?)),
         (
             "credential_file",
             Value::from(config.credential_file.to_string_lossy().as_ref()),
         ),
-        ("expires_at", Value::from(store::text(row, 1)?)),
+        ("expires_at", Value::from(row.text("expires_at")?)),
     ]))
 }
 
 /// Finish or discard every staged credential. Call only while no credential
 /// issue is in flight: `store init` with the broker stopped, or `serve start`
 /// before the first connection is accepted.
-async fn settle_stages(root: &Path, conn: &Connection) -> Result<StageReport> {
+fn settle_stages(root: &Path, view: &dyn Reader) -> Result<StageReport> {
     let mut report = StageReport::default();
     for id in stage::list_ids(root)? {
-        match settle_stage(root, conn, &id).await {
+        match settle_stage(root, view, &id) {
             Ok(Some(destination)) => report.published.push((id, destination)),
             Ok(None) => {}
             Err(error) => report.unresolved.push((id, error)),
@@ -253,25 +253,19 @@ async fn settle_stages(root: &Path, conn: &Connection) -> Result<StageReport> {
     Ok(report)
 }
 
-async fn settle_stage(root: &Path, conn: &Connection, id: &str) -> Result<Option<PathBuf>> {
-    let rows = store::query(
-        conn,
-        "SELECT token_hash, revoked_at FROM credentials WHERE credential_id = ?1",
-        vec![store::t(id)],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
+fn settle_stage(root: &Path, view: &dyn Reader, id: &str) -> Result<Option<PathBuf>> {
+    let Some(row) = view.get(&CREDENTIALS, &[id])? else {
         // The row never committed, so the token never became valid.
         stage::discard_stage(root, id)?;
         return Ok(None);
     };
-    if !matches!(row.get(1), Some(turso::Value::Null)) {
+    if !row.is_null("revoked_at")? {
         // A revoked token is not worth publishing.
         stage::discard_stage(root, id)?;
         return Ok(None);
     }
     let staged = stage::read_stage(root, id)?;
-    if store::text(row, 0)? != staged.token_hash {
+    if row.str("token_hash")? != staged.token_hash {
         return Err(crate::error::corrupt(
             "credential",
             "Stored credential digest does not match the stage.",
@@ -282,18 +276,8 @@ async fn settle_stage(root: &Path, conn: &Connection, id: &str) -> Result<Option
 
 /// After a failed commit, drop the stage only when the credential row is
 /// provably absent. An unreadable outcome keeps the stage for the next settle.
-pub(crate) async fn discard_uncommitted_stage(root: &Path, db: &turso::Database, id: &str) {
-    let Ok(conn) = store::connect(db).await else {
-        return;
-    };
-    let absent = store::query(
-        &conn,
-        "SELECT 1 FROM credentials WHERE credential_id = ?1",
-        vec![store::t(id)],
-    )
-    .await
-    .is_ok_and(|rows| rows.is_empty());
-    if absent {
+pub(crate) fn discard_uncommitted_stage(root: &Path, store: &Store, id: &str) {
+    if matches!(store.snapshot().exists(&CREDENTIALS, &[id]), Ok(false)) {
         let _ = stage::discard_stage(root, id);
     }
 }
@@ -307,72 +291,69 @@ pub fn read_token(path: &Path) -> Result<String> {
     Ok(token.to_string())
 }
 
+/// The session a stored credential row grants, or denial when it is
+/// revoked or expired.
+fn session_of(row: &Row) -> Result<Session> {
+    if !row.is_null("revoked_at")? {
+        return Err(denied("credential"));
+    }
+    let expires_at = row.text("expires_at")?;
+    if time_utc::parse(&expires_at)? < time_utc::parse(&time_utc::now())? {
+        return Err(denied("credential"));
+    }
+    let actions_json = json::parse(row.str("actions_json")?.as_bytes())?;
+    let mut actions = BTreeSet::new();
+    for action in actions_json
+        .as_array()
+        .ok_or_else(|| crate::error::corrupt("credential", "Stored actions are invalid."))?
+    {
+        let name = action
+            .as_str()
+            .ok_or_else(|| crate::error::corrupt("credential", "Stored action is invalid."))?;
+        if !ACTIONS.contains(&name) {
+            return Err(crate::error::corrupt(
+                "credential",
+                "Stored action is not in the contract.",
+            ));
+        }
+        actions.insert(name.to_string());
+    }
+    let namespace_scope = match row.cell("namespace_id")? {
+        Value::Null => None,
+        Value::String(value) => Some(value.clone()),
+        _ => {
+            return Err(crate::error::corrupt(
+                "credential",
+                "Credential scope is invalid.",
+            ));
+        }
+    };
+    Ok(Session {
+        credential_id: row.text("credential_id")?,
+        principal_id: row.text("principal_id")?,
+        namespace_scope,
+        actions,
+        owner_admin: row.integer("owner_admin")? == 1,
+        expires_at,
+    })
+}
+
 impl Service {
     /// Settle stages left by an interrupted run. See `settle_stages` for when
     /// this is safe to call.
     pub async fn recover_credentials(&self) -> Result<StageReport> {
-        let conn = store::connect(&self.store.db).await?;
-        settle_stages(&self.data_root, &conn).await
+        settle_stages(&self.data_root, &self.store.snapshot())
     }
 
     pub async fn authenticate(&self, token: &str) -> Result<Session> {
         let hash = crypto::token_hash(token)?;
-        let conn = store::connect(&self.store.db).await?;
-        self.session_by_hash(&conn, &hash).await
-    }
-
-    async fn session_by_hash(&self, conn: &Connection, hash: &str) -> Result<Session> {
-        let rows = store::query(
-            conn,
-            "SELECT credential_id, principal_id, namespace_id, actions_json, owner_admin, expires_at, revoked_at
-             FROM credentials WHERE token_hash = ?1",
-            vec![store::t(hash)],
-        ).await?;
-        let Some(row) = rows.first() else {
-            return Err(denied("credential"));
-        };
-        if !matches!(row.get(6), Some(turso::Value::Null)) {
-            return Err(denied("credential"));
-        }
-        let expires_at = store::text(row, 5)?;
-        if time_utc::parse(&expires_at)? < time_utc::parse(&time_utc::now())? {
-            return Err(denied("credential"));
-        }
-        let actions_json = json::parse(store::text(row, 3)?.as_bytes())?;
-        let mut actions = BTreeSet::new();
-        for action in actions_json
-            .as_array()
-            .ok_or_else(|| crate::error::corrupt("credential", "Stored actions are invalid."))?
-        {
-            let name = action
-                .as_str()
-                .ok_or_else(|| crate::error::corrupt("credential", "Stored action is invalid."))?;
-            if !ACTIONS.contains(&name) {
-                return Err(crate::error::corrupt(
-                    "credential",
-                    "Stored action is not in the contract.",
-                ));
-            }
-            actions.insert(name.to_string());
-        }
-        let namespace_scope = match row.get(2) {
-            Some(turso::Value::Null) => None,
-            Some(turso::Value::Text(value)) => Some(value.clone()),
-            _ => {
-                return Err(crate::error::corrupt(
-                    "credential",
-                    "Credential scope is invalid.",
-                ));
-            }
-        };
-        Ok(Session {
-            credential_id: store::text(row, 0)?,
-            principal_id: store::text(row, 1)?,
-            namespace_scope,
-            actions,
-            owner_admin: store::integer(row, 4)? == 1,
-            expires_at,
-        })
+        let view = self.store.snapshot();
+        let row = view
+            .find(&CREDENTIALS, "token_hash", &[&hash])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| denied("credential"))?;
+        session_of(&row)
     }
 
     pub async fn dispatch(
@@ -383,48 +364,39 @@ impl Service {
         payload: &Value,
     ) -> Result<Value> {
         domain::id(request_id, "request")?;
-        let conn = store::connect(&self.store.db).await?;
-        let live = self.reload(&conn, &session.credential_id).await?;
+        let view = self.store.snapshot();
+        let live = session_of(
+            &view
+                .get(&CREDENTIALS, &[&session.credential_id])?
+                .ok_or_else(|| denied("credential"))?,
+        )?;
         match operation {
-            "doctor" => self.doctor(&conn).await,
+            "doctor" => self.doctor(&view),
             "serve_status" => Ok(self.status_document()),
             "serve_stop" => self.serve_stop(&live),
-            "namespace_create" => work::namespace_create(self, &live, request_id, payload).await,
-            "policy_apply" => work::policy_apply(self, &live, request_id, payload).await,
-            "credential_issue" => work::credential_issue(self, &live, payload).await,
-            "credential_revoke" => work::credential_revoke(self, &live, request_id, payload).await,
-            "evidence_put" => work::evidence_put(self, &live, request_id, payload).await,
-            "evidence_withdraw" => work::evidence_withdraw(self, &live, request_id, payload).await,
-            "record_get" => work::record_get(self, &live, payload).await,
-            "query" => work::query(self, &live, request_id, payload).await,
-            "compile_prepare" => work::compile_prepare(self, &live, payload).await,
-            "compile_commit" => work::compile_commit(self, &live, request_id, payload).await,
-            "record_revise" => work::record_revise(self, &live, request_id, payload).await,
-            "record_revoke" => work::record_revoke(self, &live, request_id, payload).await,
-            "record_generalize" => work::record_generalize(self, &live, request_id, payload).await,
-            "operation_get" => work::operation_get(self, &live, payload).await,
-            "lint" => work::lint(self, &live, payload).await,
-            "maintain_run" => work::maintain_run(self, &live, request_id, payload).await,
-            "bundle_export" => work::bundle_export(self, &live, payload).await,
-            "bundle_import" => work::bundle_import(self, &live, request_id, payload).await,
-            "backup_create" => work::backup_create(self, &live, payload).await,
-            "schema_migrate" => work::schema_migrate(self, &live, request_id, payload).await,
-            "rag_context" => work::rag_context(self, &live, request_id, payload).await,
+            "namespace_create" => work::namespace_create(self, &live, payload),
+            "policy_apply" => work::policy_apply(self, &live, payload),
+            "credential_issue" => work::credential_issue(self, &live, payload),
+            "credential_revoke" => work::credential_revoke(self, &live, payload),
+            "evidence_put" => work::evidence_put(self, &live, request_id, payload),
+            "evidence_withdraw" => work::evidence_withdraw(self, &live, request_id, payload),
+            "record_get" => work::record_get(self, &live, payload),
+            "query" => work::query(self, &live, request_id, payload),
+            "compile_prepare" => work::compile_prepare(self, &live, payload),
+            "compile_commit" => work::compile_commit(self, &live, request_id, payload),
+            "record_revise" => work::record_revise(self, &live, request_id, payload),
+            "record_revoke" => work::record_revoke(self, &live, request_id, payload),
+            "record_generalize" => work::record_generalize(self, &live, request_id, payload),
+            "operation_get" => work::operation_get(self, &live, payload),
+            "lint" => work::lint(self, &live, payload),
+            "maintain_run" => work::maintain_run(self, &live, payload),
+            "bundle_export" => work::bundle_export(self, &live, payload),
+            "bundle_import" => work::bundle_import(self, &live, request_id, payload),
+            "backup_create" => work::backup_create(self, &live, payload),
+            "schema_migrate" => work::schema_migrate(self, &live, payload),
+            "rag_context" => work::rag_context(self, &live, request_id, payload),
             _ => Err(invalid("request", "Operation is not recognized.")),
         }
-    }
-
-    async fn reload(&self, conn: &Connection, credential_id: &str) -> Result<Session> {
-        let rows = store::query(
-            conn,
-            "SELECT token_hash FROM credentials WHERE credential_id = ?1 AND revoked_at IS NULL",
-            vec![store::t(credential_id)],
-        )
-        .await?;
-        let Some(row) = rows.first() else {
-            return Err(denied("credential"));
-        };
-        self.session_by_hash(conn, &store::text(row, 0)?).await
     }
 
     fn status_document(&self) -> Value {
@@ -452,10 +424,10 @@ impl Service {
         ]))
     }
 
-    async fn doctor(&self, conn: &Connection) -> Result<Value> {
-        let version = store::meta(conn, "schema_version").await?;
-        let instance = store::meta(conn, "instance_id").await?;
-        let count = store::query(conn, "SELECT count(*) FROM namespaces", vec![]).await?;
+    fn doctor(&self, view: &dyn Reader) -> Result<Value> {
+        let version = view.meta("schema_version")?;
+        let instance = view.meta("instance_id")?;
+        let namespaces = view.scan(&NAMESPACES, &[])?.len();
         Ok(Value::object([
             ("schema_version", Value::from(1)),
             ("object_type", Value::from("doctor_report")),
@@ -463,13 +435,7 @@ impl Service {
                 "ready",
                 Value::Bool(version.as_deref() == Some("1") && instance.is_some()),
             ),
-            (
-                "instance_id",
-                match instance {
-                    Some(value) => Value::from(value),
-                    None => Value::Null,
-                },
-            ),
+            ("instance_id", instance.map_or(Value::Null, Value::from)),
             (
                 "stored_schema_version",
                 Value::from(version.unwrap_or_default()),
@@ -477,12 +443,7 @@ impl Service {
             ("semantic_enabled", Value::Bool(self.semantic_enabled)),
             (
                 "namespace_count",
-                Value::from(store::integer(
-                    count
-                        .first()
-                        .ok_or_else(|| crate::error::corrupt("store", "Count failed."))?,
-                    0,
-                )?),
+                Value::from(i64::try_from(namespaces).unwrap_or(i64::MAX)),
             ),
             ("repairs", Value::from(0)),
             (
@@ -501,45 +462,22 @@ impl Service {
             Err(denied("admin"))
         }
     }
-
-    /// Authorization against the state visible to `conn`.
-    async fn effective(
-        &self,
-        conn: &Connection,
-        session: &Session,
-        namespace_id: &str,
-        action: &str,
-    ) -> Result<()> {
-        authorize(conn, session, namespace_id, action).await
-    }
 }
 
 /// Fail when the session's credential is revoked, expired or gone in the
-/// state visible to `conn`.
-pub(crate) async fn credential_live(conn: &Connection, session: &Session) -> Result<()> {
-    let rows = store::query(
-        conn,
-        "SELECT revoked_at, expires_at FROM credentials WHERE credential_id = ?1",
-        vec![store::t(&session.credential_id)],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(denied("credential"));
-    };
-    if !matches!(row.first(), Some(turso::Value::Null)) {
-        return Err(denied("credential"));
-    }
-    if time_utc::parse(&store::text(row, 1)?)? < time_utc::parse(&time_utc::now())? {
-        return Err(denied("credential"));
-    }
-    Ok(())
+/// state `view` shows.
+pub(crate) fn credential_live(view: &dyn Reader, session: &Session) -> Result<()> {
+    let row = view
+        .get(&CREDENTIALS, &[&session.credential_id])?
+        .ok_or_else(|| denied("credential"))?;
+    session_of(&row).map(|_| ())
 }
 
-/// Check one action for a session against the namespace policy visible to
-/// `conn`. On a transaction connection this is the commit-time check: it
-/// reads the same snapshot the mutation writes into.
-pub(crate) async fn authorize(
-    conn: &Connection,
+/// Check one action for a session against the namespace policy `view`
+/// shows. Inside a write job this is the commit-time check: it reads the
+/// state the job's own changes are applied to.
+pub(crate) fn authorize(
+    view: &dyn Reader,
     session: &Session,
     namespace_id: &str,
     action: &str,
@@ -553,16 +491,10 @@ pub(crate) async fn authorize(
     if !session.actions.contains(action) {
         return Err(denied("namespace"));
     }
-    let rows = store::query(
-        conn,
-        "SELECT policy_json FROM namespaces WHERE namespace_id = ?1",
-        vec![store::t(namespace_id)],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(missing("namespace"));
-    };
-    let policy = json::parse(store::text(row, 0)?.as_bytes())?;
+    let row = view
+        .get(&NAMESPACES, &[namespace_id])?
+        .ok_or_else(|| missing("namespace"))?;
+    let policy = json::parse(row.str("policy_json")?.as_bytes())?;
     let grants = json::require(&policy, "grants", "policy")?
         .as_array()
         .ok_or_else(|| invalid("policy", "Grants must be an array."))?;

@@ -307,11 +307,10 @@ Remove a row when its fix and regression test land; do not append receipts.
 
 | Gap | Location | Blocks |
 | --- | --- | --- |
-| `backup create` reads each table on an autocommit connection, so the dump is not one snapshot under concurrent writers. It writes the destination in place and records no audit entry. | `src/app/work.rs` `backup_create` | G07 |
+| `backup create` writes the destination in place and records no audit entry. | `src/app/work.rs` `backup_create` | G07 |
 | `backup restore` creates the database in place, keeps the old generation epochs and leaves an uninitialized database when it fails. | `src/app/work.rs` `restore_backup` | G07 |
 | `schema migrate` accepts only version 1 to 1 and changes nothing. No migration exists. | `src/app/work.rs` `schema_migrate` | G07 |
-| `compile prepare` inserts its plan outside the bounded retry and without idempotency. | `src/app/work.rs` `compile_prepare` | G06 |
-| Every mutation updates the namespace `generation` row, `active_records` and shared `term_df` rows, so concurrent writers in one namespace conflict and retry. The recorded 8-client write p99 was 2650 ms against a 100 ms target. Duplicate detection scans `evidence` by `content_sha` without an index. | `src/store.rs` `publish`, `replace_postings`; `src/app/work.rs` `find_duplicate` | G02 |
+| `compile prepare` is not idempotent: a repeated call stores a second plan. | `src/app/work.rs` `compile_prepare` | G06 |
 | `query` never returns a continuation cursor. An item-limited result is `complete=false` with no way to continue. | `src/app/work.rs` `query` | G05 |
 | `capabilities` reports `semantic_query` and `hybrid_query` as available. The implementation is a 256-bucket hashed TF-IDF vector, which is lexical statistics and not a semantic model. | `src/cli.rs`, `src/store.rs` `hash_embedding` | G08 |
 | `foundation.json`, `README_AI.md` and the checker still declare that no engine exists, while `ake capabilities` reports `runtime_implemented: true`. | `foundation.json`, `tools/check_contracts.py`, `src/cli.rs` | G10 |

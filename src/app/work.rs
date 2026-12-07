@@ -1,25 +1,22 @@
-use super::{INSTANCE_SCOPE, Service, Session};
+use super::{INSTANCE_SCOPE, Service, Session, authorize, credential_live};
 use crate::config::Config;
 use crate::crypto::{self, random_id};
-use crate::domain::{self, EvidenceDoc};
+use crate::domain;
 use crate::error::{Code, Error, Result, conflict, denied, invalid, missing};
 use crate::json::{self, Value};
 use crate::platform;
 use crate::stage;
-use crate::store::{self, Store};
+use crate::store::{
+    self, BRIDGES, CITATIONS, CREDENTIALS, EVIDENCE, IDEMPOTENCY, JOBS, NAMESPACES, PLANS, RECORDS,
+    REVISIONS, Reader, Row, Store, WITHDRAWALS, WriteTxn,
+};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use turso::{Connection, Value as SqlValue};
 
 const CAUSAL: &[&str] = &["depends_on", "supersedes"];
 
-pub async fn namespace_create(
-    service: &Service,
-    session: &Session,
-    request_id: &str,
-    payload: &Value,
-) -> Result<Value> {
+pub fn namespace_create(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     service.require_admin(session)?;
     let key = required_key(payload)?;
     let policy = json::require(payload, "policy", "namespace")?;
@@ -36,58 +33,59 @@ pub async fn namespace_create(
     set_field(&mut stored, "policy_revision", Value::from(1));
     let classification =
         json::string_field(&stored, "default_classification", "namespace")?.to_string();
-    let policy_json = stored.canonical();
     let principal = session.principal_id.clone();
     let hash = json::canonical_hash(payload);
-    let stored_result = stored.clone();
-    let _ = request_id;
-    let deadline = store::request_deadline(service.deadline_ms);
-    let seen_principal = principal.clone();
-    let seen_key = key.clone();
-    let seen_hash = hash.clone();
-    store::retry(&service.store.db, deadline, async move |conn: &Connection| {
-        begin_idempotent(conn, INSTANCE_SCOPE, &seen_principal, "namespace_create", &seen_key, &seen_hash).await
-    }, async move |conn: &Connection| {
-        let principal = principal.clone();
-        let key = key.clone();
-        let hash = hash.clone();
-        let namespace_id = namespace_id.clone();
-        let epoch = epoch.clone();
-        let classification = classification.clone();
-        let policy_json = policy_json.clone();
-        let created = created.clone();
-        let stored_result = stored_result.clone();
-        if let Some(replayed) = begin_idempotent(conn, INSTANCE_SCOPE, &principal, "namespace_create", &key, &hash).await? {
-            return Ok(replayed);
-        }
-        store::exec(
-            conn,
-            "INSERT INTO namespaces (namespace_id, epoch, policy_revision, generation, default_classification, policy_json, active_records, created_at)
-             VALUES (?1, ?2, 1, 0, ?3, ?4, 0, ?5)",
-            vec![store::t(&namespace_id), store::t(&epoch), store::t(&classification), store::t(&policy_json), store::t(&created)],
-        ).await?;
-        let receipt = Value::object([
-            ("schema_version", Value::from(1)),
-            ("object_type", Value::from("namespace_receipt")),
-            ("namespace_id", Value::from(namespace_id.as_str())),
-            ("generation_epoch", Value::from(epoch.as_str())),
-            ("policy_revision", Value::from(1)),
-            ("policy", stored_result),
-        ]);
-        finish_idempotent(conn, INSTANCE_SCOPE, &principal, "namespace_create", &key, &hash, &receipt, &created).await?;
-        store::audit(conn, Some(&namespace_id), &principal, "namespace_create", "{}").await?;
-        Ok(receipt)
-    }).await
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            if let Some(replayed) = begin_idempotent(
+                &*txn,
+                INSTANCE_SCOPE,
+                &principal,
+                "namespace_create",
+                &key,
+                &hash,
+            )? {
+                return Ok(replayed);
+            }
+            txn.insert(&Row::new(
+                &NAMESPACES,
+                vec![
+                    Value::from(namespace_id.as_str()),
+                    Value::from(epoch.as_str()),
+                    Value::from(1),
+                    Value::from(0),
+                    Value::from(classification),
+                    Value::from(stored.canonical()),
+                    Value::from(0),
+                    Value::from(created.as_str()),
+                ],
+            ))?;
+            let receipt = Value::object([
+                ("schema_version", Value::from(1)),
+                ("object_type", Value::from("namespace_receipt")),
+                ("namespace_id", Value::from(namespace_id.as_str())),
+                ("generation_epoch", Value::from(epoch.as_str())),
+                ("policy_revision", Value::from(1)),
+                ("policy", stored),
+            ]);
+            finish_idempotent(
+                txn,
+                INSTANCE_SCOPE,
+                &principal,
+                "namespace_create",
+                &key,
+                &hash,
+                &receipt,
+                &created,
+            )?;
+            txn.audit(Some(&namespace_id), &principal, "namespace_create", "{}")?;
+            Ok(receipt)
+        })
 }
 
-pub async fn policy_apply(
-    service: &Service,
-    session: &Session,
-    request_id: &str,
-    payload: &Value,
-) -> Result<Value> {
+pub fn policy_apply(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     service.require_admin(session)?;
-    let _ = request_id;
     let key = required_key(payload)?;
     let expected = json::require(payload, "expected_policy_revision", "policy")?
         .as_i64()
@@ -106,45 +104,54 @@ pub async fn policy_apply(
             "Policy revision is not the next revision.",
         ));
     }
+    let classification =
+        json::string_field(policy, "default_classification", "policy")?.to_string();
     let principal = session.principal_id.clone();
     let hash = json::canonical_hash(payload);
-    let policy_json = policy.canonical();
-    let result_policy = policy.clone();
-    let deadline = store::request_deadline(service.deadline_ms);
-    let seen_namespace = namespace_id.clone();
-    let seen_principal = principal.clone();
-    let seen_key = key.clone();
-    let seen_hash = hash.clone();
-    store::retry(&service.store.db, deadline, async move |conn: &Connection| {
-        begin_idempotent(conn, &seen_namespace, &seen_principal, "policy_apply", &seen_key, &seen_hash).await
-    }, async move |conn: &Connection| {
-        if let Some(replayed) = begin_idempotent(conn, &namespace_id, &principal, "policy_apply", &key, &hash).await? {
-            return Ok(replayed);
-        }
-        let rows = namespace_row(conn, &namespace_id).await?;
-        if store::text(&rows, 0)? != epoch || store::integer(&rows, 1)? != expected {
-            return Err(conflict("policy", "Namespace epoch or policy revision changed."));
-        }
-        store::exec(
-            conn,
-            "UPDATE namespaces SET policy_revision = ?2, policy_json = ?3, default_classification = ?4 WHERE namespace_id = ?1",
-            vec![store::t(&namespace_id), SqlValue::Integer(declared), store::t(&policy_json), store::t(json::string_field(&result_policy, "default_classification", "policy")?)],
-        ).await?;
-        let generation = store::publish(conn, &namespace_id).await?;
-        let mut receipt = result_policy.clone();
-        set_field(&mut receipt, "policy_revision", Value::from(declared));
-        let _ = generation;
-        finish_idempotent(conn, &namespace_id, &principal, "policy_apply", &key, &hash, &receipt, &time_utc::now()).await?;
-        store::audit(conn, Some(&namespace_id), &principal, "policy_apply", "{}").await?;
-        Ok(receipt)
-    }).await
+    let policy = policy.clone();
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            if let Some(replayed) = begin_idempotent(
+                &*txn,
+                &namespace_id,
+                &principal,
+                "policy_apply",
+                &key,
+                &hash,
+            )? {
+                return Ok(replayed);
+            }
+            let mut row = namespace_row(&*txn, &namespace_id)?;
+            if row.str("epoch")? != epoch || row.integer("policy_revision")? != expected {
+                return Err(conflict(
+                    "policy",
+                    "Namespace epoch or policy revision changed.",
+                ));
+            }
+            row.set("policy_revision", Value::from(declared))?;
+            row.set("policy_json", Value::from(policy.canonical()))?;
+            row.set("default_classification", Value::from(classification))?;
+            txn.put(&row)?;
+            txn.publish(&namespace_id)?;
+            let mut receipt = policy;
+            set_field(&mut receipt, "policy_revision", Value::from(declared));
+            finish_idempotent(
+                txn,
+                &namespace_id,
+                &principal,
+                "policy_apply",
+                &key,
+                &hash,
+                &receipt,
+                &time_utc::now(),
+            )?;
+            txn.audit(Some(&namespace_id), &principal, "policy_apply", "{}")?;
+            Ok(receipt)
+        })
 }
 
-pub async fn credential_issue(
-    service: &Service,
-    session: &Session,
-    payload: &Value,
-) -> Result<Value> {
+pub fn credential_issue(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     service.require_admin(session)?;
     json::reject_unknown(
         payload,
@@ -217,66 +224,78 @@ pub async fn credential_issue(
     {
         // A replayed key returns its original receipt. It must not stage a
         // second token or trip over its own published output file.
-        let conn = store::connect(&service.store.db).await?;
+        let view = service.store.snapshot();
         if let Some(replayed) = begin_idempotent(
-            &conn,
+            &view,
             INSTANCE_SCOPE,
             &actor,
             "credential_issue",
             &key,
             &hash,
-        )
-        .await?
-        {
+        )? {
             return publish_issued(&root, None, replayed);
         }
     }
     let staged_id = credential_id.clone();
     stage::write_stage(&root, &staged_id, &output, &token)?;
     let output_text = output.to_string_lossy().into_owned();
-    let deadline = store::request_deadline(service.deadline_ms);
-    let seen_actor = actor.clone();
-    let seen_key = key.clone();
-    let seen_hash = hash.clone();
-    let issue = store::retry(&service.store.db, deadline, async move |conn: &Connection| {
-        begin_idempotent(conn, INSTANCE_SCOPE, &seen_actor, "credential_issue", &seen_key, &seen_hash).await
-    }, async move |conn: &Connection| {
-        if let Some(replayed) = begin_idempotent(conn, INSTANCE_SCOPE, &actor, "credential_issue", &key, &hash).await? {
-            return Ok(replayed);
-        }
-        store::exec(
-            conn,
-            "INSERT INTO credentials (credential_id, principal_id, token_hash, namespace_id, actions_json, owner_admin, expires_at, revoked_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, NULL, ?7)",
-            vec![
-                store::t(&credential_id),
-                store::t(&principal_id),
-                store::t(&token_hash),
-                match &scope {
-                    Some(value) => store::t(value),
-                    None => SqlValue::Null,
-                },
-                store::t(&actions_json),
-                store::t(&expires_at),
-                store::t(&created),
-            ],
-        ).await?;
-        let receipt = Value::object([
-            ("schema_version", Value::from(1)),
-            ("object_type", Value::from("credential_receipt")),
-            ("credential_id", Value::from(credential_id.as_str())),
-            ("principal_id", Value::from(principal_id.as_str())),
-            ("output_file", Value::from(output_text.as_str())),
-            ("expires_at", Value::from(expires_at.as_str())),
-        ]);
-        finish_idempotent(conn, INSTANCE_SCOPE, &actor, "credential_issue", &key, &hash, &receipt, &created).await?;
-        store::audit(conn, scope.as_deref(), &actor, "credential_issue", &format!("{{\"credential_id\":\"{credential_id}\"}}")).await?;
-        Ok(receipt)
-    }).await;
+    let issue = service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            if let Some(replayed) = begin_idempotent(
+                &*txn,
+                INSTANCE_SCOPE,
+                &actor,
+                "credential_issue",
+                &key,
+                &hash,
+            )? {
+                return Ok(replayed);
+            }
+            txn.insert(&Row::new(
+                &CREDENTIALS,
+                vec![
+                    Value::from(credential_id.as_str()),
+                    Value::from(principal_id.as_str()),
+                    Value::from(token_hash),
+                    scope.as_deref().map_or(Value::Null, Value::from),
+                    Value::from(actions_json),
+                    Value::from(0),
+                    Value::from(expires_at.as_str()),
+                    Value::Null,
+                    Value::from(created.as_str()),
+                ],
+            ))?;
+            let receipt = Value::object([
+                ("schema_version", Value::from(1)),
+                ("object_type", Value::from("credential_receipt")),
+                ("credential_id", Value::from(credential_id.as_str())),
+                ("principal_id", Value::from(principal_id.as_str())),
+                ("output_file", Value::from(output_text.as_str())),
+                ("expires_at", Value::from(expires_at.as_str())),
+            ]);
+            finish_idempotent(
+                txn,
+                INSTANCE_SCOPE,
+                &actor,
+                "credential_issue",
+                &key,
+                &hash,
+                &receipt,
+                &created,
+            )?;
+            txn.audit(
+                scope.as_deref(),
+                &actor,
+                "credential_issue",
+                &format!("{{\"credential_id\":\"{credential_id}\"}}"),
+            )?;
+            Ok(receipt)
+        });
     match issue {
         Ok(receipt) => publish_issued(&root, Some(&staged_id), receipt),
         Err(error) => {
-            super::discard_uncommitted_stage(&root, &service.store.db, &staged_id).await;
+            super::discard_uncommitted_stage(&root, &service.store, &staged_id);
             Err(error)
         }
     }
@@ -307,50 +326,54 @@ fn publish_issued(root: &Path, own: Option<&str>, receipt: Value) -> Result<Valu
     Ok(receipt)
 }
 
-pub async fn credential_revoke(
-    service: &Service,
-    session: &Session,
-    request_id: &str,
-    payload: &Value,
-) -> Result<Value> {
+pub fn credential_revoke(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     service.require_admin(session)?;
-    let _ = request_id;
     let key = required_key(payload)?;
     let credential_id = json::string_field(payload, "credential_id", "credential")?.to_string();
     domain::id(&credential_id, "credential")?;
     let actor = session.principal_id.clone();
     let hash = json::canonical_hash(payload);
-    let deadline = store::request_deadline(service.deadline_ms);
-    let seen_actor = actor.clone();
-    let seen_key = key.clone();
-    let seen_hash = hash.clone();
-    store::retry(&service.store.db, deadline, async move |conn: &Connection| {
-        begin_idempotent(conn, INSTANCE_SCOPE, &seen_actor, "credential_revoke", &seen_key, &seen_hash).await
-    }, async move |conn: &Connection| {
-        if let Some(replayed) = begin_idempotent(conn, INSTANCE_SCOPE, &actor, "credential_revoke", &key, &hash).await? {
-            return Ok(replayed);
-        }
-        let changed = store::exec(
-            conn,
-            "UPDATE credentials SET revoked_at = ?2 WHERE credential_id = ?1 AND revoked_at IS NULL",
-            vec![store::t(&credential_id), store::t(&time_utc::now())],
-        ).await?;
-        if changed == 0 {
-            return Err(missing("credential"));
-        }
-        let receipt = Value::object([
-            ("schema_version", Value::from(1)),
-            ("object_type", Value::from("credential_receipt")),
-            ("credential_id", Value::from(credential_id.as_str())),
-            ("revoked", Value::Bool(true)),
-        ]);
-        finish_idempotent(conn, INSTANCE_SCOPE, &actor, "credential_revoke", &key, &hash, &receipt, &time_utc::now()).await?;
-        store::audit(conn, None, &actor, "credential_revoke", "{}").await?;
-        Ok(receipt)
-    }).await
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            if let Some(replayed) = begin_idempotent(
+                &*txn,
+                INSTANCE_SCOPE,
+                &actor,
+                "credential_revoke",
+                &key,
+                &hash,
+            )? {
+                return Ok(replayed);
+            }
+            let mut row = txn
+                .get(&CREDENTIALS, &[&credential_id])?
+                .filter(|row| row.is_null("revoked_at").ok() == Some(true))
+                .ok_or_else(|| missing("credential"))?;
+            row.set("revoked_at", Value::from(time_utc::now()))?;
+            txn.put(&row)?;
+            let receipt = Value::object([
+                ("schema_version", Value::from(1)),
+                ("object_type", Value::from("credential_receipt")),
+                ("credential_id", Value::from(credential_id.as_str())),
+                ("revoked", Value::Bool(true)),
+            ]);
+            finish_idempotent(
+                txn,
+                INSTANCE_SCOPE,
+                &actor,
+                "credential_revoke",
+                &key,
+                &hash,
+                &receipt,
+                &time_utc::now(),
+            )?;
+            txn.audit(None, &actor, "credential_revoke", "{}")?;
+            Ok(receipt)
+        })
 }
 
-pub async fn evidence_put(
+pub fn evidence_put(
     service: &Service,
     session: &Session,
     request_id: &str,
@@ -358,11 +381,12 @@ pub async fn evidence_put(
 ) -> Result<Value> {
     let evidence = json::require(payload, "evidence", "evidence")?;
     let namespace_id = json::string_field(evidence, "namespace_id", "evidence")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "write_evidence")
-        .await?;
-    drop(conn);
+    authorize(
+        &service.store.snapshot(),
+        session,
+        &namespace_id,
+        "write_evidence",
+    )?;
     let mut batch = payload.clone();
     set_field(&mut batch, "evidence", Value::Array(vec![evidence.clone()]));
     set_field(&mut batch, "revisions", Value::Array(vec![]));
@@ -381,23 +405,17 @@ pub async fn evidence_put(
         "evidence_put",
         &batch,
         &namespace_id,
-        true,
     )
-    .await
 }
 
-pub async fn evidence_withdraw(
+pub fn evidence_withdraw(
     service: &Service,
     session: &Session,
     request_id: &str,
     payload: &Value,
 ) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "withdrawal")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "revoke")
-        .await?;
-    drop(conn);
+    authorize(&service.store.snapshot(), session, &namespace_id, "revoke")?;
     let withdrawal = json::require(payload, "withdrawal", "withdrawal")?.clone();
     let mut batch = payload.clone();
     set_field(&mut batch, "evidence", Value::Array(vec![]));
@@ -412,12 +430,10 @@ pub async fn evidence_withdraw(
         "evidence_withdraw",
         &batch,
         &namespace_id,
-        true,
     )
-    .await
 }
 
-pub async fn record_revise(
+pub fn record_revise(
     service: &Service,
     session: &Session,
     request_id: &str,
@@ -425,11 +441,7 @@ pub async fn record_revise(
 ) -> Result<Value> {
     let batch = json::require(payload, "batch", "revision")?;
     let namespace_id = json::string_field(batch, "namespace_id", "revision")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "revise")
-        .await?;
-    drop(conn);
+    authorize(&service.store.snapshot(), session, &namespace_id, "revise")?;
     apply_batch(
         service,
         session,
@@ -437,12 +449,10 @@ pub async fn record_revise(
         "record_revise",
         batch,
         &namespace_id,
-        false,
     )
-    .await
 }
 
-pub async fn compile_commit(
+pub fn compile_commit(
     service: &Service,
     session: &Session,
     request_id: &str,
@@ -452,102 +462,104 @@ pub async fn compile_commit(
     domain::id(&plan_id, "compile")?;
     let batch = json::require(payload, "batch", "compile")?;
     let namespace_id = json::string_field(batch, "namespace_id", "compile")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "compile")
-        .await?;
-    let revisions = json::require(batch, "revisions", "compile")?
-        .as_array()
-        .ok_or_else(|| invalid("compile", "revisions must be an array."))?;
-    for revision in revisions {
-        let grants = grants_for_revision(revision)?;
-        for action in grants {
-            service
-                .effective(&conn, session, &namespace_id, action)
-                .await?;
+    {
+        let view = service.store.snapshot();
+        authorize(&view, session, &namespace_id, "compile")?;
+        for revision in array_field(batch, "revisions", "compile")? {
+            for action in grants_for_revision(revision)? {
+                authorize(&view, session, &namespace_id, action)?;
+            }
         }
     }
-    drop(conn);
-    let plan_principal = session.principal_id.clone();
-    let batch_owned = batch.clone();
+    let key = required_key(batch)?;
+    let hash = json::canonical_hash(batch);
+    let batch = batch.clone();
+    let actor = session.clone();
     let semantic = service.semantic_enabled;
-    let key_owner = session.clone();
-    let deadline = store::request_deadline(service.deadline_ms);
-    let seen_namespace = namespace_id.clone();
-    let seen_principal = key_owner.principal_id.clone();
-    let seen_key = required_key(&batch_owned)?;
-    let seen_hash = json::canonical_hash(&batch_owned);
-    store::retry(&service.store.db, deadline, async move |conn: &Connection| {
-        begin_idempotent(conn, &seen_namespace, &seen_principal, "compile_commit", &seen_key, &seen_hash).await
-    }, async move |conn: &Connection| {
-        let rows = store::query(conn, "SELECT manifest_json, consumed FROM plans WHERE namespace_id = ?1 AND plan_id = ?2 AND principal_id = ?3", vec![store::t(&namespace_id), store::t(&plan_id), store::t(&plan_principal)]).await?;
-        let Some(row) = rows.first() else {
-            return Err(missing("compile"));
-        };
-        if store::integer(row, 1)? != 0 {
-            return Err(conflict("compile", "The compilation plan was already consumed."));
-        }
-        let manifest = json::parse(store::text(row, 0)?.as_bytes())?;
-        if manifest.get("read_set").map(Value::canonical) != batch_owned.get("read_set").map(Value::canonical)
-            || manifest.get("expected_heads").map(Value::canonical) != batch_owned.get("expected_heads").map(Value::canonical)
-            || manifest.get("rules_sha256").and_then(Value::as_str) != rules_digest(&batch_owned).as_deref()
-        {
-            return Err(conflict("compile", "The commit batch does not match the prepared plan."));
-        }
-        let receipt = write_batch(conn, &key_owner, request_id, "compile_commit", &batch_owned, &namespace_id, semantic, true).await?;
-        store::exec(conn, "UPDATE plans SET consumed = 1 WHERE namespace_id = ?1 AND plan_id = ?2", vec![store::t(&namespace_id), store::t(&plan_id)]).await?;
-        Ok(receipt)
-    }).await
+    let request_id = request_id.to_string();
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            // A replay returns its receipt even though its plan is consumed.
+            if let Some(replayed) = begin_idempotent(
+                &*txn,
+                &namespace_id,
+                &actor.principal_id,
+                "compile_commit",
+                &key,
+                &hash,
+            )? {
+                return Ok(replayed);
+            }
+            let mut plan = txn
+                .get(&PLANS, &[&namespace_id, &plan_id])?
+                .filter(|row| row.str("principal_id").ok() == Some(actor.principal_id.as_str()))
+                .ok_or_else(|| missing("compile"))?;
+            if plan.integer("consumed")? != 0 {
+                return Err(conflict(
+                    "compile",
+                    "The compilation plan was already consumed.",
+                ));
+            }
+            let manifest = json::parse(plan.str("manifest_json")?.as_bytes())?;
+            if manifest.get("read_set").map(Value::canonical)
+                != batch.get("read_set").map(Value::canonical)
+                || manifest.get("expected_heads").map(Value::canonical)
+                    != batch.get("expected_heads").map(Value::canonical)
+                || manifest.get("rules_sha256").and_then(Value::as_str)
+                    != rules_digest(&batch).as_deref()
+            {
+                return Err(conflict(
+                    "compile",
+                    "The commit batch does not match the prepared plan.",
+                ));
+            }
+            let receipt = write_batch(
+                txn,
+                &actor,
+                &request_id,
+                "compile_commit",
+                &batch,
+                &namespace_id,
+                semantic,
+                true,
+            )?;
+            plan.set("consumed", Value::from(1))?;
+            txn.put(&plan)?;
+            Ok(receipt)
+        })
 }
 
-pub async fn compile_prepare(
-    service: &Service,
-    session: &Session,
-    payload: &Value,
-) -> Result<Value> {
+pub fn compile_prepare(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "compile")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "read")
-        .await?;
-    service
-        .effective(&conn, session, &namespace_id, "compile")
-        .await?;
+    let view = service.store.snapshot();
+    authorize(&view, session, &namespace_id, "read")?;
+    authorize(&view, session, &namespace_id, "compile")?;
     let rules = json::string_field(payload, "rules_sha256", "compile")?.to_string();
     domain::sha256_hex(&rules, "compile")?;
-    let sources = json::require(payload, "source_evidence_ids", "compile")?
-        .as_array()
-        .ok_or_else(|| invalid("compile", "source_evidence_ids must be an array."))?;
-    let affected = json::require(payload, "affected_record_ids", "compile")?
-        .as_array()
-        .ok_or_else(|| invalid("compile", "affected_record_ids must be an array."))?;
-    let mut read_set = Vec::new();
-    for source in sources {
+    for source in array_field(payload, "source_evidence_ids", "compile")? {
         let id = source
             .as_str()
             .ok_or_else(|| invalid("compile", "Evidence id must be a string."))?;
         domain::id(id, "compile")?;
-        let rows = store::query(&conn, "SELECT body_sha256, withdrawn FROM evidence WHERE namespace_id = ?1 AND evidence_id = ?2", vec![store::t(&namespace_id), store::t(id)]).await?;
-        if rows
-            .first()
-            .is_none_or(|row| store::integer(row, 1).unwrap_or(1) != 0)
-        {
+        let current = view
+            .get(&EVIDENCE, &[&namespace_id, id])?
+            .is_some_and(|row| row.integer("withdrawn").ok() == Some(0));
+        if !current {
             return Err(missing("compile"));
         }
     }
+    let mut read_set = Vec::new();
     let mut expected_heads = Vec::new();
-    for record in affected {
+    for record in array_field(payload, "affected_record_ids", "compile")? {
         let id = record
             .as_str()
             .ok_or_else(|| invalid("compile", "Record id must be a string."))?;
         domain::id(id, "compile")?;
-        let rows = store::query(
-            &conn,
-            "SELECT head_revision_id FROM records WHERE namespace_id = ?1 AND record_id = ?2",
-            vec![store::t(&namespace_id), store::t(id)],
-        )
-        .await?;
-        let revision_id = rows.first().map(|row| store::text(row, 0)).transpose()?;
+        let revision_id = view
+            .get(&RECORDS, &[&namespace_id, id])?
+            .map(|row| row.text("head_revision_id"))
+            .transpose()?;
         if let Some(revision_id) = &revision_id {
             read_set.push(Value::object([
                 ("record_id", Value::from(id)),
@@ -556,16 +568,10 @@ pub async fn compile_prepare(
         }
         expected_heads.push(Value::object([
             ("record_id", Value::from(id)),
-            (
-                "revision_id",
-                match &revision_id {
-                    Some(value) => Value::from(value.as_str()),
-                    None => Value::Null,
-                },
-            ),
+            ("revision_id", revision_id.map_or(Value::Null, Value::from)),
         ]));
     }
-    let epoch = store::text(&namespace_row(&conn, &namespace_id).await?, 0)?;
+    let namespace = namespace_row(&view, &namespace_id)?;
     let plan_id = random_id()?;
     let manifest = Value::object([
         ("schema_version", Value::from(1)),
@@ -575,18 +581,28 @@ pub async fn compile_prepare(
         ("rules_sha256", Value::from(rules.as_str())),
         ("read_set", Value::Array(read_set)),
         ("expected_heads", Value::Array(expected_heads)),
-        ("generation_epoch", Value::from(epoch.as_str())),
+        ("generation_epoch", Value::from(namespace.text("epoch")?)),
         (
             "policy_revision",
-            Value::from(store::integer(
-                &namespace_row(&conn, &namespace_id).await?,
-                1,
-            )?),
+            Value::from(namespace.integer("policy_revision")?),
         ),
     ]);
-    let manifest_json = manifest.canonical();
-    let principal = session.principal_id.clone();
-    store::exec(&conn, "INSERT INTO plans (namespace_id, plan_id, principal_id, manifest_json, created_at, consumed) VALUES (?1, ?2, ?3, ?4, ?5, 0)", vec![store::t(&namespace_id), store::t(&plan_id), store::t(&principal), store::t(&manifest_json), store::t(&time_utc::now())]).await?;
+    let plan = Row::new(
+        &PLANS,
+        vec![
+            Value::from(namespace_id),
+            Value::from(plan_id),
+            Value::from(session.principal_id.as_str()),
+            Value::from(manifest.canonical()),
+            Value::from(time_utc::now()),
+            Value::from(0),
+        ],
+    );
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            txn.insert(&plan)
+        })?;
     Ok(manifest)
 }
 
@@ -644,61 +660,39 @@ fn rules_digest(batch: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-async fn apply_batch(
+fn apply_batch(
     service: &Service,
     session: &Session,
     request_id: &str,
-    operation: &str,
+    operation: &'static str,
     batch: &Value,
     namespace_id: &str,
-    _direct: bool,
 ) -> Result<Value> {
+    required_key(batch)?;
     let semantic = service.semantic_enabled;
-    let owned = batch.clone();
-    let principal = session.clone();
-    let operation = operation.to_string();
+    let batch = batch.clone();
+    let actor = session.clone();
     let namespace_id = namespace_id.to_string();
     let request_id = request_id.to_string();
-    let deadline = store::request_deadline(service.deadline_ms);
-    let seen_namespace = namespace_id.clone();
-    let seen_principal = principal.principal_id.clone();
-    let seen_operation = operation.clone();
-    let seen_key = required_key(&owned)?;
-    let seen_hash = json::canonical_hash(&owned);
-    store::retry(
-        &service.store.db,
-        deadline,
-        async move |conn: &Connection| {
-            begin_idempotent(
-                conn,
-                &seen_namespace,
-                &seen_principal,
-                &seen_operation,
-                &seen_key,
-                &seen_hash,
-            )
-            .await
-        },
-        async move |conn: &Connection| {
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
             write_batch(
-                conn,
-                &principal,
+                txn,
+                &actor,
                 &request_id,
-                &operation,
-                &owned,
+                operation,
+                &batch,
                 &namespace_id,
                 semantic,
                 true,
             )
-            .await
-        },
-    )
-    .await
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn write_batch(
-    conn: &Connection,
+fn write_batch(
+    txn: &mut WriteTxn<'_>,
     session: &Session,
     request_id: &str,
     operation: &str,
@@ -710,91 +704,81 @@ async fn write_batch(
     let key = required_key(batch)?;
     let hash = json::canonical_hash(batch);
     if let Some(replayed) = begin_idempotent(
-        conn,
+        &*txn,
         namespace_id,
         &session.principal_id,
         operation,
         &key,
         &hash,
-    )
-    .await?
-    {
+    )? {
         return Ok(replayed);
     }
-    // Authority is decided here, on the transaction's own snapshot, from
+    // Authority is decided here, on the state this job writes into, from
     // what the batch actually contains. The command name grants nothing.
-    super::credential_live(conn, session).await?;
+    credential_live(&*txn, session)?;
     for action in required_actions(operation, batch)? {
-        super::authorize(conn, session, namespace_id, action).await?;
+        authorize(&*txn, session, namespace_id, action)?;
     }
     let epoch = json::string_field(batch, "expected_generation_epoch", "commit")?.to_string();
     domain::id(&epoch, "commit")?;
     let policy_revision = json::require(batch, "policy_revision", "commit")?
         .as_i64()
         .ok_or_else(|| invalid("commit", "policy_revision must be an integer."))?;
-    let row = namespace_row(conn, namespace_id).await?;
-    if store::text(&row, 0)? != epoch || store::integer(&row, 1)? != policy_revision {
+    let namespace = namespace_row(&*txn, namespace_id)?;
+    if namespace.str("epoch")? != epoch || namespace.integer("policy_revision")? != policy_revision
+    {
         return Err(conflict(
             "commit",
             "Namespace epoch or policy revision changed.",
         ));
     }
-    ensure_read_set(conn, namespace_id, batch).await?;
+    ensure_read_set(&*txn, namespace_id, batch)?;
     let mut id_map = BTreeMap::new();
-    let evidence_values = array_field(batch, "evidence", "commit")?;
     let mut stored_evidence = Vec::new();
-    for value in evidence_values {
-        let mut document = domain::parse_evidence(value, namespace_id)?;
-        if let Some(existing) = find_duplicate(conn, namespace_id, &document).await? {
-            id_map.insert(document.evidence_id.clone(), existing);
-            stored_evidence.push(
-                id_map
-                    .get(&document.evidence_id)
-                    .cloned()
-                    .unwrap_or(document.evidence_id),
-            );
+    for value in array_field(batch, "evidence", "commit")? {
+        let document = domain::parse_evidence(value, namespace_id)?;
+        let content_sha = crypto::hex_encode(&crypto::sha256(&document.raw));
+        if let Some(existing) = find_duplicate(&*txn, namespace_id, &content_sha)? {
+            id_map.insert(document.evidence_id.clone(), existing.clone());
+            stored_evidence.push(existing);
             continue;
         }
-        ensure_fresh_id(conn, namespace_id, &document.evidence_id).await?;
-        store::exec(
-            conn,
-            "INSERT INTO evidence (namespace_id, evidence_id, classification, body, body_sha256, media_type, source_json, encoding, created_at, content_sha, withdrawn)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
+        ensure_fresh_id(&*txn, namespace_id, &document.evidence_id)?;
+        txn.insert(&Row::new(
+            &EVIDENCE,
             vec![
-                store::t(namespace_id),
-                store::t(&document.evidence_id),
-                store::t(&document.classification),
-                store::t(&document.body),
-                store::t(&document.body_sha256),
-                store::t(&document.media_type),
-                store::t(&document.source_json),
-                store::t(&document.encoding),
-                store::t(&document.created_at),
-                store::t(&crypto::hex_encode(&crypto::sha256(&document.raw))),
+                Value::from(namespace_id),
+                Value::from(document.evidence_id.as_str()),
+                Value::from(document.classification),
+                Value::from(document.body),
+                Value::from(document.body_sha256),
+                Value::from(document.media_type),
+                Value::from(document.source_json),
+                Value::from(document.encoding),
+                Value::from(document.created_at),
+                Value::from(content_sha),
+                Value::from(0),
             ],
-        ).await?;
-        stored_evidence.push(document.evidence_id.clone());
-        let _ = &mut document;
+        ))?;
+        stored_evidence.push(document.evidence_id);
     }
     let mut withdrawn = Vec::new();
     for value in array_field(batch, "withdrawals", "commit")? {
-        let evidence_id = withdraw_one(conn, namespace_id, value).await?;
-        withdrawn.push(evidence_id);
+        withdrawn.push(withdraw_one(txn, namespace_id, value)?);
     }
     let mut heads = Vec::new();
     for value in array_field(batch, "revisions", "commit")? {
         let rewritten = rewrite_ids(value, &id_map);
-        let (record_id, revision_id) =
-            write_revision(conn, namespace_id, &rewritten, semantic).await?;
+        let (record_id, revision_id) = write_revision(txn, namespace_id, &rewritten, semantic)?;
         heads.push(Value::object([
             ("record_id", Value::from(record_id)),
             ("revision_id", Value::from(revision_id)),
         ]));
     }
     let generation = if publish {
-        store::publish(conn, namespace_id).await?
+        txn.publish(namespace_id)?
     } else {
-        store::integer(&namespace_row(conn, namespace_id).await?, 2)?
+        namespace_row(&*txn, namespace_id)?.integer("generation")?
     };
     let receipt = Value::object([
         ("schema_version", Value::from(1)),
@@ -817,7 +801,7 @@ async fn write_batch(
         ("generation_epoch", Value::from(epoch)),
     ]);
     finish_idempotent(
-        conn,
+        txn,
         namespace_id,
         &session.principal_id,
         operation,
@@ -825,44 +809,28 @@ async fn write_batch(
         &hash,
         &receipt,
         &time_utc::now(),
-    )
-    .await?;
-    store::audit(
-        conn,
-        Some(namespace_id),
-        &session.principal_id,
-        operation,
-        "{}",
-    )
-    .await?;
+    )?;
+    txn.audit(Some(namespace_id), &session.principal_id, operation, "{}")?;
     Ok(receipt)
 }
 
-async fn find_duplicate(
-    conn: &Connection,
+/// The live evidence item with the same content, if any.
+fn find_duplicate(
+    view: &dyn Reader,
     namespace_id: &str,
-    document: &EvidenceDoc,
+    content_sha: &str,
 ) -> Result<Option<String>> {
-    let rows = store::query(
-        conn,
-        "SELECT evidence_id FROM evidence WHERE namespace_id = ?1 AND content_sha = ?2 AND withdrawn = 0",
-        vec![store::t(namespace_id), store::t(&crypto::hex_encode(&crypto::sha256(&document.raw)))],
-    ).await?;
-    rows.first().map(|row| store::text(row, 0)).transpose()
+    for row in view.find(&EVIDENCE, "content", &[namespace_id, content_sha])? {
+        if row.integer("withdrawn")? == 0 {
+            return Ok(Some(row.text("evidence_id")?));
+        }
+    }
+    Ok(None)
 }
 
-async fn ensure_fresh_id(conn: &Connection, namespace_id: &str, id: &str) -> Result<()> {
-    for (table, column) in [
-        ("evidence", "evidence_id"),
-        ("records", "record_id"),
-        ("revisions", "revision_id"),
-        ("withdrawals", "event_id"),
-    ] {
-        let statement = format!("SELECT 1 FROM {table} WHERE namespace_id = ?1 AND {column} = ?2");
-        if !store::query(conn, &statement, vec![store::t(namespace_id), store::t(id)])
-            .await?
-            .is_empty()
-        {
+fn ensure_fresh_id(view: &dyn Reader, namespace_id: &str, id: &str) -> Result<()> {
+    for table in [&EVIDENCE, &RECORDS, &REVISIONS, &WITHDRAWALS] {
+        if view.exists(table, &[namespace_id, id])? {
             return Err(conflict(
                 "identity",
                 "Identifier is already used in this namespace.",
@@ -872,7 +840,7 @@ async fn ensure_fresh_id(conn: &Connection, namespace_id: &str, id: &str) -> Res
     Ok(())
 }
 
-async fn withdraw_one(conn: &Connection, namespace_id: &str, value: &Value) -> Result<String> {
+fn withdraw_one(txn: &mut WriteTxn<'_>, namespace_id: &str, value: &Value) -> Result<String> {
     json::reject_unknown(
         value,
         &[
@@ -896,49 +864,56 @@ async fn withdraw_one(conn: &Connection, namespace_id: &str, value: &Value) -> R
     if reason.is_empty() {
         return Err(invalid("withdrawal", "Withdrawal reason is required."));
     }
-    let rows = store::query(
-        conn,
-        "SELECT body_sha256, withdrawn FROM evidence WHERE namespace_id = ?1 AND evidence_id = ?2",
-        vec![store::t(namespace_id), store::t(&evidence_id)],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(missing("withdrawal"));
-    };
-    if store::text(row, 0)? != digest || store::integer(row, 1)? != 0 {
+    let mut evidence = txn
+        .get(&EVIDENCE, &[namespace_id, &evidence_id])?
+        .ok_or_else(|| missing("withdrawal"))?;
+    if evidence.str("body_sha256")? != digest || evidence.integer("withdrawn")? != 0 {
         return Err(conflict("withdrawal", "Evidence cannot be withdrawn."));
     }
-    ensure_fresh_id(conn, namespace_id, &event_id).await?;
-    store::exec(
-        conn,
-        "UPDATE evidence SET withdrawn = 1 WHERE namespace_id = ?1 AND evidence_id = ?2",
-        vec![store::t(namespace_id), store::t(&evidence_id)],
-    )
-    .await?;
-    store::exec(conn, "INSERT INTO withdrawals (namespace_id, event_id, evidence_id, body_sha256, reason, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", vec![store::t(namespace_id), store::t(&event_id), store::t(&evidence_id), store::t(&digest), store::t(&reason), store::t(&recorded)]).await?;
-    let dependents = store::query(
-        conn,
-        "SELECT record_id FROM citations WHERE namespace_id = ?1 AND evidence_id = ?2",
-        vec![store::t(namespace_id), store::t(&evidence_id)],
-    )
-    .await?;
-    for dependent in dependents {
-        let record_id = store::text(&dependent, 0)?;
-        let lost = store::exec(conn, "UPDATE records SET eligible = 0 WHERE namespace_id = ?1 AND record_id = ?2 AND eligible = 1", vec![store::t(namespace_id), store::t(&record_id)]).await?;
-        if lost == 0 {
+    ensure_fresh_id(&*txn, namespace_id, &event_id)?;
+    evidence.set("withdrawn", Value::from(1))?;
+    txn.put(&evidence)?;
+    txn.insert(&Row::new(
+        &WITHDRAWALS,
+        vec![
+            Value::from(namespace_id),
+            Value::from(event_id),
+            Value::from(evidence_id.as_str()),
+            Value::from(digest),
+            Value::from(reason),
+            Value::from(recorded),
+        ],
+    ))?;
+    for citation in txn.scan(&CITATIONS, &[namespace_id, &evidence_id])? {
+        let record_id = citation.text("record_id")?;
+        let Some(mut record) = txn.get(&RECORDS, &[namespace_id, &record_id])? else {
+            continue;
+        };
+        if record.integer("eligible")? != 1 {
             // Already ineligible: its count, postings and repair job exist.
             continue;
         }
-        store::exec(conn, "UPDATE namespaces SET active_records = active_records - 1 WHERE namespace_id = ?1 AND active_records > 0", vec![store::t(namespace_id)]).await?;
-        store::replace_postings(conn, namespace_id, &record_id, "", "", false).await?;
-        let job_id = random_id()?;
-        store::exec(conn, "INSERT INTO jobs (namespace_id, job_id, kind, state, attempts, detail_json) VALUES (?1, ?2, 'recompile', 'queued', 0, ?3)", vec![store::t(namespace_id), store::t(&job_id), store::t(&format!("{{\"record_id\":\"{record_id}\"}}"))]).await?;
+        record.set("eligible", Value::from(0))?;
+        txn.put(&record)?;
+        adjust_active(txn, namespace_id, true, false)?;
+        txn.replace_postings(namespace_id, &record_id, "", false)?;
+        txn.insert(&Row::new(
+            &JOBS,
+            vec![
+                Value::from(namespace_id),
+                Value::from(random_id()?),
+                Value::from("recompile"),
+                Value::from("queued"),
+                Value::from(0),
+                Value::from(format!("{{\"record_id\":\"{record_id}\"}}")),
+            ],
+        ))?;
     }
     Ok(evidence_id)
 }
 
-async fn write_revision(
-    conn: &Connection,
+fn write_revision(
+    txn: &mut WriteTxn<'_>,
     namespace_id: &str,
     revision: &Value,
     semantic: bool,
@@ -973,22 +948,22 @@ async fn write_revision(
             "Revision digest does not match the body.",
         ));
     }
-    ensure_fresh_id(conn, namespace_id, &revision_id).await?;
+    ensure_fresh_id(&*txn, namespace_id, &revision_id)?;
     if number == 1 {
-        ensure_fresh_id(conn, namespace_id, &record_id).await?;
+        ensure_fresh_id(&*txn, namespace_id, &record_id)?;
     }
-    let existing = store::query(conn, "SELECT head_revision_id, head_number, key, eligible FROM records WHERE namespace_id = ?1 AND record_id = ?2", vec![store::t(namespace_id), store::t(&record_id)]).await?;
+    let existing = txn.get(&RECORDS, &[namespace_id, &record_id])?;
     if number == 1 {
-        if parent.is_some() || !existing.is_empty() {
+        if parent.is_some() || existing.is_some() {
             return Err(conflict("revision", "A new record requires an empty head."));
         }
     } else {
-        let row = existing
-            .first()
+        let head = existing
+            .as_ref()
             .ok_or_else(|| conflict("revision", "The record head does not exist."))?;
-        if parent.as_deref() != Some(store::text(row, 0)?.as_str())
-            || number != store::integer(row, 1)? + 1
-            || store::text(row, 2)? != key
+        if parent.as_deref() != Some(head.str("head_revision_id")?)
+            || number != head.integer("head_number")? + 1
+            || head.str("key")? != key
         {
             return Err(conflict(
                 "revision",
@@ -996,20 +971,12 @@ async fn write_revision(
             ));
         }
     }
-    let key_owner = store::query(
-        conn,
-        "SELECT record_id FROM records WHERE namespace_id = ?1 AND key = ?2",
-        vec![store::t(namespace_id), store::t(&key)],
-    )
-    .await?;
-    if let Some(row) = key_owner.first()
-        && store::text(row, 0)? != record_id
+    if let Some(owner) = txn.find(&RECORDS, "key", &[namespace_id, &key])?.first()
+        && owner.str("record_id")? != record_id
     {
         return Err(conflict("revision", "The record key is already owned."));
     }
-    let citations = json::require(revision, "citations", "revision")?
-        .as_array()
-        .ok_or_else(|| invalid("revision", "citations must be an array."))?;
+    let citations = array_field(revision, "citations", "revision")?;
     if citations.is_empty() {
         return Err(invalid(
             "revision",
@@ -1020,22 +987,21 @@ async fn write_revision(
     let mut strongest = classification.clone();
     for citation in citations {
         let evidence_id = json::string_field(citation, "evidence_id", "revision")?.to_string();
-        let cited = store::query(conn, "SELECT body_sha256, classification, withdrawn FROM evidence WHERE namespace_id = ?1 AND evidence_id = ?2", vec![store::t(namespace_id), store::t(&evidence_id)]).await?;
-        let Some(row) = cited.first() else {
+        let Some(cited) = txn.get(&EVIDENCE, &[namespace_id, &evidence_id])? else {
             return Err(invalid(
                 "revision",
                 "Citation evidence is not in this namespace.",
             ));
         };
-        if store::text(row, 0)? != json::string_field(citation, "sha256", "revision")?
-            || store::integer(row, 2)? != 0
+        if cited.str("body_sha256")? != json::string_field(citation, "sha256", "revision")?
+            || cited.integer("withdrawn")? != 0
         {
             return Err(invalid(
                 "revision",
                 "Citation digest is not current evidence.",
             ));
         }
-        strongest = domain::strongest(&strongest, &store::text(row, 1)?)?.to_string();
+        strongest = domain::strongest(&strongest, cited.str("classification")?)?.to_string();
         evidence_ids.push(evidence_id);
     }
     if domain::rank(&classification)? < domain::rank(&strongest)? {
@@ -1045,21 +1011,10 @@ async fn write_revision(
         ));
     }
     if let Some(parent_id) = &parent {
-        let parent_row = store::query(
-            conn,
-            "SELECT document_json FROM revisions WHERE namespace_id = ?1 AND revision_id = ?2",
-            vec![store::t(namespace_id), store::t(parent_id)],
-        )
-        .await?;
-        let document = json::parse(
-            store::text(
-                parent_row
-                    .first()
-                    .ok_or_else(|| conflict("revision", "Parent revision is missing."))?,
-                0,
-            )?
-            .as_bytes(),
-        )?;
+        let parent_row = txn
+            .get(&REVISIONS, &[namespace_id, parent_id])?
+            .ok_or_else(|| conflict("revision", "Parent revision is missing."))?;
+        let document = json::parse(parent_row.str("document_json")?.as_bytes())?;
         let parent_class = json::string_field(&document, "classification", "revision")?;
         if domain::rank(&classification)? < domain::rank(parent_class)? {
             return Err(invalid(
@@ -1068,109 +1023,82 @@ async fn write_revision(
             ));
         }
     }
-    validate_dependencies(conn, namespace_id, &record_id, revision).await?;
+    validate_dependencies(&*txn, namespace_id, &record_id, revision)?;
     let eligible = lifecycle == "active";
     let document_json = revision.canonical();
-    store::exec(conn, "INSERT INTO revisions (namespace_id, revision_id, record_id, revision_number, document_json) VALUES (?1, ?2, ?3, ?4, ?5)", vec![store::t(namespace_id), store::t(&revision_id), store::t(&record_id), SqlValue::Integer(number), store::t(&document_json)]).await?;
-    if existing.is_empty() {
-        store::exec(conn, "INSERT INTO records (namespace_id, record_id, key, head_revision_id, head_number, lifecycle, document_json, eligible) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", vec![store::t(namespace_id), store::t(&record_id), store::t(&key), store::t(&revision_id), SqlValue::Integer(number), store::t(&lifecycle), store::t(&document_json), SqlValue::Integer(i64::from(eligible))]).await?;
-        if eligible {
-            store::exec(
-                conn,
-                "UPDATE namespaces SET active_records = active_records + 1 WHERE namespace_id = ?1",
-                vec![store::t(namespace_id)],
-            )
-            .await?;
-        }
-    } else {
-        let was = store::integer(existing.first().unwrap(), 3)? == 1;
-        store::exec(conn, "UPDATE records SET head_revision_id = ?3, head_number = ?4, lifecycle = ?5, document_json = ?6, eligible = ?7 WHERE namespace_id = ?1 AND record_id = ?2", vec![store::t(namespace_id), store::t(&record_id), store::t(&revision_id), SqlValue::Integer(number), store::t(&lifecycle), store::t(&document_json), SqlValue::Integer(i64::from(eligible))]).await?;
-        adjust_active(conn, namespace_id, was, eligible).await?;
-    }
-    store::replace_citations(conn, namespace_id, &record_id, &evidence_ids).await?;
+    txn.insert(&Row::new(
+        &REVISIONS,
+        vec![
+            Value::from(namespace_id),
+            Value::from(revision_id.as_str()),
+            Value::from(record_id.as_str()),
+            Value::from(number),
+            Value::from(document_json.as_str()),
+        ],
+    ))?;
+    let was = existing
+        .as_ref()
+        .map(|row| row.integer("eligible"))
+        .transpose()?
+        == Some(1);
+    txn.put(&Row::new(
+        &RECORDS,
+        vec![
+            Value::from(namespace_id),
+            Value::from(record_id.as_str()),
+            Value::from(key.as_str()),
+            Value::from(revision_id.as_str()),
+            Value::from(number),
+            Value::from(lifecycle),
+            Value::from(document_json),
+            Value::from(i64::from(eligible)),
+        ],
+    ))?;
+    adjust_active(txn, namespace_id, was, eligible)?;
+    txn.replace_citations(namespace_id, &record_id, &evidence_ids)?;
     let indexed = format!(
         "{key}\n{}\n{body}",
         json::string_field(revision, "title", "revision")?
     );
-    store::replace_postings(
-        conn,
-        namespace_id,
-        &record_id,
-        &revision_id,
-        &indexed,
-        eligible,
-    )
-    .await?;
+    txn.replace_postings(namespace_id, &record_id, &indexed, eligible)?;
     if semantic && eligible {
-        write_vector(conn, namespace_id, &record_id, &revision_id, &indexed).await?;
+        write_vector(txn, namespace_id, &record_id, &indexed)?;
     } else {
-        store::exec(
-            conn,
-            "DELETE FROM vectors WHERE namespace_id = ?1 AND record_id = ?2",
-            vec![store::t(namespace_id), store::t(&record_id)],
-        )
-        .await?;
+        txn.delete_vector(namespace_id, &record_id);
     }
     Ok((record_id, revision_id))
 }
 
-async fn adjust_active(conn: &Connection, namespace_id: &str, was: bool, now: bool) -> Result<()> {
+fn adjust_active(txn: &mut WriteTxn<'_>, namespace_id: &str, was: bool, now: bool) -> Result<()> {
     if was == now {
         return Ok(());
     }
-    if now {
-        store::exec(
-            conn,
-            "UPDATE namespaces SET active_records = active_records + 1 WHERE namespace_id = ?1",
-            vec![store::t(namespace_id)],
-        )
-        .await?;
-    } else {
-        store::exec(conn, "UPDATE namespaces SET active_records = active_records - 1 WHERE namespace_id = ?1 AND active_records > 0", vec![store::t(namespace_id)]).await?;
-    }
-    Ok(())
+    let mut row = namespace_row(&*txn, namespace_id)?;
+    let active = row.integer("active_records")?;
+    let next = if now { active + 1 } else { (active - 1).max(0) };
+    row.set("active_records", Value::from(next))?;
+    txn.put(&row)
 }
 
-async fn write_vector(
-    conn: &Connection,
+fn write_vector(
+    txn: &mut WriteTxn<'_>,
     namespace_id: &str,
     record_id: &str,
-    revision_id: &str,
     text: &str,
 ) -> Result<()> {
     let counts = store::term_counts(text);
-    let docs = store::integer(
-        &store::query(
-            conn,
-            "SELECT active_records FROM namespaces WHERE namespace_id = ?1",
-            vec![store::t(namespace_id)],
-        )
-        .await?[0],
-        0,
-    )?;
+    let docs = namespace_row(&*txn, namespace_id)?.integer("active_records")?;
     let mut dfs = BTreeMap::new();
     for term in counts.keys() {
-        let rows = store::query(
-            conn,
-            "SELECT df FROM term_df WHERE namespace_id = ?1 AND term = ?2",
-            vec![store::t(namespace_id), store::t(term)],
-        )
-        .await?;
-        dfs.insert(
-            term.clone(),
-            rows.first()
-                .map(|row| store::integer(row, 0))
-                .transpose()?
-                .unwrap_or(0),
-        );
+        dfs.insert(term.clone(), txn.term_df(namespace_id, term)?);
     }
     let bytes = store::hash_embedding(&counts, &|term| dfs.get(term).copied().unwrap_or(0), docs);
-    store::exec(conn, "INSERT INTO vectors (namespace_id, record_id, revision_id, vector) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(namespace_id, record_id) DO UPDATE SET revision_id = excluded.revision_id, vector = excluded.vector", vec![store::t(namespace_id), store::t(record_id), store::t(revision_id), SqlValue::Blob(bytes)]).await?;
+    txn.put_vector(namespace_id, record_id, bytes);
     Ok(())
 }
 
-async fn validate_dependencies(
-    conn: &Connection,
+fn validate_dependencies(
+    view: &dyn Reader,
     namespace_id: &str,
     record_id: &str,
     revision: &Value,
@@ -1215,14 +1143,8 @@ async fn validate_dependencies(
         if current != record_id {
             continue;
         }
-        let rows = store::query(
-            conn,
-            "SELECT document_json FROM records WHERE namespace_id = ?1 AND record_id = ?2",
-            vec![store::t(namespace_id), store::t(&current)],
-        )
-        .await?;
-        if let Some(row) = rows.first() {
-            let document = json::parse(store::text(row, 0)?.as_bytes())?;
+        if let Some(row) = view.get(&RECORDS, &[namespace_id, &current])? {
+            let document = json::parse(row.str("document_json")?.as_bytes())?;
             if let Some(items) = document.get("dependencies").and_then(Value::as_array) {
                 for dependency in items {
                     if CAUSAL.contains(
@@ -1242,18 +1164,23 @@ async fn validate_dependencies(
     Ok(())
 }
 
-pub async fn record_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+pub fn record_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "record")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "read")
-        .await?;
+    let view = service.store.snapshot();
+    authorize(&view, session, &namespace_id, "read")?;
     let history = json::require(payload, "history", "record")?
         .as_bool()
         .ok_or_else(|| invalid("record", "history must be a boolean."))?;
     if history && !session.actions.contains("export") {
         return Err(denied("record"));
     }
+    let visible = |row: Row| -> Result<Option<String>> {
+        if history || row.integer("eligible")? == 1 {
+            Ok(Some(row.text("document_json")?))
+        } else {
+            Ok(None)
+        }
+    };
     let document = if let Some(revision_id) = optional_string(payload, "revision_id")? {
         if !history {
             return Err(invalid(
@@ -1261,30 +1188,21 @@ pub async fn record_get(service: &Service, session: &Session, payload: &Value) -
                 "Historical revision access requires history mode.",
             ));
         }
-        let rows = store::query(
-            &conn,
-            "SELECT document_json FROM revisions WHERE namespace_id = ?1 AND revision_id = ?2",
-            vec![store::t(&namespace_id), store::t(&revision_id)],
-        )
-        .await?;
-        rows.first().map(|row| store::text(row, 0)).transpose()?
+        view.get(&REVISIONS, &[&namespace_id, &revision_id])?
+            .map(|row| row.text("document_json"))
+            .transpose()?
     } else if let Some(record_id) = optional_string(payload, "record_id")? {
-        let rows = store::query(&conn, "SELECT document_json, eligible FROM records WHERE namespace_id = ?1 AND record_id = ?2", vec![store::t(&namespace_id), store::t(&record_id)]).await?;
-        match rows.first() {
-            Some(row) if history || store::integer(row, 1)? == 1 => Some(store::text(row, 0)?),
-            _ => None,
-        }
+        view.get(&RECORDS, &[&namespace_id, &record_id])?
+            .map(visible)
+            .transpose()?
+            .flatten()
     } else if let Some(key) = optional_string(payload, "key")? {
-        let rows = store::query(
-            &conn,
-            "SELECT document_json, eligible FROM records WHERE namespace_id = ?1 AND key = ?2",
-            vec![store::t(&namespace_id), store::t(&key)],
-        )
-        .await?;
-        match rows.first() {
-            Some(row) if history || store::integer(row, 1)? == 1 => Some(store::text(row, 0)?),
-            _ => None,
-        }
+        view.find(&RECORDS, "key", &[&namespace_id, &key])?
+            .into_iter()
+            .next()
+            .map(visible)
+            .transpose()?
+            .flatten()
     } else {
         return Err(invalid(
             "record",
@@ -1297,17 +1215,15 @@ pub async fn record_get(service: &Service, session: &Session, payload: &Value) -
     json::parse(document.as_bytes())
 }
 
-pub async fn query(
+pub fn query(
     service: &Service,
     session: &Session,
     request_id: &str,
     payload: &Value,
 ) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "query")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "read")
-        .await?;
+    let view = service.store.snapshot();
+    authorize(&view, session, &namespace_id, "read")?;
     let strategy = json::string_field(payload, "strategy", "query")?;
     if matches!(strategy, "semantic" | "hybrid") && !service.semantic_enabled {
         return Err(Error::new(
@@ -1316,10 +1232,10 @@ pub async fn query(
             "Semantic retrieval is not enabled.",
         ));
     }
-    let row = namespace_row(&conn, &namespace_id).await?;
-    let epoch = store::text(&row, 0)?;
-    let generation = store::integer(&row, 2)?;
-    let policy_revision = store::integer(&row, 1)?;
+    let namespace = namespace_row(&view, &namespace_id)?;
+    let epoch = namespace.text("epoch")?;
+    let generation = namespace.integer("generation")?;
+    let policy_revision = namespace.integer("policy_revision")?;
     if let Some(expected) = optional_string(payload, "expected_generation_epoch")?
         && expected != epoch
     {
@@ -1347,55 +1263,33 @@ pub async fn query(
         .as_bool()
         .unwrap_or(false);
     let current_only = json::string_field(payload, "freshness", "query")? == "current_only";
-    let hits = match strategy {
-        "exact" => {
-            exact_hits(
-                &conn,
-                &namespace_id,
-                json::string_field(payload, "key", "query")?,
-                compiled_only,
-                current_only,
-            )
-            .await?
-        }
-        "lexical" => {
-            ranked_hits(
-                &conn,
-                &namespace_id,
-                json::string_field(payload, "text", "query")?,
-                compiled_only,
-                current_only,
-                false,
-                service,
-            )
-            .await?
-        }
-        "semantic" => {
-            ranked_hits(
-                &conn,
-                &namespace_id,
-                json::string_field(payload, "text", "query")?,
-                compiled_only,
-                current_only,
-                true,
-                service,
-            )
-            .await?
-        }
-        "hybrid" => {
-            hybrid_hits(
-                &conn,
-                &namespace_id,
-                json::string_field(payload, "text", "query")?,
-                compiled_only,
-                current_only,
-                service,
-            )
-            .await?
-        }
-        _ => return Err(invalid("query", "Query strategy is not recognized.")),
-    };
     let limit = usize::try_from(max_items).unwrap_or(20);
+    let hits = if strategy == "exact" {
+        exact_hits(
+            &view,
+            &namespace_id,
+            json::string_field(payload, "key", "query")?,
+            compiled_only,
+            current_only,
+        )?
+    } else {
+        let text = json::string_field(payload, "text", "query")?;
+        let ranking = match strategy {
+            "lexical" => lexical_ranking(&view, &namespace_id, text)?,
+            "semantic" => semantic_ranking(&view, &namespace_id, text)?,
+            "hybrid" => hybrid_ranking(&view, &namespace_id, text)?,
+            _ => return Err(invalid("query", "Query strategy is not recognized.")),
+        };
+        // One more than the limit shows whether the result is complete.
+        load_hits(
+            &view,
+            &namespace_id,
+            ranking,
+            compiled_only,
+            current_only,
+            limit + 1,
+        )?
+    };
     let complete = hits.len() <= limit;
     let selected = hits.into_iter().take(limit).collect::<Vec<_>>();
     let mut result = Value::object([
@@ -1442,176 +1336,107 @@ pub async fn query(
     Ok(result)
 }
 
-async fn exact_hits(
-    conn: &Connection,
+fn exact_hits(
+    view: &dyn Reader,
     namespace_id: &str,
     key: &str,
     compiled_only: bool,
     current_only: bool,
 ) -> Result<Vec<Value>> {
-    let rows = store::query(
-        conn,
-        "SELECT document_json FROM records WHERE namespace_id = ?1 AND key = ?2 AND eligible = 1",
-        vec![store::t(namespace_id), store::t(key)],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
+    let Some(row) = view
+        .find(&RECORDS, "key", &[namespace_id, key])?
+        .into_iter()
+        .find(|row| row.integer("eligible").ok() == Some(1))
+    else {
         return Ok(Vec::new());
     };
-    let document = json::parse(store::text(row, 0)?.as_bytes())?;
+    let document = json::parse(row.str("document_json")?.as_bytes())?;
     Ok(filter_hit(&document, compiled_only, current_only)
         .into_iter()
         .collect())
 }
 
-async fn ranked_hits(
-    conn: &Connection,
-    namespace_id: &str,
-    text: &str,
-    compiled_only: bool,
-    current_only: bool,
-    semantic: bool,
-    service: &Service,
-) -> Result<Vec<Value>> {
-    let _ = service;
-    let mut scores: BTreeMap<String, f32> = BTreeMap::new();
-    if semantic {
-        let counts = store::term_counts(text);
-        let docs = store::integer(
-            &store::query(
-                conn,
-                "SELECT active_records FROM namespaces WHERE namespace_id = ?1",
-                vec![store::t(namespace_id)],
-            )
-            .await?
-            .first()
-            .cloned()
-            .unwrap_or_else(|| vec![SqlValue::Integer(0)]),
-            0,
-        )
-        .unwrap_or(0);
-        let mut dfs = BTreeMap::new();
-        for term in counts.keys() {
-            let df_rows = store::query(
-                conn,
-                "SELECT df FROM term_df WHERE namespace_id = ?1 AND term = ?2",
-                vec![store::t(namespace_id), store::t(term)],
-            )
-            .await?;
-            dfs.insert(
-                term.clone(),
-                df_rows
-                    .first()
-                    .and_then(|row| store::integer(row, 0).ok())
-                    .unwrap_or(0),
-            );
-        }
-        let query_vector =
-            store::hash_embedding(&counts, &|term| dfs.get(term).copied().unwrap_or(0), docs);
-        let rows = store::query(
-            conn,
-            "SELECT record_id, vector FROM vectors WHERE namespace_id = ?1",
-            vec![store::t(namespace_id)],
-        )
-        .await?;
-        for row in rows {
-            let vector = match row.get(1) {
-                Some(SqlValue::Blob(bytes)) => bytes.clone(),
-                _ => continue,
-            };
-            scores.insert(store::text(&row, 0)?, store::cosine(&query_vector, &vector));
-        }
-    } else {
-        for token in crate::analyzer::tokens(text) {
-            let rows = store::query(
-                conn,
-                "SELECT record_id, tf FROM postings WHERE namespace_id = ?1 AND term = ?2",
-                vec![store::t(namespace_id), store::t(&token)],
-            )
-            .await?;
-            let df_rows = store::query(
-                conn,
-                "SELECT df FROM term_df WHERE namespace_id = ?1 AND term = ?2",
-                vec![store::t(namespace_id), store::t(&token)],
-            )
-            .await?;
-            let df = df_rows
-                .first()
-                .and_then(|row| store::integer(row, 0).ok())
-                .unwrap_or(1);
-            let idf = ((1000.0_f32) / (df as f32 + 1.0)).ln() + 1.0;
-            for row in rows {
-                *scores.entry(store::text(&row, 0)?).or_insert(0.0) +=
-                    store::integer(&row, 1)? as f32 * idf;
-            }
-        }
-    }
+/// Record ids by descending score, ties by id.
+fn ranked(scores: BTreeMap<String, f32>) -> Vec<String> {
     let mut ranked = scores.into_iter().collect::<Vec<_>>();
     ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
-    let mut hits = Vec::new();
-    for (record_id, _) in ranked {
-        let rows = store::query(conn, "SELECT document_json FROM records WHERE namespace_id = ?1 AND record_id = ?2 AND eligible = 1", vec![store::t(namespace_id), store::t(&record_id)]).await?;
-        if let Some(row) = rows.first() {
-            let document = json::parse(store::text(row, 0)?.as_bytes())?;
-            if let Some(hit) = filter_hit(&document, compiled_only, current_only) {
-                hits.push(hit);
-            }
-        }
-    }
-    Ok(hits)
+    ranked.into_iter().map(|(record_id, _)| record_id).collect()
 }
 
-async fn hybrid_hits(
-    conn: &Connection,
+fn lexical_ranking(view: &dyn Reader, namespace_id: &str, text: &str) -> Result<Vec<String>> {
+    let mut scores: BTreeMap<String, f32> = BTreeMap::new();
+    for token in crate::analyzer::tokens(text) {
+        let postings = view.postings(namespace_id, &token)?;
+        if postings.is_empty() {
+            continue;
+        }
+        let df = view.term_df(namespace_id, &token)?.max(1);
+        let idf = (1000.0_f32 / (df as f32 + 1.0)).ln() + 1.0;
+        for (record_id, tf) in postings {
+            *scores.entry(record_id).or_insert(0.0) += tf as f32 * idf;
+        }
+    }
+    Ok(ranked(scores))
+}
+
+fn semantic_ranking(view: &dyn Reader, namespace_id: &str, text: &str) -> Result<Vec<String>> {
+    let counts = store::term_counts(text);
+    let docs = view
+        .get(&NAMESPACES, &[namespace_id])?
+        .map(|row| row.integer("active_records"))
+        .transpose()?
+        .unwrap_or(0);
+    let mut dfs = BTreeMap::new();
+    for term in counts.keys() {
+        dfs.insert(term.clone(), view.term_df(namespace_id, term)?);
+    }
+    let query_vector =
+        store::hash_embedding(&counts, &|term| dfs.get(term).copied().unwrap_or(0), docs);
+    let scores = view
+        .vectors(namespace_id)?
+        .into_iter()
+        .map(|(record_id, vector)| (record_id, store::cosine(&query_vector, &vector)))
+        .collect();
+    Ok(ranked(scores))
+}
+
+/// Reciprocal rank fusion of the lexical and vector rankings.
+fn hybrid_ranking(view: &dyn Reader, namespace_id: &str, text: &str) -> Result<Vec<String>> {
+    let mut scores = BTreeMap::<String, f32>::new();
+    for ranking in [
+        lexical_ranking(view, namespace_id, text)?,
+        semantic_ranking(view, namespace_id, text)?,
+    ] {
+        for (rank, record_id) in ranking.into_iter().enumerate() {
+            *scores.entry(record_id).or_insert(0.0) += 1.0 / (60.0 + rank as f32 + 1.0);
+        }
+    }
+    Ok(ranked(scores))
+}
+
+/// Load ranked records until `wanted` hits pass the filters. Documents past
+/// that point are never read.
+fn load_hits(
+    view: &dyn Reader,
     namespace_id: &str,
-    text: &str,
+    ranking: Vec<String>,
     compiled_only: bool,
     current_only: bool,
-    service: &Service,
+    wanted: usize,
 ) -> Result<Vec<Value>> {
-    let lexical = ranked_hits(
-        conn,
-        namespace_id,
-        text,
-        compiled_only,
-        current_only,
-        false,
-        service,
-    )
-    .await?;
-    let semantic = ranked_hits(
-        conn,
-        namespace_id,
-        text,
-        compiled_only,
-        current_only,
-        true,
-        service,
-    )
-    .await?;
-    let mut scores = BTreeMap::<String, f32>::new();
-    for (rank, hit) in lexical.iter().enumerate() {
-        *scores
-            .entry(json::string_field(hit, "record_id", "query")?.to_string())
-            .or_insert(0.0) += 1.0 / (60.0 + rank as f32 + 1.0);
-    }
-    for (rank, hit) in semantic.iter().enumerate() {
-        *scores
-            .entry(json::string_field(hit, "record_id", "query")?.to_string())
-            .or_insert(0.0) += 1.0 / (60.0 + rank as f32 + 1.0);
-    }
-    let mut ids = scores.into_iter().collect::<Vec<_>>();
-    ids.sort_by(|left, right| right.1.total_cmp(&left.1));
     let mut hits = Vec::new();
-    for (record_id, _) in ids {
-        let rows = store::query(conn, "SELECT document_json FROM records WHERE namespace_id = ?1 AND record_id = ?2 AND eligible = 1", vec![store::t(namespace_id), store::t(&record_id)]).await?;
-        if let Some(row) = rows.first()
-            && let Some(hit) = filter_hit(
-                &json::parse(store::text(row, 0)?.as_bytes())?,
-                compiled_only,
-                current_only,
-            )
-        {
+    for record_id in ranking {
+        if hits.len() >= wanted {
+            break;
+        }
+        let Some(row) = view.get(&RECORDS, &[namespace_id, &record_id])? else {
+            continue;
+        };
+        if row.integer("eligible")? != 1 {
+            continue;
+        }
+        let document = json::parse(row.str("document_json")?.as_bytes())?;
+        if let Some(hit) = filter_hit(&document, compiled_only, current_only) {
             hits.push(hit);
         }
     }
@@ -1742,27 +1567,25 @@ fn shrink_to_budget(result: &mut Value, budget: usize) -> Result<()> {
     Ok(())
 }
 
-pub async fn record_revoke(
+pub fn record_revoke(
     service: &Service,
     session: &Session,
     request_id: &str,
     payload: &Value,
 ) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "revision")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "revoke")
-        .await?;
+    let view = service.store.snapshot();
+    authorize(&view, session, &namespace_id, "revoke")?;
     let record_id = json::string_field(payload, "record_id", "revision")?.to_string();
     let expected = json::string_field(payload, "expected_revision_id", "revision")?.to_string();
-    let rows = store::query(&conn, "SELECT document_json, head_revision_id FROM records WHERE namespace_id = ?1 AND record_id = ?2 AND eligible = 1", vec![store::t(&namespace_id), store::t(&record_id)]).await?;
-    let Some(row) = rows.first() else {
-        return Err(missing("revision"));
-    };
-    if store::text(row, 1)? != expected {
+    let row = view
+        .get(&RECORDS, &[&namespace_id, &record_id])?
+        .filter(|row| row.integer("eligible").ok() == Some(1))
+        .ok_or_else(|| missing("revision"))?;
+    if row.str("head_revision_id")? != expected {
         return Err(conflict("revision", "The record head changed."));
     }
-    let mut revision = json::parse(store::text(row, 0)?.as_bytes())?;
+    let mut revision = json::parse(row.str("document_json")?.as_bytes())?;
     let number = json::require(&revision, "revision_number", "revision")?
         .as_i64()
         .unwrap_or(1)
@@ -1782,7 +1605,6 @@ pub async fn record_revoke(
         Value::from(json::string_field(payload, "reason", "revision")?),
     );
     set_field(&mut revision, "created_at", Value::from(time_utc::now()));
-    drop(conn);
     let mut batch = payload.clone();
     set_field(&mut batch, "evidence", Value::Array(vec![]));
     set_field(&mut batch, "revisions", Value::Array(vec![revision]));
@@ -1803,12 +1625,10 @@ pub async fn record_revoke(
         "record_revoke",
         &batch,
         &namespace_id,
-        false,
     )
-    .await
 }
 
-pub async fn record_generalize(
+pub fn record_generalize(
     service: &Service,
     session: &Session,
     request_id: &str,
@@ -1830,14 +1650,15 @@ pub async fn record_generalize(
             "Source and target namespaces must differ.",
         ));
     }
-    let conn = store::connect(&service.store.db).await?;
-    for action in ["read", "export", "declassify"] {
-        service.effective(&conn, session, &source, action).await?;
+    {
+        let view = service.store.snapshot();
+        for action in ["read", "export", "declassify"] {
+            authorize(&view, session, &source, action)?;
+        }
+        for action in ["write_evidence", "import", "declassify"] {
+            authorize(&view, session, &target, action)?;
+        }
     }
-    for action in ["write_evidence", "import", "declassify"] {
-        service.effective(&conn, session, &target, action).await?;
-    }
-    drop(conn);
     let evidence = json::require(payload, "evidence", "generalize")?.clone();
     let revision = json::require(payload, "revision", "generalize")?.clone();
     let source_revision =
@@ -1856,164 +1677,207 @@ pub async fn record_generalize(
         ));
     }
     let semantic = service.semantic_enabled;
-    let actor = session.principal_id.clone();
+    let actor = session.clone();
     let hash = json::canonical_hash(payload);
     let key = required_key(payload)?;
-    let deadline = store::request_deadline(service.deadline_ms);
-    let seen_scope = if source < target {
-        source.clone()
-    } else {
-        target.clone()
-    };
-    let seen_actor = actor.clone();
-    let seen_key = key.clone();
-    let seen_hash = hash.clone();
-    store::retry(&service.store.db, deadline, async move |conn: &Connection| {
-        begin_idempotent(conn, &seen_scope, &seen_actor, "record_generalize", &seen_key, &seen_hash).await
-    }, async move |conn: &Connection| {
-        let scope = if source < target { source.clone() } else { target.clone() };
-        if let Some(replayed) = begin_idempotent(conn, &scope, &actor, "record_generalize", &key, &hash).await? {
-            return Ok(replayed);
-        }
-        let source_row = store::query(conn, "SELECT document_json, body_sha256 FROM revisions JOIN records ON records.namespace_id = revisions.namespace_id AND records.head_revision_id = revisions.revision_id WHERE revisions.namespace_id = ?1 AND revisions.revision_id = ?2", vec![store::t(&source), store::t(&source_revision)]).await?;
-        if source_row.is_empty() {
-            return Err(missing("generalize"));
-        }
-        let source_hash = store::text(&source_row[0], 1)?;
-        if rendered.contains(&source_hash) {
-            return Err(invalid("generalize", "Sanitized content still contains a source digest."));
-        }
-        let mut target_batch = Value::object([
-            ("namespace_id", Value::from(target.as_str())),
-            ("policy_revision", payload.get("target_policy_revision").cloned().unwrap_or(Value::from(0))),
-            ("expected_generation_epoch", payload.get("expected_target_epoch").cloned().unwrap_or(Value::Null)),
-            ("idempotency_key", Value::from(key.as_str())),
-            ("evidence", Value::Array(vec![evidence.clone()])),
-            ("revisions", Value::Array(vec![revision.clone()])),
-            ("withdrawals", Value::Array(vec![])),
-            ("expected_heads", payload.get("expected_heads").cloned().unwrap_or(Value::Array(vec![]))),
-            ("read_set", Value::Array(vec![])),
-        ]);
-        let _ = &mut target_batch;
-        let mut receipt = write_batch(conn, session, request_id, "record_generalize_target", &target_batch, &target, semantic, false).await?;
-        let bridge_id = random_id()?;
-        let detail = Value::object([
-            ("source_namespace_id", Value::from(source.as_str())),
-            ("source_revision_id", Value::from(source_revision.as_str())),
-            ("actor", Value::from(actor.as_str())),
-            ("rationale", Value::from(rationale.as_str())),
-            ("target_receipt", receipt.clone()),
-        ]);
-        store::exec(conn, "INSERT INTO bridges (bridge_id, source_namespace_id, target_namespace_id, detail_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", vec![store::t(&bridge_id), store::t(&source), store::t(&target), store::t(&detail.canonical()), store::t(&time_utc::now())]).await?;
-        let mut publish_order = [source.clone(), target.clone()];
-        publish_order.sort();
-        for namespace in publish_order {
-            let generation = store::publish(conn, &namespace).await?;
-            if namespace == target {
-                set_field(&mut receipt, "committed_generation", Value::from(generation));
+    let payload = payload.clone();
+    let request_id = request_id.to_string();
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            let scope = if source < target {
+                source.clone()
+            } else {
+                target.clone()
+            };
+            if let Some(replayed) = begin_idempotent(
+                &*txn,
+                &scope,
+                &actor.principal_id,
+                "record_generalize",
+                &key,
+                &hash,
+            )? {
+                return Ok(replayed);
             }
-        }
-        let outer = Value::object([
-            ("schema_version", Value::from(1)),
-            ("object_type", Value::from("generalize_receipt")),
-            ("bridge_id", Value::from(bridge_id)),
-            ("target", receipt),
-        ]);
-        finish_idempotent(conn, &scope, &actor, "record_generalize", &key, &hash, &outer, &time_utc::now()).await?;
-        Ok(outer)
-    }).await
+            // The source must be the current head of its record.
+            let source_row = txn
+                .get(&REVISIONS, &[&source, &source_revision])?
+                .ok_or_else(|| missing("generalize"))?;
+            let is_head = txn
+                .get(&RECORDS, &[&source, source_row.str("record_id")?])?
+                .is_some_and(|record| {
+                    record.str("head_revision_id").ok() == Some(source_revision.as_str())
+                });
+            if !is_head {
+                return Err(missing("generalize"));
+            }
+            let document = json::parse(source_row.str("document_json")?.as_bytes())?;
+            if rendered.contains(json::string_field(&document, "body_sha256", "generalize")?) {
+                return Err(invalid(
+                    "generalize",
+                    "Sanitized content still contains a source digest.",
+                ));
+            }
+            let target_batch = Value::object([
+                ("namespace_id", Value::from(target.as_str())),
+                (
+                    "policy_revision",
+                    payload
+                        .get("target_policy_revision")
+                        .cloned()
+                        .unwrap_or(Value::from(0)),
+                ),
+                (
+                    "expected_generation_epoch",
+                    payload
+                        .get("expected_target_epoch")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                ),
+                ("idempotency_key", Value::from(key.as_str())),
+                ("evidence", Value::Array(vec![evidence])),
+                ("revisions", Value::Array(vec![revision])),
+                ("withdrawals", Value::Array(vec![])),
+                (
+                    "expected_heads",
+                    payload
+                        .get("expected_heads")
+                        .cloned()
+                        .unwrap_or(Value::Array(vec![])),
+                ),
+                ("read_set", Value::Array(vec![])),
+            ]);
+            let mut receipt = write_batch(
+                txn,
+                &actor,
+                &request_id,
+                "record_generalize_target",
+                &target_batch,
+                &target,
+                semantic,
+                false,
+            )?;
+            let bridge_id = random_id()?;
+            let detail = Value::object([
+                ("source_namespace_id", Value::from(source.as_str())),
+                ("source_revision_id", Value::from(source_revision.as_str())),
+                ("actor", Value::from(actor.principal_id.as_str())),
+                ("rationale", Value::from(rationale.as_str())),
+                ("target_receipt", receipt.clone()),
+            ]);
+            txn.insert(&Row::new(
+                &BRIDGES,
+                vec![
+                    Value::from(bridge_id.as_str()),
+                    Value::from(source.as_str()),
+                    Value::from(target.as_str()),
+                    Value::from(detail.canonical()),
+                    Value::from(time_utc::now()),
+                ],
+            ))?;
+            let mut publish_order = [source.clone(), target.clone()];
+            publish_order.sort();
+            for namespace in publish_order {
+                let generation = txn.publish(&namespace)?;
+                if namespace == target {
+                    set_field(
+                        &mut receipt,
+                        "committed_generation",
+                        Value::from(generation),
+                    );
+                }
+            }
+            let outer = Value::object([
+                ("schema_version", Value::from(1)),
+                ("object_type", Value::from("generalize_receipt")),
+                ("bridge_id", Value::from(bridge_id)),
+                ("target", receipt),
+            ]);
+            finish_idempotent(
+                txn,
+                &scope,
+                &actor.principal_id,
+                "record_generalize",
+                &key,
+                &hash,
+                &outer,
+                &time_utc::now(),
+            )?;
+            Ok(outer)
+        })
 }
 
-pub async fn operation_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
-    let namespace_id = json::string_field(payload, "namespace_id", "operation")?.to_string();
-    let operation = json::string_field(payload, "operation", "operation")?.to_string();
-    let key = json::string_field(payload, "idempotency_key", "operation")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    let rows = store::query(&conn, "SELECT request_hash, receipt_json, created_at FROM idempotency WHERE namespace_id = ?1 AND principal_id = ?2 AND operation = ?3 AND idempotency_key = ?4", vec![store::t(&namespace_id), store::t(&session.principal_id), store::t(&operation), store::t(&key)]).await?;
-    let Some(row) = rows.first() else {
-        return Ok(Value::object([
+pub fn operation_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+    let namespace_id = json::string_field(payload, "namespace_id", "operation")?;
+    let operation = json::string_field(payload, "operation", "operation")?;
+    let key = json::string_field(payload, "idempotency_key", "operation")?;
+    let status = |status: &str| {
+        Value::object([
             ("schema_version", Value::from(1)),
             ("object_type", Value::from("operation_status")),
-            ("status", Value::from("unknown")),
-        ]));
+            ("status", Value::from(status)),
+        ])
     };
-    let created = store::text(row, 2)?;
-    if time_utc::parse(&time_utc::plus_days(&created, 7)?)? < time_utc::parse(&time_utc::now())? {
-        return Ok(Value::object([
-            ("schema_version", Value::from(1)),
-            ("object_type", Value::from("operation_status")),
-            ("status", Value::from("expired")),
-        ]));
+    let Some(row) = service.store.snapshot().get(
+        &IDEMPOTENCY,
+        &[namespace_id, &session.principal_id, operation, key],
+    )?
+    else {
+        return Ok(status("unknown"));
+    };
+    let expires = time_utc::plus_days(row.str("created_at")?, 7)?;
+    if time_utc::parse(&expires)? < time_utc::parse(&time_utc::now())? {
+        return Ok(status("expired"));
     }
-    let mut receipt = json::parse(store::text(row, 1)?.as_bytes())?;
+    let mut receipt = json::parse(row.str("receipt_json")?.as_bytes())?;
     set_field(&mut receipt, "idempotent_replay", Value::Bool(true));
     Ok(receipt)
 }
 
-pub async fn lint(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+pub fn lint(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "lint")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "read")
-        .await?;
-    service
-        .effective(&conn, session, &namespace_id, "maintain")
-        .await?;
+    let view = service.store.snapshot();
+    authorize(&view, session, &namespace_id, "read")?;
+    authorize(&view, session, &namespace_id, "maintain")?;
     let mut findings = Vec::new();
-    let evidence = store::query(
-        &conn,
-        "SELECT evidence_id FROM evidence WHERE namespace_id = ?1",
-        vec![store::t(&namespace_id)],
-    )
-    .await?;
-    for row in evidence {
-        let evidence_id = store::text(&row, 0)?;
-        let cited = store::query(
-            &conn,
-            "SELECT 1 FROM citations WHERE namespace_id = ?1 AND evidence_id = ?2",
-            vec![store::t(&namespace_id), store::t(&evidence_id)],
-        )
-        .await?;
-        if cited.is_empty() {
+    for row in view.scan(&EVIDENCE, &[&namespace_id])? {
+        let evidence_id = row.text("evidence_id")?;
+        if view
+            .scan_limit(&CITATIONS, &[&namespace_id, &evidence_id], 1)?
+            .is_empty()
+        {
             findings.push(Value::object([
                 ("code", Value::from("orphan_evidence")),
                 ("evidence_id", Value::from(evidence_id)),
             ]));
         }
     }
-    let records = store::query(
-        &conn,
-        "SELECT record_id, document_json FROM records WHERE namespace_id = ?1",
-        vec![store::t(&namespace_id)],
-    )
-    .await?;
-    for row in records {
-        let document = json::parse(store::text(&row, 1)?.as_bytes())?;
+    for row in view.scan(&RECORDS, &[&namespace_id])? {
+        let document = json::parse(row.str("document_json")?.as_bytes())?;
+        let mut report = |code: &str| -> Result<()> {
+            findings.push(Value::object([
+                ("code", Value::from(code)),
+                ("record_id", Value::from(row.text("record_id")?)),
+            ]));
+            Ok(())
+        };
         if document
             .get("citations")
             .and_then(Value::as_array)
             .is_some_and(|items| items.is_empty())
         {
-            findings.push(Value::object([
-                ("code", Value::from("missing_citation")),
-                ("record_id", store::text(&row, 0).map(Value::from)?),
-            ]));
+            report("missing_citation")?;
         }
         if let Some(items) = document.get("dependencies").and_then(Value::as_array)
             && items
                 .iter()
                 .any(|item| item.get("relation").and_then(Value::as_str) == Some("contradicts"))
         {
-            findings.push(Value::object([
-                ("code", Value::from("contradiction")),
-                ("record_id", store::text(&row, 0).map(Value::from)?),
-            ]));
+            report("contradiction")?;
         }
         if freshness_of(&document).0 == "stale" {
-            findings.push(Value::object([
-                ("code", Value::from("stale")),
-                ("record_id", store::text(&row, 0).map(Value::from)?),
-            ]));
+            report("stale")?;
         }
         if findings.len() >= 100 {
             break;
@@ -2026,7 +1890,6 @@ pub async fn lint(service: &Service, session: &Session, payload: &Value) -> Resu
         ("findings", Value::Array(findings)),
     ]))
 }
-
 /// Settle queued repair jobs for one namespace.
 ///
 /// A `recompile` job records that a withdrawal made a record ineligible. The
@@ -2035,86 +1898,53 @@ pub async fn lint(service: &Service, session: &Session, payload: &Value) -> Resu
 /// stays queued and is returned as a repair obligation for an authorized
 /// agent. Nothing is marked done on the engine's own word. One run visits
 /// the 32 least-visited jobs.
-pub async fn maintain_run(
-    service: &Service,
-    session: &Session,
-    request_id: &str,
-    payload: &Value,
-) -> Result<Value> {
-    let _ = request_id;
+pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "maintain")?.to_string();
     domain::id(&namespace_id, "maintain")?;
     let actor = session.clone();
-    let deadline = store::request_deadline(service.deadline_ms);
-    store::retry(
-        &service.store.db,
-        deadline,
-        // Re-running settles the same jobs, so an uncertain commit needs no receipt.
-        async |_conn: &Connection| Ok(None),
-        async move |conn: &Connection| {
-            super::credential_live(conn, &actor).await?;
-            super::authorize(conn, &actor, &namespace_id, "maintain").await?;
-            let jobs = store::query(
-                conn,
-                "SELECT job_id, detail_json FROM jobs
-                 WHERE namespace_id = ?1 AND state = 'queued' AND kind = 'recompile'
-                 ORDER BY attempts, job_id LIMIT 32",
-                vec![store::t(&namespace_id)],
-            )
-            .await?;
-            let mut closed = 0_i64;
-            let mut pending = BTreeSet::new();
-            for row in jobs {
-                let job_id = store::text(&row, 0)?;
-                let detail = json::parse(store::text(&row, 1)?.as_bytes())?;
-                let record_id = json::string_field(&detail, "record_id", "maintain")?.to_string();
-                let record = store::query(
-                    conn,
-                    "SELECT lifecycle, eligible FROM records WHERE namespace_id = ?1 AND record_id = ?2",
-                    vec![store::t(&namespace_id), store::t(&record_id)],
-                )
-                .await?;
-                let settled = match record.first() {
-                    Some(row) => store::integer(row, 1)? == 1 || store::text(row, 0)? != "active",
-                    None => {
-                        return Err(crate::error::corrupt(
-                            "maintain",
-                            "A repair job names a record that does not exist.",
-                        ));
-                    }
-                };
-                if settled {
-                    store::exec(
-                        conn,
-                        "UPDATE jobs SET state = 'succeeded', attempts = attempts + 1
-                         WHERE namespace_id = ?1 AND job_id = ?2 AND state = 'queued'",
-                        vec![store::t(&namespace_id), store::t(&job_id)],
-                    )
-                    .await?;
-                    closed += 1;
-                } else {
-                    // Counting the visit rotates the bounded window, so a
-                    // long queue of unrepaired records cannot hide a job
-                    // that has since been settled.
-                    store::exec(
-                        conn,
-                        "UPDATE jobs SET attempts = attempts + 1
-                         WHERE namespace_id = ?1 AND job_id = ?2 AND state = 'queued'",
-                        vec![store::t(&namespace_id), store::t(&job_id)],
-                    )
-                    .await?;
-                    pending.insert(record_id);
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            credential_live(&*txn, &actor)?;
+            authorize(&*txn, &actor, &namespace_id, "maintain")?;
+            let mut jobs = Vec::new();
+            for job in txn.scan(&JOBS, &[&namespace_id])? {
+                if job.str("state")? == "queued" && job.str("kind")? == "recompile" {
+                    jobs.push((job.integer("attempts")?, job.text("job_id")?, job));
                 }
             }
+            jobs.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+            let mut closed = 0_i64;
+            let mut pending = BTreeSet::new();
+            for (attempts, _, mut job) in jobs.into_iter().take(32) {
+                let detail = json::parse(job.str("detail_json")?.as_bytes())?;
+                let record_id = json::string_field(&detail, "record_id", "maintain")?.to_string();
+                let record = txn
+                    .get(&RECORDS, &[&namespace_id, &record_id])?
+                    .ok_or_else(|| {
+                        crate::error::corrupt(
+                            "maintain",
+                            "A repair job names a record that does not exist.",
+                        )
+                    })?;
+                // Counting the visit rotates the bounded window, so a long
+                // queue of unrepaired records cannot hide a settled job.
+                job.set("attempts", Value::from(attempts + 1))?;
+                if record.integer("eligible")? == 1 || record.str("lifecycle")? != "active" {
+                    job.set("state", Value::from("succeeded"))?;
+                    closed += 1;
+                } else {
+                    pending.insert(record_id);
+                }
+                txn.put(&job)?;
+            }
             if closed > 0 {
-                store::audit(
-                    conn,
+                txn.audit(
                     Some(&namespace_id),
                     &actor.principal_id,
                     "maintain_run",
                     &format!("{{\"closed\":{closed}}}"),
-                )
-                .await?;
+                )?;
             }
             Ok(Value::object([
                 ("schema_version", Value::from(1)),
@@ -2130,102 +1960,73 @@ pub async fn maintain_run(
                 ),
                 ("rewritten_records", Value::from(0)),
             ]))
-        },
-    )
-    .await
+        })
 }
 
-pub async fn bundle_export(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+pub fn bundle_export(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "export")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "read")
-        .await?;
-    service
-        .effective(&conn, session, &namespace_id, "export")
-        .await?;
+    let view = service.store.snapshot();
+    authorize(&view, session, &namespace_id, "read")?;
+    authorize(&view, session, &namespace_id, "export")?;
     let destination =
         Path::new(json::string_field(payload, "destination", "export")?).to_path_buf();
     if !destination.is_absolute() {
         return Err(invalid("export", "destination must be absolute."));
     }
     platform::reject_reparse(&destination)?;
-    let row = namespace_row(&conn, &namespace_id).await?;
-    let evidence = load_documents(&conn, "SELECT body, body_sha256, classification, media_type, source_json, encoding, created_at, evidence_id, withdrawn FROM evidence WHERE namespace_id = ?1", &namespace_id, true).await?;
-    let revisions = load_raw(
-        &conn,
-        "SELECT document_json FROM revisions WHERE namespace_id = ?1",
-        &namespace_id,
-    )
-    .await?;
-    let heads = store::query(
-        &conn,
-        "SELECT record_id, head_revision_id FROM records WHERE namespace_id = ?1",
-        vec![store::t(&namespace_id)],
-    )
-    .await?;
-    let withdrawals = store::query(&conn, "SELECT evidence_id, event_id, body_sha256, reason, recorded_at FROM withdrawals WHERE namespace_id = ?1", vec![store::t(&namespace_id)]).await?;
+    let namespace = namespace_row(&view, &namespace_id)?;
+    let mut evidence = Vec::new();
+    for row in view.scan(&EVIDENCE, &[&namespace_id])? {
+        evidence.push(Value::object([
+            ("schema_version", Value::from(1)),
+            ("object_type", Value::from("evidence")),
+            ("namespace_id", Value::from(namespace_id.as_str())),
+            ("evidence_id", Value::from(row.text("evidence_id")?)),
+            ("classification", Value::from(row.text("classification")?)),
+            ("body", Value::from(row.text("body")?)),
+            ("body_sha256", Value::from(row.text("body_sha256")?)),
+            ("media_type", Value::from(row.text("media_type")?)),
+            ("source", json::parse(row.str("source_json")?.as_bytes())?),
+            ("created_at", Value::from(row.text("created_at")?)),
+            ("encoding", Value::from(row.text("encoding")?)),
+        ]));
+    }
+    let mut revisions = Vec::new();
+    for row in view.scan(&REVISIONS, &[&namespace_id])? {
+        revisions.push(json::parse(row.str("document_json")?.as_bytes())?);
+    }
+    let mut heads = Vec::new();
+    for row in view.scan(&RECORDS, &[&namespace_id])? {
+        heads.push(Value::object([
+            ("record_id", Value::from(row.text("record_id")?)),
+            ("revision_id", Value::from(row.text("head_revision_id")?)),
+        ]));
+    }
+    let mut withdrawals = Vec::new();
+    for row in view.scan(&WITHDRAWALS, &[&namespace_id])? {
+        withdrawals.push(Value::object([
+            ("evidence_id", Value::from(row.text("evidence_id")?)),
+            ("event_id", Value::from(row.text("event_id")?)),
+            ("body_sha256", Value::from(row.text("body_sha256")?)),
+            ("reason", Value::from(row.text("reason")?)),
+            ("recorded_at", Value::from(row.text("recorded_at")?)),
+        ]));
+    }
+    let epoch = namespace.text("epoch")?;
     let bundle = Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("knowledge_bundle")),
         ("namespace_id", Value::from(namespace_id.as_str())),
-        ("snapshot_generation", Value::from(store::integer(&row, 2)?)),
+        (
+            "snapshot_generation",
+            Value::from(namespace.integer("generation")?),
+        ),
         ("exported_at", Value::from(time_utc::now())),
         ("evidence", Value::Array(evidence)),
         ("revisions", Value::Array(revisions)),
-        (
-            "heads",
-            Value::Array(
-                heads
-                    .iter()
-                    .map(|item| {
-                        Value::object([
-                            (
-                                "record_id",
-                                Value::from(store::text(item, 0).unwrap_or_default()),
-                            ),
-                            (
-                                "revision_id",
-                                Value::from(store::text(item, 1).unwrap_or_default()),
-                            ),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        (
-            "withdrawals",
-            Value::Array(
-                withdrawals
-                    .iter()
-                    .map(|item| {
-                        Value::object([
-                            (
-                                "evidence_id",
-                                Value::from(store::text(item, 0).unwrap_or_default()),
-                            ),
-                            (
-                                "event_id",
-                                Value::from(store::text(item, 1).unwrap_or_default()),
-                            ),
-                            (
-                                "body_sha256",
-                                Value::from(store::text(item, 2).unwrap_or_default()),
-                            ),
-                            (
-                                "reason",
-                                Value::from(store::text(item, 3).unwrap_or_default()),
-                            ),
-                            (
-                                "recorded_at",
-                                Value::from(store::text(item, 4).unwrap_or_default()),
-                            ),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        ("generation_epoch", Value::from(store::text(&row, 0)?)),
+        ("heads", Value::Array(heads)),
+        ("withdrawals", Value::Array(withdrawals)),
+        ("generation_epoch", Value::from(epoch.as_str())),
     ]);
     write_exclusive(&destination, &bundle)?;
     Ok(Value::object([
@@ -2236,55 +2037,19 @@ pub async fn bundle_export(service: &Service, session: &Session, payload: &Value
             Value::from(destination.to_string_lossy().as_ref()),
         ),
         ("content_sha256", Value::from(json::canonical_hash(&bundle))),
-        ("generation_epoch", Value::from(store::text(&row, 0)?)),
+        ("generation_epoch", Value::from(epoch)),
     ]))
 }
 
-async fn load_raw(conn: &Connection, statement: &str, namespace_id: &str) -> Result<Vec<Value>> {
-    let rows = store::query(conn, statement, vec![store::t(namespace_id)]).await?;
-    rows.iter()
-        .map(|row| json::parse(store::text(row, 0)?.as_bytes()))
-        .collect()
-}
-
-async fn load_documents(
-    conn: &Connection,
-    _statement: &str,
-    namespace_id: &str,
-    _flag: bool,
-) -> Result<Vec<Value>> {
-    let rows = store::query(conn, "SELECT evidence_id, classification, body, body_sha256, media_type, source_json, encoding, created_at FROM evidence WHERE namespace_id = ?1", vec![store::t(namespace_id)]).await?;
-    let mut out = Vec::new();
-    for row in rows {
-        let source = json::parse(store::text(&row, 5)?.as_bytes())?;
-        out.push(Value::object([
-            ("schema_version", Value::from(1)),
-            ("object_type", Value::from("evidence")),
-            ("namespace_id", Value::from(namespace_id)),
-            ("evidence_id", Value::from(store::text(&row, 0)?)),
-            ("classification", Value::from(store::text(&row, 1)?)),
-            ("body", Value::from(store::text(&row, 2)?)),
-            ("body_sha256", Value::from(store::text(&row, 3)?)),
-            ("media_type", Value::from(store::text(&row, 4)?)),
-            ("source", source),
-            ("created_at", Value::from(store::text(&row, 7)?)),
-            ("encoding", Value::from(store::text(&row, 6)?)),
-        ]));
-    }
-    Ok(out)
-}
-
-pub async fn bundle_import(
+pub fn bundle_import(
     service: &Service,
     session: &Session,
     request_id: &str,
     payload: &Value,
 ) -> Result<Value> {
     let namespace_id = json::string_field(payload, "namespace_id", "import")?.to_string();
-    let conn = store::connect(&service.store.db).await?;
-    service
-        .effective(&conn, session, &namespace_id, "import")
-        .await?;
+    let view = service.store.snapshot();
+    authorize(&view, session, &namespace_id, "import")?;
     let path = Path::new(json::string_field(payload, "bundle_path", "import")?).to_path_buf();
     platform::reject_reparse(&path)?;
     let bundle =
@@ -2292,27 +2057,15 @@ pub async fn bundle_import(
     if json::string_field(&bundle, "object_type", "import")? != "knowledge_bundle" {
         return Err(invalid("import", "Import input is not a knowledge bundle."));
     }
-    let existing = store::query(
-        &conn,
-        "SELECT count(*) FROM evidence WHERE namespace_id = ?1",
-        vec![store::t(&namespace_id)],
-    )
-    .await?;
-    let records = store::query(
-        &conn,
-        "SELECT count(*) FROM records WHERE namespace_id = ?1",
-        vec![store::t(&namespace_id)],
-    )
-    .await?;
-    if store::integer(existing.first().unwrap(), 0)? != 0
-        || store::integer(records.first().unwrap(), 0)? != 0
+    if !view.scan_limit(&EVIDENCE, &[&namespace_id], 1)?.is_empty()
+        || !view.scan_limit(&RECORDS, &[&namespace_id], 1)?.is_empty()
     {
         return Err(conflict(
             "import",
             "Import destination is not an empty namespace.",
         ));
     }
-    drop(conn);
+    drop(view);
     let mut map = BTreeMap::new();
     let mut evidence = Vec::new();
     for item in array_field(&bundle, "evidence", "import")? {
@@ -2344,7 +2097,7 @@ pub async fn bundle_import(
         );
         revisions.push(cloned);
     }
-    let mut batch = Value::object([
+    let batch = Value::object([
         ("namespace_id", Value::from(namespace_id.as_str())),
         (
             "policy_revision",
@@ -2373,7 +2126,6 @@ pub async fn bundle_import(
         ("expected_heads", Value::Array(vec![])),
         ("read_set", Value::Array(vec![])),
     ]);
-    let _ = request_id;
     apply_batch(
         service,
         session,
@@ -2381,17 +2133,16 @@ pub async fn bundle_import(
         "bundle_import",
         &batch,
         &namespace_id,
-        false,
     )
-    .await
     .map(|mut receipt| {
         set_field(&mut receipt, "object_type", Value::from("import_receipt"));
-        let _ = &mut batch;
         receipt
     })
 }
 
-pub async fn backup_create(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+/// Write every canonical table from one snapshot. Derived index entries are
+/// left out and rebuilt on restore.
+pub fn backup_create(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     service.require_admin(session)?;
     let destination =
         Path::new(json::string_field(payload, "destination", "backup")?).to_path_buf();
@@ -2399,29 +2150,19 @@ pub async fn backup_create(service: &Service, session: &Session, payload: &Value
         return Err(invalid("backup", "destination must be absolute."));
     }
     platform::reject_reparse(&destination)?;
-    let conn = store::connect(&service.store.db).await?;
-    let content = Value::object([
-        ("meta", dump_table(&conn, "SELECT key, value FROM meta", &["key", "value"]).await?),
-        ("namespaces", dump_table(&conn, "SELECT namespace_id, epoch, policy_revision, generation, default_classification, policy_json, active_records, created_at FROM namespaces", &["namespace_id", "epoch", "policy_revision", "generation", "default_classification", "policy_json", "active_records", "created_at"]).await?),
-        ("credentials", dump_table(&conn, "SELECT credential_id, principal_id, token_hash, namespace_id, actions_json, owner_admin, expires_at, revoked_at, created_at FROM credentials", &["credential_id", "principal_id", "token_hash", "namespace_id", "actions_json", "owner_admin", "expires_at", "revoked_at", "created_at"]).await?),
-        ("evidence", dump_table(&conn, "SELECT namespace_id, evidence_id, classification, body, body_sha256, media_type, source_json, encoding, created_at, content_sha, withdrawn FROM evidence", &["namespace_id", "evidence_id", "classification", "body", "body_sha256", "media_type", "source_json", "encoding", "created_at", "content_sha", "withdrawn"]).await?),
-        ("revisions", dump_table(&conn, "SELECT namespace_id, revision_id, record_id, revision_number, document_json FROM revisions", &["namespace_id", "revision_id", "record_id", "revision_number", "document_json"]).await?),
-        ("records", dump_table(&conn, "SELECT namespace_id, record_id, key, head_revision_id, head_number, lifecycle, document_json, eligible FROM records", &["namespace_id", "record_id", "key", "head_revision_id", "head_number", "lifecycle", "document_json", "eligible"]).await?),
-        ("withdrawals", dump_table(&conn, "SELECT namespace_id, event_id, evidence_id, body_sha256, reason, recorded_at FROM withdrawals", &["namespace_id", "event_id", "evidence_id", "body_sha256", "reason", "recorded_at"]).await?),
-        ("idempotency", dump_table(&conn, "SELECT namespace_id, principal_id, operation, idempotency_key, request_hash, receipt_json, created_at FROM idempotency", &["namespace_id", "principal_id", "operation", "idempotency_key", "request_hash", "receipt_json", "created_at"]).await?),
-        ("jobs", dump_table(&conn, "SELECT namespace_id, job_id, kind, state, attempts, detail_json FROM jobs", &["namespace_id", "job_id", "kind", "state", "attempts", "detail_json"]).await?),
-        ("plans", dump_table(&conn, "SELECT namespace_id, plan_id, principal_id, manifest_json, created_at, consumed FROM plans", &["namespace_id", "plan_id", "principal_id", "manifest_json", "created_at", "consumed"]).await?),
-        ("bridges", dump_table(&conn, "SELECT bridge_id, source_namespace_id, target_namespace_id, detail_json, created_at FROM bridges", &["bridge_id", "source_namespace_id", "target_namespace_id", "detail_json", "created_at"]).await?),
-        ("audit_log", dump_table(&conn, "SELECT audit_id, namespace_id, at, actor, action, detail_json FROM audit_log", &["audit_id", "namespace_id", "at", "actor", "action", "detail_json"]).await?),
-    ]);
+    let view = service.store.snapshot();
+    let mut tables = Vec::new();
+    for table in store::BACKUP_TABLES {
+        let rows = view.scan(table, &[])?.iter().map(Row::to_object).collect();
+        tables.push((table.name.to_string(), Value::Array(rows)));
+    }
+    let content = Value::Object(tables);
+    let content_sha256 = json::canonical_hash(&content);
     let document = Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("admin_backup")),
         ("schema_sql_version", Value::from(1)),
-        (
-            "content_sha256",
-            Value::from(json::canonical_hash(&content)),
-        ),
+        ("content_sha256", Value::from(content_sha256.as_str())),
         ("content", content),
     ]);
     write_exclusive(&destination, &document)?;
@@ -2432,15 +2173,9 @@ pub async fn backup_create(service: &Service, session: &Session, payload: &Value
             "destination",
             Value::from(destination.to_string_lossy().as_ref()),
         ),
-        (
-            "content_sha256",
-            Value::from(json::canonical_hash(
-                document.get("content").unwrap_or(&Value::Null),
-            )),
-        ),
+        ("content_sha256", Value::from(content_sha256)),
     ]))
 }
-
 pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) -> Result<Value> {
     platform::reject_reparse(backup_path)?;
     let token_hash = crypto::token_hash(token)?;
@@ -2478,26 +2213,20 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
         ));
     }
     let semantic = config.semantic_enabled;
-    let store = Store::create(&database).await?;
-    let deadline = store::request_deadline(config.deadline_ms);
-    store::retry(&store.db, deadline, async move |conn: &Connection| {
-        Ok(store::meta(conn, "instance_id").await?.map(|_| ()))
-    }, async move |conn: &Connection| {
-        restore_table(conn, content, "meta", "INSERT INTO meta (key, value) VALUES (?1, ?2)", &["key", "value"]).await?;
-        restore_table(conn, content, "namespaces", "INSERT INTO namespaces (namespace_id, epoch, policy_revision, generation, default_classification, policy_json, active_records, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", &["namespace_id", "epoch", "policy_revision", "generation", "default_classification", "policy_json", "active_records", "created_at"]).await?;
-        restore_table(conn, content, "credentials", "INSERT INTO credentials (credential_id, principal_id, token_hash, namespace_id, actions_json, owner_admin, expires_at, revoked_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", &["credential_id", "principal_id", "token_hash", "namespace_id", "actions_json", "owner_admin", "expires_at", "revoked_at", "created_at"]).await?;
-        restore_table(conn, content, "evidence", "INSERT INTO evidence (namespace_id, evidence_id, classification, body, body_sha256, media_type, source_json, encoding, created_at, content_sha, withdrawn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", &["namespace_id", "evidence_id", "classification", "body", "body_sha256", "media_type", "source_json", "encoding", "created_at", "content_sha", "withdrawn"]).await?;
-        restore_table(conn, content, "revisions", "INSERT INTO revisions (namespace_id, revision_id, record_id, revision_number, document_json) VALUES (?1, ?2, ?3, ?4, ?5)", &["namespace_id", "revision_id", "record_id", "revision_number", "document_json"]).await?;
-        restore_table(conn, content, "records", "INSERT INTO records (namespace_id, record_id, key, head_revision_id, head_number, lifecycle, document_json, eligible) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", &["namespace_id", "record_id", "key", "head_revision_id", "head_number", "lifecycle", "document_json", "eligible"]).await?;
-        restore_table(conn, content, "withdrawals", "INSERT INTO withdrawals (namespace_id, event_id, evidence_id, body_sha256, reason, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", &["namespace_id", "event_id", "evidence_id", "body_sha256", "reason", "recorded_at"]).await?;
-        restore_table(conn, content, "idempotency", "INSERT INTO idempotency (namespace_id, principal_id, operation, idempotency_key, request_hash, receipt_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", &["namespace_id", "principal_id", "operation", "idempotency_key", "request_hash", "receipt_json", "created_at"]).await?;
-        restore_table(conn, content, "jobs", "INSERT INTO jobs (namespace_id, job_id, kind, state, attempts, detail_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", &["namespace_id", "job_id", "kind", "state", "attempts", "detail_json"]).await?;
-        restore_table(conn, content, "plans", "INSERT INTO plans (namespace_id, plan_id, principal_id, manifest_json, created_at, consumed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", &["namespace_id", "plan_id", "principal_id", "manifest_json", "created_at", "consumed"]).await?;
-        restore_table(conn, content, "bridges", "INSERT INTO bridges (bridge_id, source_namespace_id, target_namespace_id, detail_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", &["bridge_id", "source_namespace_id", "target_namespace_id", "detail_json", "created_at"]).await?;
-        restore_table(conn, content, "audit_log", "INSERT INTO audit_log (audit_id, namespace_id, at, actor, action, detail_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", &["audit_id", "namespace_id", "at", "actor", "action", "detail_json"]).await?;
-        rebuild_indexes(conn, semantic).await?;
-        Ok(())
-    }).await?;
+    let store = Store::create(&database)?;
+    let content = content.clone();
+    store.write(store::request_deadline(config.deadline_ms), move |txn| {
+        for table in store::BACKUP_TABLES {
+            for object in content
+                .get(table.name)
+                .and_then(Value::as_array)
+                .unwrap_or(&[])
+            {
+                txn.put(&Row::from_object(table, object))?;
+            }
+        }
+        rebuild_indexes(txn, semantic)
+    })?;
     Ok(Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("restore_receipt")),
@@ -2505,14 +2234,8 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
     ]))
 }
 
-pub async fn schema_migrate(
-    service: &Service,
-    session: &Session,
-    request_id: &str,
-    payload: &Value,
-) -> Result<Value> {
+pub fn schema_migrate(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     service.require_admin(session)?;
-    let _ = request_id;
     let source = json::require(payload, "source_version", "migrate")?
         .as_i64()
         .ok_or_else(|| invalid("migrate", "source_version must be an integer."))?;
@@ -2534,15 +2257,12 @@ pub async fn schema_migrate(
             "Migration backup failed its digest check.",
         ));
     }
-    let conn = store::connect(&service.store.db).await?;
-    store::audit(
-        &conn,
-        None,
-        &session.principal_id,
-        "schema_migrate",
-        "{\"change\":false}",
-    )
-    .await?;
+    let actor = session.principal_id.clone();
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            txn.audit(None, &actor, "schema_migrate", "{\"change\":false}")
+        })?;
     Ok(Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("migrate_receipt")),
@@ -2552,14 +2272,14 @@ pub async fn schema_migrate(
     ]))
 }
 
-pub async fn rag_context(
+pub fn rag_context(
     service: &Service,
     session: &Session,
     request_id: &str,
     payload: &Value,
 ) -> Result<Value> {
     let query_payload = json::require(payload, "query", "rag")?;
-    let result = query(service, session, request_id, query_payload).await?;
+    let result = query(service, session, request_id, query_payload)?;
     let hits = result.get("hits").cloned().unwrap_or(Value::Array(vec![]));
     Ok(Value::object([
         ("schema_version", Value::from(1)),
@@ -2574,19 +2294,12 @@ pub async fn rag_context(
     ]))
 }
 
-async fn rebuild_indexes(conn: &Connection, semantic: bool) -> Result<()> {
-    let rows = store::query(
-        conn,
-        "SELECT namespace_id, record_id, head_revision_id, document_json, eligible FROM records",
-        vec![],
-    )
-    .await?;
-    for row in rows {
-        let namespace_id = store::text(&row, 0)?;
-        let record_id = store::text(&row, 1)?;
-        let revision_id = store::text(&row, 2)?;
-        let document = json::parse(store::text(&row, 3)?.as_bytes())?;
-        let eligible = store::integer(&row, 4)? == 1;
+fn rebuild_indexes(txn: &mut WriteTxn<'_>, semantic: bool) -> Result<()> {
+    for row in txn.scan(&RECORDS, &[])? {
+        let namespace_id = row.text("namespace_id")?;
+        let record_id = row.text("record_id")?;
+        let document = json::parse(row.str("document_json")?.as_bytes())?;
+        let eligible = row.integer("eligible")? == 1;
         let key = json::string_field(&document, "key", "restore")?;
         let title = json::string_field(&document, "title", "restore")?;
         let body = json::string_field(&document, "body", "restore")?;
@@ -2599,71 +2312,14 @@ async fn rebuild_indexes(conn: &Connection, semantic: bool) -> Result<()> {
                 }
             }
         }
-        store::replace_citations(conn, &namespace_id, &record_id, &evidence_ids).await?;
-        store::replace_postings(
-            conn,
-            &namespace_id,
-            &record_id,
-            &revision_id,
-            &indexed,
-            eligible,
-        )
-        .await?;
+        txn.replace_citations(&namespace_id, &record_id, &evidence_ids)?;
+        txn.replace_postings(&namespace_id, &record_id, &indexed, eligible)?;
         if semantic && eligible {
-            write_vector(conn, &namespace_id, &record_id, &revision_id, &indexed).await?;
+            write_vector(txn, &namespace_id, &record_id, &indexed)?;
         }
     }
     Ok(())
 }
-
-async fn dump_table(conn: &Connection, statement: &str, columns: &[&str]) -> Result<Value> {
-    let rows = store::query(conn, statement, vec![]).await?;
-    let mut out = Vec::new();
-    for row in rows {
-        let mut fields = Vec::new();
-        for (index, column) in columns.iter().enumerate() {
-            fields.push(((*column).to_string(), sql_to_json(row.get(index))));
-        }
-        out.push(Value::Object(fields));
-    }
-    Ok(Value::Array(out))
-}
-
-fn sql_to_json(value: Option<&SqlValue>) -> Value {
-    match value {
-        Some(SqlValue::Text(text)) => Value::from(text.as_str()),
-        Some(SqlValue::Integer(number)) => Value::from(*number),
-        Some(SqlValue::Null) | None => Value::Null,
-        Some(SqlValue::Blob(bytes)) => Value::from(crypto::encode_base64(bytes)),
-        Some(SqlValue::Real(_)) => Value::Null,
-    }
-}
-
-async fn restore_table(
-    conn: &Connection,
-    content: &Value,
-    name: &str,
-    statement: &str,
-    columns: &[&str],
-) -> Result<()> {
-    let Some(rows) = content.get(name).and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for row in rows {
-        let mut params = Vec::new();
-        for column in columns {
-            params.push(match row.get(column) {
-                Some(Value::String(text)) => SqlValue::Text(text.clone()),
-                Some(Value::Number(number)) => SqlValue::Integer(*number),
-                Some(Value::Bool(value)) => SqlValue::Integer(i64::from(*value)),
-                _ => SqlValue::Null,
-            });
-        }
-        store::exec(conn, statement, params).await?;
-    }
-    Ok(())
-}
-
 fn write_exclusive(path: &Path, value: &Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         platform::reject_reparse(parent)?;
@@ -2680,33 +2336,21 @@ fn write_exclusive(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn namespace_row(conn: &Connection, namespace_id: &str) -> Result<Vec<SqlValue>> {
-    let rows = store::query(
-        conn,
-        "SELECT epoch, policy_revision, generation FROM namespaces WHERE namespace_id = ?1",
-        vec![store::t(namespace_id)],
-    )
-    .await?;
-    rows.into_iter().next().ok_or_else(|| missing("namespace"))
+fn namespace_row(view: &dyn Reader, namespace_id: &str) -> Result<Row> {
+    view.get(&NAMESPACES, &[namespace_id])?
+        .ok_or_else(|| missing("namespace"))
 }
 
-async fn ensure_read_set(conn: &Connection, namespace_id: &str, batch: &Value) -> Result<()> {
+fn ensure_read_set(view: &dyn Reader, namespace_id: &str, batch: &Value) -> Result<()> {
+    let head = |record_id: &str| -> Result<Option<String>> {
+        view.get(&RECORDS, &[namespace_id, record_id])?
+            .map(|row| row.text("head_revision_id"))
+            .transpose()
+    };
     for item in array_field(batch, "read_set", "commit")? {
         let record_id = json::string_field(item, "record_id", "commit")?;
         let revision_id = json::string_field(item, "revision_id", "commit")?;
-        let rows = store::query(
-            conn,
-            "SELECT head_revision_id FROM records WHERE namespace_id = ?1 AND record_id = ?2",
-            vec![store::t(namespace_id), store::t(record_id)],
-        )
-        .await?;
-        if rows
-            .first()
-            .map(|row| store::text(row, 0))
-            .transpose()?
-            .as_deref()
-            != Some(revision_id)
-        {
+        if head(record_id)?.as_deref() != Some(revision_id) {
             return Err(conflict("commit", "The read set is no longer current."));
         }
     }
@@ -2717,50 +2361,42 @@ async fn ensure_read_set(conn: &Connection, namespace_id: &str, batch: &Value) -
             Value::String(value) => Some(value.as_str()),
             _ => return Err(invalid("commit", "expected head is invalid.")),
         };
-        let rows = store::query(
-            conn,
-            "SELECT head_revision_id FROM records WHERE namespace_id = ?1 AND record_id = ?2",
-            vec![store::t(namespace_id), store::t(record_id)],
-        )
-        .await?;
-        let actual = rows.first().map(|row| store::text(row, 0)).transpose()?;
-        if actual.as_deref() != expected {
+        if head(record_id)?.as_deref() != expected {
             return Err(conflict("commit", "An expected record head changed."));
         }
     }
     Ok(())
 }
 
-async fn begin_idempotent(
-    conn: &Connection,
+fn begin_idempotent(
+    view: &dyn Reader,
     namespace_id: &str,
     principal: &str,
     operation: &str,
     key: &str,
     hash: &str,
 ) -> Result<Option<Value>> {
-    let rows = store::query(conn, "SELECT request_hash, receipt_json, created_at FROM idempotency WHERE namespace_id = ?1 AND principal_id = ?2 AND operation = ?3 AND idempotency_key = ?4", vec![store::t(namespace_id), store::t(principal), store::t(operation), store::t(key)]).await?;
-    let Some(row) = rows.first() else {
+    let Some(row) = view.get(&IDEMPOTENCY, &[namespace_id, principal, operation, key])? else {
         return Ok(None);
     };
-    let created = store::text(row, 2)?;
-    if time_utc::parse(&time_utc::plus_days(&created, 7)?)? < time_utc::parse(&time_utc::now())? {
+    let expires = time_utc::plus_days(row.str("created_at")?, 7)?;
+    if time_utc::parse(&expires)? < time_utc::parse(&time_utc::now())? {
         return Err(conflict("idempotency", "The idempotency key has expired."));
     }
-    if store::text(row, 0)? != hash {
+    if row.str("request_hash")? != hash {
         return Err(conflict(
             "idempotency",
             "The idempotency key was used with different content.",
         ));
     }
-    let mut receipt = json::parse(store::text(row, 1)?.as_bytes())?;
+    let mut receipt = json::parse(row.str("receipt_json")?.as_bytes())?;
     set_field(&mut receipt, "idempotent_replay", Value::Bool(true));
     Ok(Some(receipt))
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn finish_idempotent(
-    conn: &Connection,
+fn finish_idempotent(
+    txn: &mut WriteTxn<'_>,
     namespace_id: &str,
     principal: &str,
     operation: &str,
@@ -2769,10 +2405,19 @@ async fn finish_idempotent(
     receipt: &Value,
     created: &str,
 ) -> Result<()> {
-    store::exec(conn, "INSERT INTO idempotency (namespace_id, principal_id, operation, idempotency_key, request_hash, receipt_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", vec![store::t(namespace_id), store::t(principal), store::t(operation), store::t(key), store::t(hash), store::t(&receipt.canonical()), store::t(created)]).await?;
-    Ok(())
+    txn.insert(&Row::new(
+        &IDEMPOTENCY,
+        vec![
+            Value::from(namespace_id),
+            Value::from(principal),
+            Value::from(operation),
+            Value::from(key),
+            Value::from(hash),
+            Value::from(receipt.canonical()),
+            Value::from(created),
+        ],
+    ))
 }
-
 fn required_key(payload: &Value) -> Result<String> {
     let key = json::string_field(payload, "idempotency_key", "idempotency")?.to_string();
     domain::id(&key, "idempotency")?;

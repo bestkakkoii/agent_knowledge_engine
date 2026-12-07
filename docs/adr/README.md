@@ -2,4 +2,4 @@
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0001](0001-production-storage.md) | Production storage is Turso MVCC | Provisional |
+| [0001](0001-production-storage.md) | Production storage is a log-structured store with group commit | Accepted for implementation |

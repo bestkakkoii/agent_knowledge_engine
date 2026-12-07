@@ -1,548 +1,1094 @@
-//! Turso MVCC store. Lexical postings commit in the same transaction as
-//! the canonical rows, so the production index does not need an outbox.
+//! Log-structured store with one writer and group commit.
+//!
+//! On the target hosts a durable commit of scattered B-tree pages costs
+//! about 0.15 ms per page, and one sequential journal append costs about
+//! 3 ms whatever its size. A page-oriented engine therefore paid 10 to 20 ms
+//! per write and collapsed under concurrent writers. Here every mutation is
+//! a job on one writer thread. The thread runs all queued jobs against an
+//! in-memory overlay, appends their combined changes to the journal once,
+//! syncs once, and then answers all of them. Writers never conflict and
+//! never retry. Readers use snapshots and never wait for the writer.
 
 use crate::analyzer;
 use crate::crypto;
-use crate::error::{self, Result, map_db, unavailable};
+use crate::error::{self, Result, corrupt, unavailable};
+use crate::json::{self, Value};
 use crate::time_utc;
-use std::collections::BTreeMap;
-use std::path::Path;
+use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable};
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use turso::transaction::{DropBehavior, TransactionBehavior};
-use turso::{Builder, Connection, Database, Value};
 
-/// Spin guard. The request deadline is the latency bound.
-///
-/// Eight concurrent writers on one namespace generation row exhausted 8
-/// attempts before a 30s deadline: 716 of 1000 commits, 284 missing, 0
-/// duplicates. A per-attempt success chance near 1/8 leaves about
-/// `(7/8)^8` of requests unfinished. 64 covers that measured tail.
-const MAX_ATTEMPTS: u32 = 64;
+/// Most jobs one journal append may carry.
+const MAX_GROUP: usize = 256;
+const CACHE_BYTES: u64 = 32 * 1024 * 1024;
+const JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
 
 pub fn request_deadline(deadline_ms: i64) -> Instant {
     Instant::now() + Duration::from_millis(u64::try_from(deadline_ms.max(1)).unwrap_or(30_000))
 }
 
-pub const SCHEMA: &str = "
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE namespaces (
-  namespace_id TEXT PRIMARY KEY,
-  epoch TEXT NOT NULL,
-  policy_revision INTEGER NOT NULL,
-  generation INTEGER NOT NULL,
-  default_classification TEXT NOT NULL,
-  policy_json TEXT NOT NULL,
-  active_records INTEGER NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE credentials (
-  credential_id TEXT PRIMARY KEY,
-  principal_id TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE,
-  namespace_id TEXT,
-  actions_json TEXT NOT NULL,
-  owner_admin INTEGER NOT NULL,
-  expires_at TEXT NOT NULL,
-  revoked_at TEXT,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE evidence (
-  namespace_id TEXT NOT NULL,
-  evidence_id TEXT NOT NULL,
-  classification TEXT NOT NULL,
-  body TEXT NOT NULL,
-  body_sha256 TEXT NOT NULL,
-  media_type TEXT NOT NULL,
-  source_json TEXT NOT NULL,
-  encoding TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  content_sha TEXT NOT NULL,
-  withdrawn INTEGER NOT NULL,
-  PRIMARY KEY (namespace_id, evidence_id)
-);
-CREATE TABLE withdrawals (
-  namespace_id TEXT NOT NULL,
-  event_id TEXT NOT NULL,
-  evidence_id TEXT NOT NULL,
-  body_sha256 TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  recorded_at TEXT NOT NULL,
-  PRIMARY KEY (namespace_id, event_id)
-);
-CREATE TABLE records (
-  namespace_id TEXT NOT NULL,
-  record_id TEXT NOT NULL,
-  key TEXT NOT NULL,
-  head_revision_id TEXT NOT NULL,
-  head_number INTEGER NOT NULL,
-  lifecycle TEXT NOT NULL,
-  document_json TEXT NOT NULL,
-  eligible INTEGER NOT NULL,
-  PRIMARY KEY (namespace_id, record_id)
-);
-CREATE UNIQUE INDEX records_key ON records (namespace_id, key);
-CREATE TABLE revisions (
-  namespace_id TEXT NOT NULL,
-  revision_id TEXT NOT NULL,
-  record_id TEXT NOT NULL,
-  revision_number INTEGER NOT NULL,
-  document_json TEXT NOT NULL,
-  PRIMARY KEY (namespace_id, revision_id)
-);
-CREATE TABLE citations (
-  namespace_id TEXT NOT NULL,
-  evidence_id TEXT NOT NULL,
-  record_id TEXT NOT NULL,
-  PRIMARY KEY (namespace_id, evidence_id, record_id)
-);
-CREATE TABLE postings (
-  namespace_id TEXT NOT NULL,
-  term TEXT NOT NULL,
-  record_id TEXT NOT NULL,
-  revision_id TEXT NOT NULL,
-  tf INTEGER NOT NULL,
-  PRIMARY KEY (namespace_id, term, record_id)
-);
-CREATE TABLE term_df (
-  namespace_id TEXT NOT NULL,
-  term TEXT NOT NULL,
-  df INTEGER NOT NULL,
-  PRIMARY KEY (namespace_id, term)
-);
-CREATE TABLE vectors (
-  namespace_id TEXT NOT NULL,
-  record_id TEXT NOT NULL,
-  revision_id TEXT NOT NULL,
-  vector BLOB NOT NULL,
-  PRIMARY KEY (namespace_id, record_id)
-);
-CREATE TABLE idempotency (
-  namespace_id TEXT NOT NULL,
-  principal_id TEXT NOT NULL,
-  operation TEXT NOT NULL,
-  idempotency_key TEXT NOT NULL,
-  request_hash TEXT NOT NULL,
-  receipt_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (namespace_id, principal_id, operation, idempotency_key)
-);
-CREATE TABLE plans (
-  namespace_id TEXT NOT NULL,
-  plan_id TEXT NOT NULL,
-  principal_id TEXT NOT NULL,
-  manifest_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  consumed INTEGER NOT NULL,
-  PRIMARY KEY (namespace_id, plan_id)
-);
-CREATE TABLE jobs (
-  namespace_id TEXT NOT NULL,
-  job_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  state TEXT NOT NULL,
-  attempts INTEGER NOT NULL,
-  detail_json TEXT NOT NULL,
-  PRIMARY KEY (namespace_id, job_id)
-);
-CREATE TABLE audit_log (
-  audit_id TEXT PRIMARY KEY,
-  namespace_id TEXT,
-  at TEXT NOT NULL,
-  actor TEXT NOT NULL,
-  action TEXT NOT NULL,
-  detail_json TEXT NOT NULL
-);
-CREATE TABLE bridges (
-  bridge_id TEXT PRIMARY KEY,
-  source_namespace_id TEXT NOT NULL,
-  target_namespace_id TEXT NOT NULL,
-  detail_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-";
-
-#[derive(Clone)]
-pub struct Store {
-    pub db: Database,
-    pub semantic_enabled: bool,
+pub fn database_path(root: &Path) -> PathBuf {
+    root.join("store")
 }
 
-impl Store {
-    pub async fn create(path: &Path) -> Result<Self> {
-        if path.exists() {
-            return Err(crate::error::conflict(
-                "store",
-                "The database file already exists.",
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| unavailable("store", error.to_string()))?;
-        }
-        let db = open_db(path).await?;
-        let conn = connect(&db).await?;
-        conn.execute_batch(SCHEMA)
-            .await
-            .map_err(|error| map_db("store", error))?;
-        Ok(Self {
-            db,
-            semantic_enabled: false,
-        })
-    }
-
-    pub async fn open(path: &Path, semantic_enabled: bool) -> Result<Self> {
-        if !path.is_file() {
-            return Err(crate::error::invalid(
-                "store",
-                "The configured database does not exist. Read-only commands do not create it.",
-            ));
-        }
-        let db = open_db(path).await?;
-        let conn = connect(&db).await?;
-        let version = meta(&conn, "schema_version").await?;
-        if version.as_deref() != Some("1") {
-            return Err(crate::error::corrupt(
-                "store",
-                "Stored schema version is not the supported version.",
-            ));
-        }
-        Ok(Self {
-            db,
-            semantic_enabled,
-        })
-    }
-}
-
-pub async fn open_db(path: &Path) -> Result<Database> {
-    let text = path
-        .to_str()
-        .ok_or_else(|| crate::error::invalid("store", "Database path must be valid Unicode."))?;
-    Builder::new_local(text)
-        .build()
-        .await
-        .map_err(|error| map_db("store", error))
-}
-
-pub async fn connect(db: &Database) -> Result<Connection> {
-    let conn = db.connect().map_err(|error| map_db("store", error))?;
-    conn.execute("PRAGMA journal_mode = mvcc", ())
-        .await
-        .map_err(|error| map_db("store", error))?;
-    conn.execute("PRAGMA synchronous = FULL", ())
-        .await
-        .map_err(|error| map_db("store", error))?;
-    Ok(conn)
-}
-
-/// One connection owns one transaction attempt.
-///
-/// `BEGIN CONCURRENT` moves the phase to `begun`. The attempt then commits or
-/// rolls back itself. A failed `ROLLBACK` is recorded beside the original
-/// operation or commit error. Only `database_busy` is retried, including a
-/// transient failure while opening the attempt connection, and only while
-/// both the attempt cap and `deadline` still have room. An uncertain commit is
-/// accepted only when `reconcile` finds the durable idempotency receipt.
-pub async fn retry<T>(
-    db: &Database,
-    deadline: Instant,
-    mut reconcile: impl AsyncFnMut(&Connection) -> Result<Option<T>>,
-    mut operation: impl AsyncFnMut(&Connection) -> Result<T>,
-) -> Result<T> {
-    let mut last = error::Error::new(
-        error::Code::BudgetExceeded,
-        "storage",
-        "Storage retries were exhausted.",
-    );
-    let mut completed_attempts = 0_u32;
-    while completed_attempts < MAX_ATTEMPTS {
-        if Instant::now() >= deadline {
-            return Err(stop_at_bound(last, completed_attempts));
-        }
-        if completed_attempts > 0 {
-            // The previous connection is already dropped. Pause outside any transaction.
-            backoff(completed_attempts, deadline);
-            if Instant::now() >= deadline {
-                return Err(stop_at_bound(last, completed_attempts));
-            }
-        }
-        match read_receipt(db, &mut reconcile).await {
-            Ok(Some(found)) => return Ok(found),
-            Ok(None) => {}
-            Err(error) if error::is_transient(&error) => {
-                last = error;
-                completed_attempts += 1;
-                continue;
-            }
-            Err(error) => return Err(error),
-        }
-        let mut conn = match connect(db).await {
-            Ok(conn) => conn,
-            Err(error) if error::is_transient(&error) => {
-                last = error;
-                completed_attempts += 1;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        let mut tx = match begin(&mut conn).await {
-            Ok(tx) => tx,
-            Err(error) if error::is_transient(&error) => {
-                last = error;
-                completed_attempts += 1;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        // Drop must not schedule a hidden rollback. Cleanup is explicit.
-        tx.set_drop_behavior(DropBehavior::Ignore);
-        match operation(&tx).await {
-            Ok(value) => {
-                fault("before_commit");
-                match tx.commit().await {
-                    Ok(()) => {
-                        fault("after_commit");
-                        return Ok(value);
-                    }
-                    Err(error) => {
-                        let commit_error = map_db("storage", error);
-                        match read_receipt(db, &mut reconcile).await {
-                            Ok(Some(found)) => return Ok(found),
-                            Ok(None) => {}
-                            Err(error) if error::is_transient(&error) => {
-                                last = commit_error.with_cleanup(&format!(
-                                    "phase=commit; receipt read failed: {}",
-                                    error.cause_message.unwrap_or(error.message)
-                                ));
-                                completed_attempts += 1;
-                                continue;
-                            }
-                            Err(error) => return Err(error),
-                        }
-                        let cleanup = rollback_outcome(&conn).await;
-                        let error = commit_error.with_cleanup(&format!("phase=commit; {cleanup}"));
-                        if error::is_transient(&error) {
-                            last = error;
-                            completed_attempts += 1;
-                            continue;
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-            Err(error) => {
-                let cleanup = match tx.rollback().await {
-                    Ok(()) => "rollback completed".to_string(),
-                    Err(cleanup) => cleanup.to_string(),
-                };
-                let error = error.with_cleanup(&format!("phase=operation; {cleanup}"));
-                if error::is_transient(&error) {
-                    last = error;
-                    completed_attempts += 1;
-                    continue;
-                }
-                match read_receipt(db, &mut reconcile).await {
-                    Ok(Some(found)) => return Ok(found),
-                    Ok(None) => return Err(error),
-                    Err(read_error) if error::is_transient(&read_error) => {
-                        last = error;
-                        completed_attempts += 1;
-                        continue;
-                    }
-                    Err(read_error) => return Err(read_error),
-                }
-            }
-        }
-    }
-    Err(stop_at_bound(last, completed_attempts))
-}
-
-async fn read_receipt<T>(
-    db: &Database,
-    reconcile: &mut impl AsyncFnMut(&Connection) -> Result<Option<T>>,
-) -> Result<Option<T>> {
-    let conn = connect(db).await?;
-    reconcile(&conn).await
-}
-
-async fn rollback_outcome(conn: &Connection) -> String {
-    match conn.execute("ROLLBACK", ()).await {
-        Ok(_) => "rollback completed".to_string(),
-        Err(error) => error.to_string(),
-    }
-}
-
-fn backoff(attempt: u32, deadline: Instant) {
-    // Full jitter. A fixed pause lets the eight writers wake together and
-    // collide again on the same generation row.
-    let shift = attempt.saturating_sub(1).min(5);
-    let cap_ms = 15_u64.saturating_mul(1_u64 << shift).min(400);
-    let tick = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| u64::from(duration.subsec_nanos()))
-        .unwrap_or(0);
-    let mixed = tick
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        .wrapping_add(u64::from(attempt).wrapping_mul(0x6C62_272E_07BB_0142));
-    let pause_ms = mixed % (cap_ms + 1);
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let pause = Duration::from_millis(pause_ms).min(remaining);
-    if !pause.is_zero() {
-        std::thread::sleep(pause);
-    }
-}
-
-fn stop_at_bound(mut error: error::Error, attempts: u32) -> error::Error {
-    if attempts == 0 {
-        return error::Error::new(
-            error::Code::BudgetExceeded,
-            "storage",
-            "Storage deadline elapsed before an attempt.",
-        );
-    }
-    error.message = error::truncate(
-        &format!("{} Stopped after {attempts} attempts.", error.message),
-        2048,
-    );
-    error
-}
-
-pub async fn begin(conn: &mut Connection) -> Result<turso::transaction::Transaction<'_>> {
-    conn.transaction_with_behavior(TransactionBehavior::Concurrent)
-        .await
-        .map_err(|error| map_db("storage", error))
-}
-
+/// Exit at a named commit boundary. Crash tests set `AKE_FAULT`.
 pub fn fault(boundary: &str) {
     if std::env::var("AKE_FAULT").ok().as_deref() == Some(boundary) {
         std::process::exit(91);
     }
 }
 
-pub async fn exec(conn: &Connection, statement: &str, params: Vec<Value>) -> Result<u64> {
-    conn.execute(statement, turso::params::Params::Positional(params))
-        .await
-        .map_err(|error| map_db("storage", error))
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Space {
+    /// Canonical rows.
+    Rows,
+    /// Derived entries: secondary indexes, postings, term statistics, vectors.
+    Index,
+    /// Append-mostly rows: audit entries and idempotency receipts.
+    Log,
 }
 
-pub async fn query(
-    conn: &Connection,
-    statement: &str,
-    params: Vec<Value>,
-) -> Result<Vec<Vec<Value>>> {
-    let mut cursor = conn
-        .query(statement, turso::params::Params::Positional(params))
-        .await
-        .map_err(|error| map_db("storage", error))?;
-    let mut out = Vec::new();
-    loop {
-        match cursor
-            .next()
-            .await
-            .map_err(|error| map_db("storage", error))?
-        {
-            None => break,
-            Some(row) => {
-                let mut values = Vec::new();
-                let mut index = 0;
-                loop {
-                    match row.get_value(index) {
-                        Ok(value) => values.push(value),
-                        Err(_) => break,
-                    }
-                    index += 1;
-                }
-                out.push(values);
+pub struct Index {
+    pub name: &'static str,
+    tag: &'static str,
+    columns: &'static [&'static str],
+}
+
+/// A row layout. The first `key` columns are the primary key.
+pub struct Table {
+    pub name: &'static str,
+    space: Space,
+    tag: &'static str,
+    pub columns: &'static [&'static str],
+    key: usize,
+    indexes: &'static [Index],
+}
+
+pub static META: Table = Table {
+    name: "meta",
+    space: Space::Rows,
+    tag: "m",
+    columns: &["key", "value"],
+    key: 1,
+    indexes: &[],
+};
+pub static NAMESPACES: Table = Table {
+    name: "namespaces",
+    space: Space::Rows,
+    tag: "n",
+    columns: &[
+        "namespace_id",
+        "epoch",
+        "policy_revision",
+        "generation",
+        "default_classification",
+        "policy_json",
+        "active_records",
+        "created_at",
+    ],
+    key: 1,
+    indexes: &[],
+};
+pub static CREDENTIALS: Table = Table {
+    name: "credentials",
+    space: Space::Rows,
+    tag: "c",
+    columns: &[
+        "credential_id",
+        "principal_id",
+        "token_hash",
+        "namespace_id",
+        "actions_json",
+        "owner_admin",
+        "expires_at",
+        "revoked_at",
+        "created_at",
+    ],
+    key: 1,
+    indexes: &[Index {
+        name: "token_hash",
+        tag: "ch",
+        columns: &["token_hash"],
+    }],
+};
+pub static EVIDENCE: Table = Table {
+    name: "evidence",
+    space: Space::Rows,
+    tag: "e",
+    columns: &[
+        "namespace_id",
+        "evidence_id",
+        "classification",
+        "body",
+        "body_sha256",
+        "media_type",
+        "source_json",
+        "encoding",
+        "created_at",
+        "content_sha",
+        "withdrawn",
+    ],
+    key: 2,
+    indexes: &[Index {
+        name: "content",
+        tag: "ec",
+        columns: &["namespace_id", "content_sha"],
+    }],
+};
+pub static WITHDRAWALS: Table = Table {
+    name: "withdrawals",
+    space: Space::Rows,
+    tag: "w",
+    columns: &[
+        "namespace_id",
+        "event_id",
+        "evidence_id",
+        "body_sha256",
+        "reason",
+        "recorded_at",
+    ],
+    key: 2,
+    indexes: &[],
+};
+pub static RECORDS: Table = Table {
+    name: "records",
+    space: Space::Rows,
+    tag: "r",
+    columns: &[
+        "namespace_id",
+        "record_id",
+        "key",
+        "head_revision_id",
+        "head_number",
+        "lifecycle",
+        "document_json",
+        "eligible",
+    ],
+    key: 2,
+    indexes: &[Index {
+        name: "key",
+        tag: "rk",
+        columns: &["namespace_id", "key"],
+    }],
+};
+pub static REVISIONS: Table = Table {
+    name: "revisions",
+    space: Space::Rows,
+    tag: "v",
+    columns: &[
+        "namespace_id",
+        "revision_id",
+        "record_id",
+        "revision_number",
+        "document_json",
+    ],
+    key: 2,
+    indexes: &[],
+};
+pub static CITATIONS: Table = Table {
+    name: "citations",
+    space: Space::Index,
+    tag: "ce",
+    columns: &["namespace_id", "evidence_id", "record_id"],
+    key: 3,
+    indexes: &[Index {
+        name: "record",
+        tag: "cr",
+        columns: &["namespace_id", "record_id"],
+    }],
+};
+pub static IDEMPOTENCY: Table = Table {
+    name: "idempotency",
+    space: Space::Log,
+    tag: "i",
+    columns: &[
+        "namespace_id",
+        "principal_id",
+        "operation",
+        "idempotency_key",
+        "request_hash",
+        "receipt_json",
+        "created_at",
+    ],
+    key: 4,
+    indexes: &[],
+};
+pub static PLANS: Table = Table {
+    name: "plans",
+    space: Space::Rows,
+    tag: "pl",
+    columns: &[
+        "namespace_id",
+        "plan_id",
+        "principal_id",
+        "manifest_json",
+        "created_at",
+        "consumed",
+    ],
+    key: 2,
+    indexes: &[],
+};
+pub static JOBS: Table = Table {
+    name: "jobs",
+    space: Space::Rows,
+    tag: "j",
+    columns: &[
+        "namespace_id",
+        "job_id",
+        "kind",
+        "state",
+        "attempts",
+        "detail_json",
+    ],
+    key: 2,
+    indexes: &[],
+};
+pub static AUDIT: Table = Table {
+    name: "audit_log",
+    space: Space::Log,
+    tag: "a",
+    columns: &[
+        "audit_id",
+        "namespace_id",
+        "at",
+        "actor",
+        "action",
+        "detail_json",
+    ],
+    key: 1,
+    indexes: &[],
+};
+pub static BRIDGES: Table = Table {
+    name: "bridges",
+    space: Space::Rows,
+    tag: "b",
+    columns: &[
+        "bridge_id",
+        "source_namespace_id",
+        "target_namespace_id",
+        "detail_json",
+        "created_at",
+    ],
+    key: 1,
+    indexes: &[],
+};
+
+/// Tables an administrative backup carries. Derived entries are rebuilt.
+pub static BACKUP_TABLES: &[&Table] = &[
+    &META,
+    &NAMESPACES,
+    &CREDENTIALS,
+    &EVIDENCE,
+    &REVISIONS,
+    &RECORDS,
+    &WITHDRAWALS,
+    &IDEMPOTENCY,
+    &JOBS,
+    &PLANS,
+    &BRIDGES,
+    &AUDIT,
+];
+
+const POSTING: &str = "p";
+const RECORD_TERMS: &str = "pt";
+const TERM_DF: &str = "d";
+const VECTOR: &str = "x";
+
+#[derive(Clone)]
+pub struct Row {
+    table: &'static Table,
+    cells: Vec<Value>,
+}
+
+impl Row {
+    pub fn new(table: &'static Table, cells: Vec<Value>) -> Self {
+        debug_assert_eq!(table.columns.len(), cells.len());
+        Self { table, cells }
+    }
+
+    fn position(&self, column: &str) -> Result<usize> {
+        self.table
+            .columns
+            .iter()
+            .position(|name| *name == column)
+            .ok_or_else(|| error::internal("storage", format!("Unknown column {column}.")))
+    }
+
+    pub fn cell(&self, column: &str) -> Result<&Value> {
+        let index = self.position(column)?;
+        self.cells
+            .get(index)
+            .ok_or_else(|| corrupt("storage", "A stored row is shorter than its layout."))
+    }
+
+    pub fn str(&self, column: &str) -> Result<&str> {
+        self.cell(column)?
+            .as_str()
+            .ok_or_else(|| corrupt("storage", "Expected a text column."))
+    }
+
+    pub fn text(&self, column: &str) -> Result<String> {
+        self.str(column).map(str::to_string)
+    }
+
+    pub fn integer(&self, column: &str) -> Result<i64> {
+        self.cell(column)?
+            .as_i64()
+            .ok_or_else(|| corrupt("storage", "Expected an integer column."))
+    }
+
+    pub fn is_null(&self, column: &str) -> Result<bool> {
+        Ok(matches!(self.cell(column)?, Value::Null))
+    }
+
+    pub fn set(&mut self, column: &str, value: Value) -> Result<()> {
+        let index = self.position(column)?;
+        self.cells[index] = value;
+        Ok(())
+    }
+
+    /// The row as an object keyed by column name.
+    pub fn to_object(&self) -> Value {
+        Value::Object(
+            self.table
+                .columns
+                .iter()
+                .zip(&self.cells)
+                .map(|(name, cell)| ((*name).to_string(), cell.clone()))
+                .collect(),
+        )
+    }
+
+    pub fn from_object(table: &'static Table, object: &Value) -> Self {
+        Self::new(
+            table,
+            table
+                .columns
+                .iter()
+                .map(|name| match object.get(name) {
+                    Some(Value::Bool(flag)) => Value::from(i64::from(*flag)),
+                    Some(value) => value.clone(),
+                    None => Value::Null,
+                })
+                .collect(),
+        )
+    }
+
+    fn part(&self, column: &str) -> Result<Option<String>> {
+        Ok(match self.cell(column)? {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
+    }
+
+    fn primary(&self) -> Result<Vec<String>> {
+        self.table.columns[..self.table.key]
+            .iter()
+            .map(|column| {
+                self.part(column)?
+                    .ok_or_else(|| error::internal("storage", "A key column is null."))
+            })
+            .collect()
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        Value::Array(self.cells.clone()).canonical().into_bytes()
+    }
+
+    fn decode(table: &'static Table, bytes: &[u8]) -> Result<Self> {
+        match json::parse(bytes)? {
+            Value::Array(cells) if cells.len() == table.columns.len() => Ok(Self { table, cells }),
+            _ => Err(corrupt(
+                "storage",
+                "A stored row does not match its layout.",
+            )),
+        }
+    }
+}
+
+/// `tag`, then each part behind a zero byte. Zero and one bytes inside a
+/// part are escaped, so a part can never end early or run into the next.
+fn key_of(tag: &str, parts: &[&str]) -> Vec<u8> {
+    let mut key =
+        Vec::with_capacity(tag.len() + parts.iter().map(|part| part.len() + 1).sum::<usize>());
+    key.extend_from_slice(tag.as_bytes());
+    for part in parts {
+        key.push(0);
+        for byte in part.bytes() {
+            match byte {
+                0 => key.extend_from_slice(&[1, 1]),
+                1 => key.extend_from_slice(&[1, 2]),
+                other => key.push(other),
             }
         }
     }
-    Ok(out)
+    key
 }
 
-pub fn text(row: &[Value], index: usize) -> Result<String> {
-    match row.get(index) {
-        Some(Value::Text(value)) => Ok(value.clone()),
-        _ => Err(crate::error::corrupt("storage", "Expected a text column.")),
+/// Every key under `tag` whose leading parts equal `parts`.
+fn prefix_of(tag: &str, parts: &[&str]) -> Vec<u8> {
+    let mut prefix = key_of(tag, parts);
+    prefix.push(0);
+    prefix
+}
+
+fn parts_of(key: &[u8]) -> Result<Vec<String>> {
+    let mut parts = Vec::new();
+    for raw in key.split(|byte| *byte == 0).skip(1) {
+        let mut part = Vec::with_capacity(raw.len());
+        let mut bytes = raw.iter();
+        while let Some(byte) = bytes.next() {
+            if *byte == 1 {
+                match bytes.next() {
+                    Some(1) => part.push(0),
+                    Some(2) => part.push(1),
+                    _ => return Err(corrupt("storage", "A stored key has a broken escape.")),
+                }
+            } else {
+                part.push(*byte);
+            }
+        }
+        parts.push(
+            String::from_utf8(part)
+                .map_err(|_| corrupt("storage", "A stored key is not valid text."))?,
+        );
+    }
+    Ok(parts)
+}
+
+fn index_key(index: &Index, row: &Row) -> Result<Option<Vec<u8>>> {
+    let mut parts = Vec::new();
+    for column in index.columns {
+        match row.part(column)? {
+            Some(part) => parts.push(part),
+            // A null column is not indexed.
+            None => return Ok(None),
+        }
+    }
+    parts.extend(row.primary()?);
+    let refs = parts.iter().map(String::as_str).collect::<Vec<_>>();
+    Ok(Some(key_of(index.tag, &refs)))
+}
+
+fn storage(error: impl ToString) -> error::Error {
+    let mut mapped = unavailable("storage", "Storage operation failed.")
+        .with_cause("storage", error.to_string());
+    mapped.retryable = false;
+    mapped
+}
+
+fn number(bytes: &[u8]) -> Result<i64> {
+    bytes
+        .try_into()
+        .map(i64::from_le_bytes)
+        .map_err(|_| corrupt("storage", "A stored counter is malformed."))
+}
+
+/// A consistent view of the store.
+pub trait Reader {
+    fn raw_get(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>>;
+
+    /// Entries whose key starts with `prefix`, in key order, at most `limit`.
+    fn raw_scan(
+        &self,
+        space: Space,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>>;
+
+    fn get(&self, table: &'static Table, key: &[&str]) -> Result<Option<Row>> {
+        self.raw_get(table.space, &key_of(table.tag, key))?
+            .map(|bytes| Row::decode(table, &bytes))
+            .transpose()
+    }
+
+    fn exists(&self, table: &'static Table, key: &[&str]) -> Result<bool> {
+        Ok(self
+            .raw_get(table.space, &key_of(table.tag, key))?
+            .is_some())
+    }
+
+    /// Rows whose leading key columns equal `prefix`.
+    fn scan(&self, table: &'static Table, prefix: &[&str]) -> Result<Vec<Row>> {
+        self.scan_limit(table, prefix, usize::MAX)
+    }
+
+    fn scan_limit(&self, table: &'static Table, prefix: &[&str], limit: usize) -> Result<Vec<Row>> {
+        self.raw_scan(table.space, &prefix_of(table.tag, prefix), limit)?
+            .iter()
+            .map(|(_, bytes)| Row::decode(table, bytes))
+            .collect()
+    }
+
+    /// Rows whose indexed columns equal `values`.
+    fn find(&self, table: &'static Table, index: &str, values: &[&str]) -> Result<Vec<Row>> {
+        let index = table
+            .indexes
+            .iter()
+            .find(|candidate| candidate.name == index)
+            .ok_or_else(|| error::internal("storage", "Unknown index."))?;
+        let mut rows = Vec::new();
+        for (key, _) in self.raw_scan(Space::Index, &prefix_of(index.tag, values), usize::MAX)? {
+            let parts = parts_of(&key)?;
+            let primary = parts[index.columns.len().min(parts.len())..]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            if let Some(row) = self.get(table, &primary)? {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    fn meta(&self, key: &str) -> Result<Option<String>> {
+        self.get(&META, &[key])?
+            .map(|row| row.text("value"))
+            .transpose()
+    }
+
+    fn term_df(&self, namespace_id: &str, term: &str) -> Result<i64> {
+        self.raw_get(Space::Index, &key_of(TERM_DF, &[namespace_id, term]))?
+            .map_or(Ok(0), |bytes| number(&bytes))
+    }
+
+    /// `(record_id, term frequency)` for one term.
+    fn postings(&self, namespace_id: &str, term: &str) -> Result<Vec<(String, i64)>> {
+        self.raw_scan(
+            Space::Index,
+            &prefix_of(POSTING, &[namespace_id, term]),
+            usize::MAX,
+        )?
+        .iter()
+        .map(|(key, value)| {
+            let record_id = parts_of(key)?
+                .pop()
+                .ok_or_else(|| corrupt("storage", "A posting key is malformed."))?;
+            Ok((record_id, number(value)?))
+        })
+        .collect()
+    }
+
+    /// `(record_id, vector)` for every embedded record of a namespace.
+    fn vectors(&self, namespace_id: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        self.raw_scan(
+            Space::Index,
+            &prefix_of(VECTOR, &[namespace_id]),
+            usize::MAX,
+        )?
+        .into_iter()
+        .map(|(key, value)| {
+            let record_id = parts_of(&key)?
+                .pop()
+                .ok_or_else(|| corrupt("storage", "A vector key is malformed."))?;
+            Ok((record_id, value))
+        })
+        .collect()
     }
 }
 
-pub fn integer(row: &[Value], index: usize) -> Result<i64> {
-    match row.get(index) {
-        Some(Value::Integer(value)) => Ok(*value),
-        _ => Err(crate::error::corrupt(
-            "storage",
-            "Expected an integer column.",
-        )),
+struct Spaces {
+    rows: Keyspace,
+    index: Keyspace,
+    log: Keyspace,
+}
+
+impl Spaces {
+    fn of(&self, space: Space) -> &Keyspace {
+        match space {
+            Space::Rows => &self.rows,
+            Space::Index => &self.index,
+            Space::Log => &self.log,
+        }
     }
 }
 
-pub fn t(value: &str) -> Value {
-    Value::Text(value.to_string())
+pub struct Snapshot {
+    spaces: Arc<Spaces>,
+    view: fjall::Snapshot,
 }
 
-pub async fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
-    let rows = query(conn, "SELECT value FROM meta WHERE key = ?1", vec![t(key)]).await?;
-    match rows.first() {
-        Some(row) => Ok(Some(text(row, 0)?)),
-        None => Ok(None),
+impl Reader for Snapshot {
+    fn raw_get(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.view
+            .get(self.spaces.of(space), key)
+            .map(|found| found.map(|value| value.to_vec()))
+            .map_err(storage)
+    }
+
+    fn raw_scan(
+        &self,
+        space: Space,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut out = Vec::new();
+        for guard in self.view.prefix(self.spaces.of(space), prefix).take(limit) {
+            let (key, value) = guard.into_inner().map_err(storage)?;
+            out.push((key.to_vec(), value.to_vec()));
+        }
+        Ok(out)
     }
 }
 
-pub async fn put_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
-    exec(
-        conn,
-        "INSERT INTO meta (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        vec![t(key), t(value)],
-    )
-    .await?;
-    Ok(())
+type Overlay = BTreeMap<(Space, Vec<u8>), Option<Vec<u8>>>;
+
+/// One job's view while the writer runs it: its own changes, then the
+/// changes of the jobs ahead of it in the same group, then the store.
+pub struct WriteTxn<'a> {
+    spaces: &'a Spaces,
+    group: &'a Overlay,
+    local: Overlay,
 }
 
-pub async fn audit(
-    conn: &Connection,
-    namespace_id: Option<&str>,
-    actor: &str,
-    action: &str,
-    detail_json: &str,
-) -> Result<()> {
-    let id = crypto::random_id()?;
-    exec(
-        conn,
-        "INSERT INTO audit_log (audit_id, namespace_id, at, actor, action, detail_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        vec![
-            t(&id),
-            match namespace_id {
-                Some(value) => t(value),
-                None => Value::Null,
-            },
-            t(&time_utc::now()),
-            t(actor),
-            t(action),
-            t(detail_json),
-        ],
-    )
-    .await?;
-    Ok(())
+impl Reader for WriteTxn<'_> {
+    fn raw_get(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let slot = (space, key.to_vec());
+        if let Some(value) = self.local.get(&slot).or_else(|| self.group.get(&slot)) {
+            return Ok(value.clone());
+        }
+        self.spaces
+            .of(space)
+            .get(key)
+            .map(|found| found.map(|value| value.to_vec()))
+            .map_err(storage)
+    }
+
+    fn raw_scan(
+        &self,
+        space: Space,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut merged = BTreeMap::new();
+        for guard in self.spaces.of(space).prefix(prefix) {
+            let (key, value) = guard.into_inner().map_err(storage)?;
+            merged.insert(key.to_vec(), value.to_vec());
+        }
+        for layer in [self.group, &self.local] {
+            for ((_, key), value) in layer
+                .range((space, prefix.to_vec())..)
+                .take_while(|((at, key), _)| *at == space && key.starts_with(prefix))
+            {
+                match value {
+                    Some(value) => merged.insert(key.clone(), value.clone()),
+                    None => merged.remove(key),
+                };
+            }
+        }
+        Ok(merged.into_iter().take(limit).collect())
+    }
 }
 
-pub async fn publish(conn: &Connection, namespace_id: &str) -> Result<i64> {
-    exec(
-        conn,
-        "UPDATE namespaces SET generation = generation + 1 WHERE namespace_id = ?1",
-        vec![t(namespace_id)],
-    )
-    .await?;
-    let rows = query(
-        conn,
-        "SELECT generation FROM namespaces WHERE namespace_id = ?1",
-        vec![t(namespace_id)],
-    )
-    .await?;
-    let row = rows
-        .first()
-        .ok_or_else(|| crate::error::missing("namespace"))?;
-    integer(row, 0)
+impl WriteTxn<'_> {
+    pub fn raw_put(&mut self, space: Space, key: Vec<u8>, value: Vec<u8>) {
+        self.local.insert((space, key), Some(value));
+    }
+
+    pub fn raw_delete(&mut self, space: Space, key: Vec<u8>) {
+        self.local.insert((space, key), None);
+    }
+
+    /// Store `row`, replacing the row with the same key, and keep its
+    /// index entries current.
+    pub fn put(&mut self, row: &Row) -> Result<()> {
+        let table = row.table;
+        let primary = row.primary()?;
+        let refs = primary.iter().map(String::as_str).collect::<Vec<_>>();
+        let key = key_of(table.tag, &refs);
+        if !table.indexes.is_empty() {
+            let previous = self
+                .raw_get(table.space, &key)?
+                .map(|bytes| Row::decode(table, &bytes))
+                .transpose()?;
+            for index in table.indexes {
+                let stale = previous
+                    .as_ref()
+                    .map(|old| index_key(index, old))
+                    .transpose()?
+                    .flatten();
+                let current = index_key(index, row)?;
+                if stale == current {
+                    continue;
+                }
+                if let Some(stale) = stale {
+                    self.raw_delete(Space::Index, stale);
+                }
+                if let Some(current) = current {
+                    self.raw_put(Space::Index, current, Vec::new());
+                }
+            }
+        }
+        self.raw_put(table.space, key, row.encode());
+        Ok(())
+    }
+
+    /// `put` that refuses to replace an existing row.
+    pub fn insert(&mut self, row: &Row) -> Result<()> {
+        let primary = row.primary()?;
+        let refs = primary.iter().map(String::as_str).collect::<Vec<_>>();
+        if self.exists(row.table, &refs)? {
+            return Err(error::conflict(
+                "storage",
+                "The write conflicted with stored state.",
+            ));
+        }
+        self.put(row)
+    }
+
+    pub fn delete(&mut self, table: &'static Table, key: &[&str]) -> Result<()> {
+        let Some(row) = self.get(table, key)? else {
+            return Ok(());
+        };
+        for index in table.indexes {
+            if let Some(entry) = index_key(index, &row)? {
+                self.raw_delete(Space::Index, entry);
+            }
+        }
+        self.raw_delete(table.space, key_of(table.tag, key));
+        Ok(())
+    }
+
+    pub fn put_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        self.put(&Row::new(&META, vec![Value::from(key), Value::from(value)]))
+    }
+
+    pub fn audit(
+        &mut self,
+        namespace_id: Option<&str>,
+        actor: &str,
+        action: &str,
+        detail_json: &str,
+    ) -> Result<()> {
+        self.put(&Row::new(
+            &AUDIT,
+            vec![
+                Value::from(crypto::random_id()?),
+                namespace_id.map_or(Value::Null, Value::from),
+                Value::from(time_utc::now()),
+                Value::from(actor),
+                Value::from(action),
+                Value::from(detail_json),
+            ],
+        ))
+    }
+
+    /// Advance the namespace generation and return the new value.
+    pub fn publish(&mut self, namespace_id: &str) -> Result<i64> {
+        let mut row = self
+            .get(&NAMESPACES, &[namespace_id])?
+            .ok_or_else(|| error::missing("namespace"))?;
+        let generation = row.integer("generation")? + 1;
+        row.set("generation", Value::from(generation))?;
+        self.put(&row)?;
+        Ok(generation)
+    }
+
+    fn shift_df(&mut self, namespace_id: &str, term: &str, by: i64) -> Result<()> {
+        let key = key_of(TERM_DF, &[namespace_id, term]);
+        let df = self.term_df(namespace_id, term)? + by;
+        if df > 0 {
+            self.raw_put(Space::Index, key, df.to_le_bytes().to_vec());
+        } else {
+            self.raw_delete(Space::Index, key);
+        }
+        Ok(())
+    }
+
+    /// Index `text_value` for a record, or remove the record from the
+    /// lexical and vector indexes when it is not eligible.
+    pub fn replace_postings(
+        &mut self,
+        namespace_id: &str,
+        record_id: &str,
+        text_value: &str,
+        eligible: bool,
+    ) -> Result<()> {
+        let terms_key = key_of(RECORD_TERMS, &[namespace_id, record_id]);
+        let mut previous = BTreeSet::new();
+        if let Some(bytes) = self.raw_get(Space::Index, &terms_key)? {
+            for term in json::parse(&bytes)?.as_array().unwrap_or(&[]) {
+                if let Some(term) = term.as_str() {
+                    previous.insert(term.to_string());
+                }
+            }
+        }
+        let current = if eligible {
+            term_counts(text_value)
+        } else {
+            BTreeMap::new()
+        };
+        for term in &previous {
+            if !current.contains_key(term) {
+                self.raw_delete(
+                    Space::Index,
+                    key_of(POSTING, &[namespace_id, term, record_id]),
+                );
+                self.shift_df(namespace_id, term, -1)?;
+            }
+        }
+        for (term, tf) in &current {
+            self.raw_put(
+                Space::Index,
+                key_of(POSTING, &[namespace_id, term, record_id]),
+                tf.to_le_bytes().to_vec(),
+            );
+            if !previous.contains(term) {
+                self.shift_df(namespace_id, term, 1)?;
+            }
+        }
+        if current.is_empty() {
+            self.raw_delete(Space::Index, terms_key);
+            self.delete_vector(namespace_id, record_id);
+        } else {
+            let terms = Value::Array(
+                current
+                    .keys()
+                    .map(|term| Value::from(term.as_str()))
+                    .collect(),
+            );
+            self.raw_put(Space::Index, terms_key, terms.canonical().into_bytes());
+        }
+        Ok(())
+    }
+
+    pub fn put_vector(&mut self, namespace_id: &str, record_id: &str, vector: Vec<u8>) {
+        self.raw_put(
+            Space::Index,
+            key_of(VECTOR, &[namespace_id, record_id]),
+            vector,
+        );
+    }
+
+    pub fn delete_vector(&mut self, namespace_id: &str, record_id: &str) {
+        self.raw_delete(Space::Index, key_of(VECTOR, &[namespace_id, record_id]));
+    }
+
+    pub fn replace_citations(
+        &mut self,
+        namespace_id: &str,
+        record_id: &str,
+        evidence_ids: &[String],
+    ) -> Result<()> {
+        for row in self.find(&CITATIONS, "record", &[namespace_id, record_id])? {
+            let evidence_id = row.text("evidence_id")?;
+            self.delete(&CITATIONS, &[namespace_id, &evidence_id, record_id])?;
+        }
+        for evidence_id in evidence_ids {
+            self.put(&Row::new(
+                &CITATIONS,
+                vec![
+                    Value::from(namespace_id),
+                    Value::from(evidence_id.as_str()),
+                    Value::from(record_id),
+                ],
+            ))?;
+        }
+        Ok(())
+    }
+}
+
+type Outcome = Result<Box<dyn Any + Send>>;
+type Job = Box<dyn FnOnce(&mut WriteTxn<'_>) -> Outcome + Send>;
+
+struct Request {
+    job: Job,
+    deadline: Instant,
+    reply: mpsc::SyncSender<Outcome>,
+}
+
+struct Inner {
+    db: Database,
+    spaces: Arc<Spaces>,
+    queue: Option<mpsc::Sender<Request>>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // Closing the queue lets the writer finish what is queued and stop.
+        self.queue.take();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Store {
+    inner: Arc<Inner>,
+    pub semantic_enabled: bool,
+}
+
+impl Store {
+    /// Create an empty store. The path must not exist.
+    pub fn create(path: &Path) -> Result<Self> {
+        if path.exists() {
+            return Err(error::conflict("store", "The store already exists."));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| unavailable("store", error.to_string()))?;
+        }
+        Self::start(path, false)
+    }
+
+    /// Open an initialized store. Never creates one.
+    pub fn open(path: &Path, semantic_enabled: bool) -> Result<Self> {
+        let store = Self::open_any(path, semantic_enabled)?;
+        if store.snapshot().meta("schema_version")?.as_deref() != Some("1") {
+            return Err(corrupt(
+                "store",
+                "Stored schema version is not the supported version.",
+            ));
+        }
+        Ok(store)
+    }
+
+    /// Open a store that may have stopped before its first commit.
+    pub fn open_any(path: &Path, semantic_enabled: bool) -> Result<Self> {
+        if !path.is_dir() {
+            return Err(error::invalid(
+                "store",
+                "The configured store does not exist. Read-only commands do not create it.",
+            ));
+        }
+        Self::start(path, semantic_enabled)
+    }
+
+    fn start(path: &Path, semantic_enabled: bool) -> Result<Self> {
+        let db = Database::builder(path)
+            .cache_size(CACHE_BYTES)
+            .max_journaling_size(JOURNAL_BYTES)
+            .open()
+            .map_err(storage)?;
+        let space = |name: &str| {
+            db.keyspace(name, KeyspaceCreateOptions::default)
+                .map_err(storage)
+        };
+        let spaces = Arc::new(Spaces {
+            rows: space("rows")?,
+            index: space("index")?,
+            log: space("log")?,
+        });
+        let (queue, pending) = mpsc::channel::<Request>();
+        let writer = {
+            let db = db.clone();
+            let spaces = Arc::clone(&spaces);
+            std::thread::Builder::new()
+                .name("ake-writer".to_string())
+                .spawn(move || write_loop(&db, &spaces, &pending))
+                .map_err(|error| unavailable("store", error.to_string()))?
+        };
+        Ok(Self {
+            inner: Arc::new(Inner {
+                db,
+                spaces,
+                queue: Some(queue),
+                writer: Some(writer),
+            }),
+            semantic_enabled,
+        })
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            spaces: Arc::clone(&self.inner.spaces),
+            view: self.inner.db.snapshot(),
+        }
+    }
+
+    /// Run `job` on the writer thread and return once its changes are
+    /// durable. A job that returns an error changes nothing. A job that has
+    /// not started by `deadline` is refused.
+    pub fn write<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        job: impl FnOnce(&mut WriteTxn<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let stopped = || unavailable("storage", "The store writer has stopped.");
+        let (reply, outcome) = mpsc::sync_channel(1);
+        let request = Request {
+            job: Box::new(move |txn| job(txn).map(|value| Box::new(value) as Box<dyn Any + Send>)),
+            deadline,
+            reply,
+        };
+        self.inner
+            .queue
+            .as_ref()
+            .ok_or_else(stopped)?
+            .send(request)
+            .map_err(|_| stopped())?;
+        let value = outcome.recv().map_err(|_| stopped())??;
+        value
+            .downcast::<T>()
+            .map(|boxed| *boxed)
+            .map_err(|_| error::internal("storage", "The writer returned an unexpected value."))
+    }
+}
+
+fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>) {
+    while let Ok(first) = pending.recv() {
+        let mut requests = vec![first];
+        while requests.len() < MAX_GROUP {
+            match pending.try_recv() {
+                Ok(request) => requests.push(request),
+                Err(_) => break,
+            }
+        }
+        let mut group = Overlay::new();
+        let mut answers = Vec::with_capacity(requests.len());
+        for request in requests {
+            let outcome = if Instant::now() >= request.deadline {
+                Err(error::Error::new(
+                    error::Code::BudgetExceeded,
+                    "storage",
+                    "The request deadline elapsed while waiting to write.",
+                ))
+            } else {
+                let mut txn = WriteTxn {
+                    spaces,
+                    group: &group,
+                    local: Overlay::new(),
+                };
+                let outcome = (request.job)(&mut txn);
+                let local = txn.local;
+                if outcome.is_ok() {
+                    group.extend(local);
+                }
+                outcome
+            };
+            answers.push((request.reply, outcome));
+        }
+        let committed = if group.is_empty() {
+            Ok(())
+        } else {
+            fault("before_commit");
+            let mut batch = db.batch().durability(Some(PersistMode::SyncAll));
+            for ((space, key), value) in group {
+                match value {
+                    Some(value) => batch.insert(spaces.of(space), key, value),
+                    None => batch.remove(spaces.of(space), key),
+                }
+            }
+            let committed = batch.commit().map_err(storage);
+            if committed.is_ok() {
+                fault("after_commit");
+            }
+            committed
+        };
+        for (reply, outcome) in answers {
+            let outcome = match (&committed, outcome) {
+                (Err(error), Ok(_)) => Err(error.clone()),
+                (_, outcome) => outcome,
+            };
+            let _ = reply.send(outcome);
+        }
+    }
 }
 
 pub fn term_counts(text_value: &str) -> BTreeMap<String, i64> {
@@ -551,75 +1097,6 @@ pub fn term_counts(text_value: &str) -> BTreeMap<String, i64> {
         *counts.entry(token).or_insert(0) += 1;
     }
     counts
-}
-
-pub async fn replace_postings(
-    conn: &Connection,
-    namespace_id: &str,
-    record_id: &str,
-    revision_id: &str,
-    text_value: &str,
-    eligible: bool,
-) -> Result<()> {
-    let existing = query(
-        conn,
-        "SELECT term FROM postings WHERE namespace_id = ?1 AND record_id = ?2",
-        vec![t(namespace_id), t(record_id)],
-    )
-    .await?;
-    for row in &existing {
-        let term = text(row, 0)?;
-        exec(
-            conn,
-            "UPDATE term_df SET df = df - 1 WHERE namespace_id = ?1 AND term = ?2 AND df > 0",
-            vec![t(namespace_id), t(&term)],
-        )
-        .await?;
-    }
-    exec(
-        conn,
-        "DELETE FROM postings WHERE namespace_id = ?1 AND record_id = ?2",
-        vec![t(namespace_id), t(record_id)],
-    )
-    .await?;
-    exec(
-        conn,
-        "DELETE FROM term_df WHERE namespace_id = ?1 AND df <= 0",
-        vec![t(namespace_id)],
-    )
-    .await?;
-    if !eligible {
-        exec(
-            conn,
-            "DELETE FROM vectors WHERE namespace_id = ?1 AND record_id = ?2",
-            vec![t(namespace_id), t(record_id)],
-        )
-        .await?;
-        return Ok(());
-    }
-    for (term, tf) in term_counts(text_value) {
-        exec(
-            conn,
-            "INSERT INTO postings (namespace_id, term, record_id, revision_id, tf)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            vec![
-                t(namespace_id),
-                t(&term),
-                t(record_id),
-                t(revision_id),
-                Value::Integer(tf),
-            ],
-        )
-        .await?;
-        exec(
-            conn,
-            "INSERT INTO term_df (namespace_id, term, df) VALUES (?1, ?2, 1)
-             ON CONFLICT(namespace_id, term) DO UPDATE SET df = df + 1",
-            vec![t(namespace_id), t(&term)],
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 pub fn hash_embedding(
@@ -667,29 +1144,152 @@ pub fn cosine(left: &[u8], right: &[u8]) -> f32 {
     }
 }
 
-pub fn database_path(root: &Path) -> std::path::PathBuf {
-    root.join("knowledge.db")
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub async fn replace_citations(
-    conn: &Connection,
-    namespace_id: &str,
-    record_id: &str,
-    evidence_ids: &[String],
-) -> Result<()> {
-    exec(
-        conn,
-        "DELETE FROM citations WHERE namespace_id = ?1 AND record_id = ?2",
-        vec![t(namespace_id), t(record_id)],
-    )
-    .await?;
-    for evidence_id in evidence_ids {
-        exec(
-            conn,
-            "INSERT INTO citations (namespace_id, evidence_id, record_id) VALUES (?1, ?2, ?3)",
-            vec![t(namespace_id), t(evidence_id), t(record_id)],
-        )
-        .await?;
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ake-store-{name}-{}-{}",
+            std::process::id(),
+            crypto::random_id().expect("id")
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        dir.join("store")
     }
-    Ok(())
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    fn record(namespace: &str, id: &str, key: &str) -> Row {
+        Row::new(
+            &RECORDS,
+            vec![
+                Value::from(namespace),
+                Value::from(id),
+                Value::from(key),
+                Value::from("rev"),
+                Value::from(1),
+                Value::from("active"),
+                Value::from("{}"),
+                Value::from(1),
+            ],
+        )
+    }
+
+    #[test]
+    fn key_parts_survive_separator_bytes() {
+        let key = key_of("r", &["a\0b", "c\u{1}d", ""]);
+        assert_eq!(parts_of(&key).expect("parts"), vec!["a\0b", "c\u{1}d", ""]);
+        // "ns1" must not be a prefix of "ns10".
+        assert!(!key_of("r", &["ns10", "x"]).starts_with(&prefix_of("r", &["ns1"])));
+    }
+
+    #[test]
+    fn failed_job_changes_nothing_and_later_jobs_see_earlier_ones() {
+        let path = scratch("group");
+        let store = Store::create(&path).expect("create");
+        store
+            .write(soon(), |txn| txn.put(&record("ns", "one", "k1")))
+            .expect("first");
+        let failed: Result<()> = store.write(soon(), |txn| {
+            txn.put(&record("ns", "two", "k2"))?;
+            Err(error::invalid("test", "abandon"))
+        });
+        assert!(failed.is_err());
+        let seen = store
+            .write(soon(), |txn| {
+                txn.put(&record("ns", "three", "k3"))?;
+                Ok(txn.scan(&RECORDS, &["ns"])?.len())
+            })
+            .expect("third");
+        assert_eq!(seen, 2);
+        let view = store.snapshot();
+        assert!(view.get(&RECORDS, &["ns", "two"]).expect("get").is_none());
+        assert_eq!(
+            view.find(&RECORDS, "key", &["ns", "k3"])
+                .expect("find")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn index_follows_a_changed_column_and_a_delete() {
+        let path = scratch("index");
+        let store = Store::create(&path).expect("create");
+        store
+            .write(soon(), |txn| {
+                txn.put(&record("ns", "one", "old"))?;
+                txn.put(&record("ns", "one", "new"))
+            })
+            .expect("write");
+        let view = store.snapshot();
+        assert!(
+            view.find(&RECORDS, "key", &["ns", "old"])
+                .expect("old")
+                .is_empty()
+        );
+        assert_eq!(
+            view.find(&RECORDS, "key", &["ns", "new"])
+                .expect("new")
+                .len(),
+            1
+        );
+        store
+            .write(soon(), |txn| txn.delete(&RECORDS, &["ns", "one"]))
+            .expect("delete");
+        assert!(
+            store
+                .snapshot()
+                .find(&RECORDS, "key", &["ns", "new"])
+                .expect("gone")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn postings_keep_document_frequency_exact() {
+        let path = scratch("postings");
+        let store = Store::create(&path).expect("create");
+        store
+            .write(soon(), |txn| {
+                txn.replace_postings("ns", "one", "alpha beta", true)?;
+                txn.replace_postings("ns", "two", "alpha gamma", true)?;
+                txn.replace_postings("ns", "one", "alpha delta", true)
+            })
+            .expect("index");
+        let view = store.snapshot();
+        assert_eq!(view.term_df("ns", "alpha").expect("df"), 2);
+        assert_eq!(view.term_df("ns", "beta").expect("df"), 0);
+        assert_eq!(view.postings("ns", "delta").expect("postings").len(), 1);
+        store
+            .write(soon(), |txn| txn.replace_postings("ns", "one", "", false))
+            .expect("remove");
+        let view = store.snapshot();
+        assert_eq!(view.term_df("ns", "alpha").expect("df"), 1);
+        assert!(view.postings("ns", "delta").expect("postings").is_empty());
+    }
+
+    #[test]
+    fn committed_rows_survive_reopen() {
+        let path = scratch("reopen");
+        let store = Store::create(&path).expect("create");
+        store
+            .write(soon(), |txn| {
+                txn.put_meta("schema_version", "1")?;
+                txn.put(&record("ns", "one", "k1"))
+            })
+            .expect("write");
+        drop(store);
+        let store = Store::open(&path, false).expect("open");
+        assert!(
+            store
+                .snapshot()
+                .get(&RECORDS, &["ns", "one"])
+                .expect("get")
+                .is_some()
+        );
+    }
 }

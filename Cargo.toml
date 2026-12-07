@@ -7,15 +7,10 @@ publish = false
 description = "Local-first agent knowledge engine"
 
 [dependencies]
-turso = { git = "https://github.com/tursodatabase/turso", rev = "12401e8c873fe676f1ab149d8951ac17f90aaa39", default-features = false }
+fjall = "=3.1.13"
 tokio = { git = "https://github.com/tokio-rs/tokio", rev = "d64421a1fcd56d17b6a6347935246fbd22052b74", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
 sha2 = { git = "https://github.com/RustCrypto/hashes", rev = "5f186a8d61939c22c66ce962835f851f85aad176" }
 unicode-normalization = { git = "https://github.com/unicode-rs/unicode-normalization", rev = "5a09b240cd3b2553ad4a794107d6f8d9228f4683" }
-# turso_core requests branches without default features. On rustc 1.102 that
-# no_std nightly path calls removed core::intrinsics::abort. Enabling the
-# upstream default std feature selects std::process::abort. Exact version is
-# the one already resolved for this Turso commit.
-branches = "=0.4.6"
 
 [profile.release]
 lto = "thin"

@@ -9,7 +9,7 @@ semantic retrieval and RAG are independently selectable capabilities.
 
 This branch contains the foundation (schemas, offline conformance checks, a
 product Skill) and an **unqualified `ake` engine under implementation** in
-`src/`: a local broker, a Turso MVCC store, the CLI and lexical retrieval. No
+`src/`: a local broker, a log-structured store with one group-committing writer, the CLI and lexical retrieval. No
 runtime gate G02-G10 has passed. Do not run it against private data and do not
 release it. The gate table, executed receipts and the list of known gaps in
 [validation](docs/validation.md) are the actual status. `foundation.json` still

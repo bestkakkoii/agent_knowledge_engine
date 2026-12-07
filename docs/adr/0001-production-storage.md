@@ -1,97 +1,65 @@
-# ADR-0001: Production storage is Turso MVCC
+# ADR-0001: Production storage is a log-structured store with group commit
 
 ## Status
 
-Provisional. This record is an unqualified work-in-progress checkpoint.
+Accepted for implementation. It replaces the provisional Turso MVCC decision.
 It is not a G02 pass and it does not authorize a production release.
 
 ## Context
 
-The engine needs one local production backend. Writers must be able to overlap
-when the backend allows it. Durability is `synchronous=FULL` (SQLite integer 2).
-A global application mutex is not acceptable. The comparison on this Windows
-host used the same shape for every candidate that could run: 8 workers, 4
-transactions each, 256-byte payloads, and 30 ms of sleep inside the transaction.
+The engine serves many agents on one host through one broker process. Writers
+must not slow each other down, readers must never wait for a writer, and an
+acknowledged write must survive a crash.
 
-PostgreSQL was the other concurrent-writer candidate. No `psql` client and no
-server are installed. Building PostgreSQL from source with Meson, Ninja and
-MSVC would be a large toolchain install, so that comparison is blocked. It is
-not recorded as a pass or a failure of PostgreSQL itself.
+Measured on the development host (Windows, NTFS, SATA SSD and USB NVMe, same
+result on both): a 4 KiB append followed by a flush costs about 2.6 ms, 1 MiB
+appended and flushed costs about 7 ms, and 100 scattered 4 KiB pages followed
+by a flush cost about 18 ms. A durable commit that rewrites scattered pages is
+therefore several times more expensive than one that appends to a log, and the
+gap grows with the number of pages a write touches.
 
-## Decision Drivers
+One record write touches about 70 keys (rows, postings, term statistics,
+receipt, audit entry). The same write load on three engines:
 
-- Overlapping writers without a process-wide write lock
-- A commit that remains visible after the database is reopened
-- An aborted transaction that does not become visible
-- Full synchronous durability
-- One transactional lexical index, committed with the record
+| Engine | 1 writer | 8 writers | 32 writers |
+| --- | --- | --- | --- |
+| Turso MVCC, `BEGIN CONCURRENT`, end to end | 53/s, p99 32 ms | 49/s, p99 380 ms | 35/s, p99 2152 ms |
+| redb (copy-on-write B-tree), one writer thread, in process | 88/s | 106/s, p99 89 ms | 141/s, p99 353 ms |
+| fjall (LSM), one writer thread, in process | 349/s | 1117/s, p99 8 ms | 2253/s, p99 27 ms |
 
-## Considered Options
-
-### Turso `12401e8c873fe676f1ab149d8951ac17f90aaa39`
-
-`journal_mode=mvcc` and `BEGIN CONCURRENT`. Screening reported `max_in_flight`
-8, `overlap_failures` 0, `synchronous` `"2"`, 32 rows before and after reopen,
-`child_commit_visible` 1 and `child_abort_visible` 0.
-
-### redb `5b78ec8227d473b9db7cc85e91befc460df82c98`
-
-Serialized control. One write transaction. `max_in_flight` 1. Commit child
-visible. Abort child returned `-2`: the parent could open the database, and
-the table read failed because the aborted transaction never committed the
-table. That is not a visible row.
-
-### SQLite WAL 3.54.1
-
-Serialized control. Source id printed by the probe:
-`2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6alt1`.
-WAL, `synchronous` 2, one connection per thread, busy timeout 30000 ms.
-`max_in_flight` 1. Reopen preserved 32 rows.
-
-### PostgreSQL
-
-Not measured. Client and server are absent. Source build was not forced.
+Turso's own maintainers describe the Rust engine as beta. Its optimistic
+transactions abort when two writers touch the same row, and every mutation of
+a namespace touches the same generation row, so concurrent writers could only
+finish by retrying.
 
 ## Decision
 
-The production backend is Turso at the pinned revision above, with
-`journal_mode=mvcc`, `synchronous=FULL`, and `BEGIN CONCURRENT`. redb and
-SQLite WAL remain controls. Lexical postings stay in the same SQL transaction.
-Tantivy is not added.
+The store is fjall `3.1.13`, an LSM tree with a journal, used through
+`src/store.rs`:
 
-Direct dependency `branches = "=0.4.6"` is required. Turso requests `branches`
-without default features, and that crate's nightly `no_std` path calls removed
-`core::intrinsics::abort` on rustc 1.102. The exact crates.io version already
-selected by Turso is pinned with its `std` feature so the build uses
-`std::process::abort`. The crate is not forked.
+- One writer thread owns all mutations. Each mutation is a job. The thread
+  runs every queued job against an in-memory overlay, appends the combined
+  changes to the journal as one atomic batch, syncs once, and then answers
+  every job. A job that fails changes nothing and does not affect the others
+  in its group.
+- Readers use snapshots. They never queue behind the writer.
+- Rows, secondary indexes, postings and term statistics are written in the
+  same batch, so an index can never disagree with its rows.
+- There is no retry loop and no write conflict. A job that has not started by
+  its request deadline is refused.
 
 ## Consequences
 
-Screening overlap is not a p99, a 100k-record benchmark, or a power-loss test.
-PostgreSQL remains an unresolved comparison. The absence of `psql` is not a
-final blocked verdict until an isolated build is attempted with toolchains
-already installed. Unix IPC was not executed on this host. Idle RSS and the
-primary latency budgets are still separate gates.
+End to end through the broker with separate CLI clients on the same host:
+1 client 279 writes/s (p99 4 ms), 8 clients 792/s (p99 12 ms), 32 clients
+1256/s (p99 31 ms), 128 clients 1551/s (p99 94 ms), with no failed, missing or
+duplicated write. `tools/workload.py` reproduces these figures.
 
-The product binary built before `src/store.rs::retry` was edited did not
-sustain eight concurrent clients. A 1000-record parallel ingest acknowledged
-367 writes and sampled 35 failures. A later reproduction of that binary
-acknowledged 311 writes and sampled 39 failures whose text was `cannot
-rollback - no transaction is active`. Each worker stops after 5 failures, so
-those counts are sample caps. An 8-attempt cap then acknowledged 716 of 1000
-writes, with 284 missing, 0 duplicates, and both the original conflict and
-the rollback cleanup still visible. Raising the cap to 64, counting a
-transient connect failure as an attempt, and using jittered backoff
-acknowledged all 1000 writes: 0 failures, 0 missing keys, 0 duplicates.
-That run is a correctness screen. Its write p99 was 2650 ms and it is not a
-finalist percentile. `production_release_allowed` stays false. Details are
-in `evidence/concurrency_retry_20261207.json`. The earlier unqualified
-record remains in `evidence/wip_concurrency_20261207.json`.
+The engine no longer needs the nightly-only `branches` pin. A cold release
+build takes under a minute instead of about thirteen.
 
-## References
-
-- `evidence/g02_backend_selection.json`
-- `evidence/concurrency_retry_20261207.json`
-- `evidence/wip_concurrency_20261207.json`
-- `probes/backend_compare`
-- `probes/sqlite_control/sqlite_probe.c`
+One process owns the store directory. Every other process goes through the
+broker. PostgreSQL was not measured and is not needed for one host; it remains
+the candidate if the store must be shared across machines. Power-loss
+behaviour, a 100k-record run, idle memory and the Unix transport are not yet
+measured.

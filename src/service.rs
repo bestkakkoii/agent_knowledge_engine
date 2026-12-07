@@ -1,5 +1,5 @@
 //! Authenticated local broker. Each accepted connection uses its own
-//! current-thread runtime so Turso transactions are not required to be Send.
+//! current-thread runtime. A blocked session never delays another one.
 
 use crate::app::{self, Service};
 use crate::config::Config;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const MAX_IN_FLIGHT: usize = 32;
+const MAX_IN_FLIGHT: usize = 256;
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 
 pub enum CallResult {
