@@ -31,6 +31,13 @@ const MESSAGE: usize = 400;
 const LONGEST: usize = 20_000;
 /// A prompt shorter than this asks nothing the store could answer.
 const SHORTEST: usize = 8;
+/// What a harness sends where a prompt goes without anyone having said it:
+/// the end of a background task, the output of a local command.
+const NOTICES: &[&str] = &[
+    "<task-notification>",
+    "<local-command-stdout>",
+    "<system-reminder>",
+];
 /// Seconds within which the same prompt at the same place is one prompt.
 const REPEATED: u64 = 10;
 /// How far above a file an allowed directory is looked for: the file, its
@@ -608,7 +615,7 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
 /// prompt the store cannot help costs nothing, and one it can costs a line.
 fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
     let prompt = event.text("prompt", "prompt").trim();
-    if prompt.chars().count() < SHORTEST {
+    if prompt.chars().count() < SHORTEST || NOTICES.iter().any(|tag| prompt.starts_with(tag)) {
         return Ok(String::new());
     }
     let now = time_utc::now();

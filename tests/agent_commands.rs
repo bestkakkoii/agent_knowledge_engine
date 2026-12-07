@@ -685,6 +685,10 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
     // A harness that reads two hook files runs the hook twice for one
     // prompt, which is kept once.
     say("Rename the puppy training schedule spreadsheet.");
+    // What the harness sends in the place of a prompt was said by no one.
+    let notice = "<task-notification>\n<summary>The durable write test on the NVMe drive \
+                  completed</summary>\n</task-notification>";
+    assert_eq!(say(notice), "");
     let out = machine.run_in(&place, &["resume"], "");
     assert_eq!(out.matches("puppy training").count(), 1, "{out}");
     assert_eq!(out.matches("durable write").count(), 1, "{out}");

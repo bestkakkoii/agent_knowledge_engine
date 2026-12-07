@@ -32,7 +32,8 @@ characters Grok shows of a refusal, and let through once allowed; the
 user's prompts, a compaction summary and a last reply given to the next
 session of the same place, and kept out of recall; a harness memory file
 recalled as a page; a prompt answered with the page that bears on it and an
-unrelated one with nothing; a prompt reported twice kept once.
+unrelated one with nothing; a prompt reported twice kept once and a task
+notice of the harness not kept.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command
@@ -170,7 +171,7 @@ agent.
 | Stray documents already on disk are not collected. | not built |
 | The stray-document rule goes by file name and extension only, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. That an existing file is left alone is not covered by a test. | `src/guard.rs`, `src/session.rs` `guarded` |
 | A harness memory file is mirrored when it is written whole, not when it is edited, and the page stays when the file is deleted. Only a `memory` directory under a harness home counts. | `src/session.rs` `mirrored` |
-| Each prompt of the user is a page in the `work` space and none is ever removed. | `src/session.rs` `prompted` |
+| Each prompt of the user is a page in the `work` space and none is ever removed, also when the directory of the place is gone. Text an orchestrator injects as a prompt is kept like a prompt. | `src/session.rs` `prompted` |
 | Work is keyed by place: two agents working in one directory at once share one record of it. | `src/session.rs` |
 | Grok discards what a prompt hook or a session-start hook prints, so a Grok session is given neither earlier work nor page hints; a tool-call hook could carry them and does not. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | harness limits; `src/session.rs` |
 | Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. The prompt is then kept once; whether Grok runs the tool-call hook once or twice there is not observed. | `tools/install.py` |
