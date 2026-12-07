@@ -346,25 +346,39 @@ pub mod pipe {
         }
     }
 
+    /// Connect to the broker. Between two accepts every pipe instance is
+    /// taken for a moment; a client that arrives then waits for the next
+    /// one instead of failing.
     pub fn connect(endpoint: &str) -> io::Result<Client> {
+        const ERROR_PIPE_BUSY: i32 = 231;
         let name = wide(OsStr::new(endpoint));
-        let handle = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                0x8000_0000 | 0x4000_0000,
-                0,
-                ptr::null_mut(),
-                3,
-                0x80,
-                ptr::null_mut(),
-            )
-        };
-        if handle == usize::MAX as RawHandle || handle.is_null() {
-            return Err(io::Error::last_os_error());
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut pause = std::time::Duration::from_millis(1);
+        loop {
+            let handle = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    0x8000_0000 | 0x4000_0000,
+                    0,
+                    ptr::null_mut(),
+                    3,
+                    0x80,
+                    ptr::null_mut(),
+                )
+            };
+            if handle != usize::MAX as RawHandle && !handle.is_null() {
+                return Ok(Client {
+                    file: unsafe { File::from_raw_handle(handle) },
+                });
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_PIPE_BUSY) || std::time::Instant::now() >= give_up
+            {
+                return Err(error);
+            }
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_millis(20));
         }
-        Ok(Client {
-            file: unsafe { File::from_raw_handle(handle) },
-        })
     }
 
     pub fn endpoint_is_local(endpoint: &str) -> bool {

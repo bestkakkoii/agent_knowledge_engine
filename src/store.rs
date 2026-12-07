@@ -1205,7 +1205,17 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
                     group: &group,
                     local: Overlay::new(),
                 };
-                let outcome = (request.job)(&mut txn);
+                // One job that panics fails alone. Its changes are dropped
+                // with its overlay and the writer keeps serving.
+                let job = request.job;
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut txn)))
+                        .unwrap_or_else(|_| {
+                            Err(error::internal(
+                                "storage",
+                                "A write job failed unexpectedly.",
+                            ))
+                        });
                 let local = txn.local;
                 if outcome.is_ok() {
                     group.extend(local);

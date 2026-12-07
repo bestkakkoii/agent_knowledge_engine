@@ -203,7 +203,7 @@ fn a_page_is_written_updated_linked_listed_and_forgotten() {
 }
 
 #[test]
-fn a_task_on_several_subjects_gets_a_page_for_each() {
+fn each_part_of_a_task_gets_a_page() {
     let machine = Machine::new();
     let page = |key: &str, title: &str, body: &str| {
         machine.ok(&["remember", key, "--title", title, "--body", body]);
@@ -235,24 +235,23 @@ fn a_task_on_several_subjects_gets_a_page_for_each() {
         "Proxy for outbound requests",
         "Outbound requests leave through the proxy on port 3128.",
     );
-    let task = "the build is slow because the compiler cache is cold, then sign the \
-                release and upload through the proxy";
-    let chosen = machine.recalled(&[task, "--pages", "3"]);
-    assert!(
-        chosen.iter().any(|key| key == "release.signing"),
-        "{chosen:?}"
-    );
-    assert!(chosen.iter().any(|key| key == "net.proxy"), "{chosen:?}");
-    assert!(
-        chosen.iter().any(|key| key.starts_with("build.cache.")),
-        "{chosen:?}"
-    );
-    // Plain ranking spends the same three places on the loudest subject.
-    let plain = machine.recalled(&[task, "--pages", "3", "--strategy", "topk"]);
-    assert!(
-        plain.iter().all(|key| key.starts_with("build.cache.")),
-        "{plain:?}"
-    );
+    // The task is stated as its three parts, the loud one at most length.
+    let parts = [
+        "the build is slow because the compiler cache is cold after the compiler changed",
+        "sign the release",
+        "upload through the proxy",
+    ];
+    let mut turns = vec!["--pages", "3"];
+    turns.extend_from_slice(&parts);
+    let chosen = machine.recalled(&turns);
+    assert_eq!(chosen.len(), 3, "{chosen:?}");
+    assert!(chosen[0].starts_with("build.cache."), "{chosen:?}");
+    assert_eq!(chosen[1..], ["release.signing", "net.proxy"], "{chosen:?}");
+    // Taken as one query, the loud part crowds a quieter one out.
+    let mut merged = vec!["--pages", "3", "--strategy", "topk"];
+    merged.extend_from_slice(&parts);
+    let plain = machine.recalled(&merged);
+    assert!(!plain.iter().any(|key| key == "net.proxy"), "{plain:?}");
 }
 
 #[test]

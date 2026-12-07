@@ -28,14 +28,13 @@ const RELATIONS: &[&str] = &["depends_on", "contradicts", "supersedes", "related
 
 /// BM25 term saturation and length normalization.
 const K1: f32 = 1.2;
-const B: f32 = 0.5;
-/// What is left of a query term's weight once a selected page covers it.
-/// Below one, later picks favour the parts of the task nothing covers yet.
-const COVERED: f32 = 0.3;
-/// A page is dropped when it adds less than this share of the first pick.
-const CUTOFF: f32 = 0.12;
+const B: f32 = 0.75;
+/// A query stops taking pages that score below this share of its best.
+const CUTOFF: f32 = 0.02;
 /// Single CJK characters match almost everything; bigrams carry the meaning.
 const UNIGRAM: f32 = 0.3;
+/// The fewest tokens of a long page worth showing.
+const MIN_SHARE: usize = 100;
 const MAX_TERMS: usize = 64;
 const CANDIDATES: usize = 200;
 
@@ -796,6 +795,20 @@ pub fn index(service: &Service, session: &Session, payload: &Value) -> Result<Va
     ]))
 }
 
+/// Words of a question that say nothing about its subject, as the analyzer
+/// emits them. They are dropped from queries only; pages index every word.
+static FILLER: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+    analyzer::tokens(
+        "a an the and or but if so than then of to in on for with by at from as into about \
+         after before is are was were be been being it its this that these those there their \
+         them they i we you our my me us do does did how what why when where which who can \
+         could should would will have has had make use using via need want get also both \
+         each any all some new old first against",
+    )
+    .into_iter()
+    .collect()
+});
+
 struct Term {
     text: String,
     weight: f32,
@@ -825,52 +838,54 @@ impl Loaded<'_> {
     }
 }
 
-/// Query terms with their weights. Each query counts the same, however
-/// long it is, so one wordy part of a task cannot crowd out the others.
+/// One query of a recall.
+struct Facet {
+    terms: Vec<Term>,
+    /// Matching pages with their score, best first.
+    ranked: Vec<(String, f32)>,
+    /// How far down `ranked` this query has picked.
+    next: usize,
+}
+
+/// The terms of one query with weights that sum to one, so a wordy query
+/// counts no more than a short one.
 fn query_terms(
     view: &dyn Reader,
     namespace_id: &str,
-    queries: &[String],
+    query: &str,
     pages: f32,
 ) -> Result<Vec<Term>> {
-    let mut merged: BTreeMap<String, f32> = BTreeMap::new();
-    for query in queries {
-        let mut seen = BTreeSet::new();
-        let tokens = analyzer::tokens(query)
-            .into_iter()
-            .filter(|token| seen.insert(token.clone()))
-            .collect::<Vec<_>>();
-        let has_bigram = tokens
-            .iter()
-            .any(|token| analyzer::is_cjk_term(token) && token.chars().count() > 1);
-        let mut weighted = Vec::new();
-        for token in tokens {
-            let df = view.term_df(namespace_id, &token)? as f32;
-            if df <= 0.0 {
-                continue;
-            }
-            // A term in most pages tells them apart poorly and costs a long scan.
-            if pages >= 50.0 && df * 2.0 > pages {
-                continue;
-            }
-            let mut weight = (1.0 + (pages - df + 0.5) / (df + 0.5)).ln();
-            if has_bigram && analyzer::is_cjk_term(&token) && token.chars().count() == 1 {
-                weight *= UNIGRAM;
-            }
-            weighted.push((token, weight));
-        }
-        let total: f32 = weighted.iter().map(|(_, weight)| weight).sum();
-        if total <= 0.0 {
+    let mut seen = BTreeSet::new();
+    let tokens = analyzer::tokens(query)
+        .into_iter()
+        .filter(|token| seen.insert(token.clone()))
+        .collect::<Vec<_>>();
+    let tokens = tokens
+        .into_iter()
+        .filter(|token| !FILLER.contains(token))
+        .collect::<Vec<_>>();
+    let has_bigram = tokens
+        .iter()
+        .any(|token| analyzer::is_cjk_term(token) && token.chars().count() > 1);
+    let mut terms = Vec::new();
+    for token in tokens {
+        let df = view.term_df(namespace_id, &token)? as f32;
+        if df <= 0.0 {
             continue;
         }
-        for (token, weight) in weighted {
-            *merged.entry(token).or_insert(0.0) += weight / total;
+        // A term in most pages tells them apart poorly and costs a long scan.
+        if pages >= 50.0 && df * 2.0 > pages {
+            continue;
         }
+        let mut weight = (1.0 + (pages - df + 0.5) / (df + 0.5)).ln();
+        if has_bigram && analyzer::is_cjk_term(&token) && token.chars().count() == 1 {
+            weight *= UNIGRAM;
+        }
+        terms.push(Term {
+            text: token,
+            weight,
+        });
     }
-    let mut terms = merged
-        .into_iter()
-        .map(|(text, weight)| Term { text, weight })
-        .collect::<Vec<_>>();
     terms.sort_by(|left, right| {
         right
             .weight
@@ -878,6 +893,10 @@ fn query_terms(
             .then(left.text.cmp(&right.text))
     });
     terms.truncate(MAX_TERMS);
+    let total: f32 = terms.iter().map(|term| term.weight).sum();
+    for term in &mut terms {
+        term.weight /= total;
+    }
     Ok(terms)
 }
 
@@ -943,13 +962,29 @@ fn excerpt(body: &str, terms: &[Term], allowance: usize) -> String {
     out
 }
 
+/// The largest level such that giving every page `min(need, level)` tokens
+/// stays within `budget`.
+fn fill_level(needs: &[usize], budget: usize) -> usize {
+    let mut sorted = needs.to_vec();
+    sorted.sort_unstable();
+    let mut left = budget;
+    for (position, need) in sorted.iter().enumerate() {
+        let sharers = sorted.len() - position;
+        if need * sharers > left {
+            return left / sharers;
+        }
+        left -= need;
+    }
+    usize::MAX
+}
+
 /// Return the pages a task needs within a token budget.
 ///
-/// Pages are ranked by BM25 over key, title, aliases and body. Selection is
-/// greedy over what the picks so far leave uncovered, so a task that touches
-/// several subjects gets a page for each instead of several pages on its
-/// loudest one. Pages a pick depends on follow it. Each page is shown whole
-/// when it fits, otherwise by its most relevant paragraphs.
+/// Each query is ranked by BM25 over key, title, aliases and body, and the
+/// queries take turns picking, so a task stated as several questions gets a
+/// page for each instead of several pages on its loudest one. Pages a pick
+/// depends on follow it. Short pages come whole and long ones share the
+/// rest of the budget, shown by their most relevant paragraphs.
 pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     json::reject_unknown(
         payload,
@@ -1000,42 +1035,67 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     let namespace = namespace_row(&view, &namespace_id)?;
     let pages = namespace.integer("active_records")?.max(1) as f32;
     let average = (view.len_total(&namespace_id)? as f32 / pages).max(1.0);
-    let terms = query_terms(&view, &namespace_id, &queries, pages)?;
-
-    // Per page, what each query term contributes.
     let mut lengths: HashMap<String, f32> = HashMap::new();
-    let mut matches: HashMap<String, Vec<(usize, f32)>> = HashMap::new();
-    for (position, term) in terms.iter().enumerate() {
-        for (record_id, tf) in view.postings(&namespace_id, &term.text)? {
-            let length = match lengths.get(&record_id) {
-                Some(length) => *length,
-                None => {
-                    let stored = view.doc_len(&namespace_id, &record_id)? as f32;
-                    let length = if stored > 0.0 { stored } else { average };
-                    lengths.insert(record_id.clone(), length);
-                    length
-                }
-            };
-            let tf = tf as f32;
-            let score =
-                term.weight * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * length / average));
-            matches
-                .entry(record_id)
-                .or_default()
-                .push((position, score));
+    let mut facets = Vec::new();
+    for query in &queries {
+        let terms = query_terms(&view, &namespace_id, query, pages)?;
+        let mut scores: HashMap<String, f32> = HashMap::new();
+        for term in &terms {
+            for (record_id, tf) in view.postings(&namespace_id, &term.text)? {
+                let length = match lengths.get(&record_id) {
+                    Some(length) => *length,
+                    None => {
+                        let stored = view.doc_len(&namespace_id, &record_id)? as f32;
+                        let length = if stored > 0.0 { stored } else { average };
+                        lengths.insert(record_id.clone(), length);
+                        length
+                    }
+                };
+                let tf = tf as f32;
+                *scores.entry(record_id).or_insert(0.0) +=
+                    term.weight * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * length / average));
+            }
         }
+        let mut ranked = scores.into_iter().collect::<Vec<_>>();
+        ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+        ranked.truncate(CANDIDATES);
+        facets.push(Facet {
+            terms,
+            ranked,
+            next: 0,
+        });
     }
-    let mut ranked = matches
-        .iter()
-        .map(|(record_id, parts)| {
-            (
-                record_id.as_str(),
-                parts.iter().map(|(_, score)| score).sum::<f32>(),
-            )
-        })
-        .collect::<Vec<_>>();
-    ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(right.0)));
-    ranked.truncate(CANDIDATES);
+    // Every query's terms, for choosing which paragraphs of a page to show.
+    let terms = {
+        let mut merged: BTreeMap<&str, f32> = BTreeMap::new();
+        for facet in &facets {
+            for term in &facet.terms {
+                *merged.entry(term.text.as_str()).or_insert(0.0) += term.weight;
+            }
+        }
+        merged
+            .into_iter()
+            .map(|(text, weight)| Term {
+                text: text.to_string(),
+                weight,
+            })
+            .collect::<Vec<_>>()
+    };
+    // All queries taken as one, best first.
+    let ranked = {
+        let mut merged: HashMap<&str, f32> = HashMap::new();
+        for facet in &facets {
+            for (record_id, score) in &facet.ranked {
+                *merged.entry(record_id.as_str()).or_insert(0.0) += score;
+            }
+        }
+        let mut ranked = merged
+            .into_iter()
+            .map(|(record_id, score)| (record_id.to_string(), score))
+            .collect::<Vec<_>>();
+        ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+        ranked
+    };
 
     let mut loaded = Loaded {
         view: &view,
@@ -1047,15 +1107,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     // (record, the page that pulled it in)
     let mut selected: Vec<(String, Option<String>)> = Vec::new();
     let mut taken: BTreeSet<String> = BTreeSet::new();
-    let mut remaining = vec![1.0_f32; terms.len()];
-    let cover = |remaining: &mut Vec<f32>, record_id: &str| {
-        if plain {
-            return;
-        }
-        for (position, _) in matches.get(record_id).map(Vec::as_slice).unwrap_or(&[]) {
-            remaining[*position] *= COVERED;
-        }
-    };
     // A query that names a page key gets that page first.
     for query in &queries {
         for word in std::iter::once(query.trim()).chain(query.split_whitespace()) {
@@ -1073,38 +1124,43 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             if !taken.contains(record_id) && loaded.fetch(record_id)? {
                 taken.insert(record_id.to_string());
                 selected.push((record_id.to_string(), None));
-                cover(&mut remaining, record_id);
             }
         }
     }
-    let mut first: Option<f32> = None;
-    while selected.len() < max_pages {
-        let mut best: Option<(&str, f32)> = None;
+    if plain {
         for (record_id, _) in &ranked {
-            if taken.contains(*record_id) {
-                continue;
+            if selected.len() >= max_pages {
+                break;
             }
-            let gain: f32 = matches[*record_id]
-                .iter()
-                .map(|(position, score)| remaining[*position] * score)
-                .sum();
-            if best.is_none_or(|(_, top)| gain > top) {
-                best = Some((*record_id, gain));
+            if taken.insert(record_id.clone()) && loaded.fetch(record_id)? {
+                selected.push((record_id.clone(), None));
             }
         }
-        let Some((record_id, gain)) = best else {
-            break;
-        };
-        if gain <= 0.0 || first.is_some_and(|top| gain < top * CUTOFF) {
-            break;
+    }
+    // The queries take turns, each taking its best page not yet taken, so
+    // every query is served before any gets a second page. A query stops
+    // once its next page scores a small fraction of its first.
+    let mut open = !plain;
+    while open && selected.len() < max_pages {
+        open = false;
+        for facet in &mut facets {
+            if selected.len() >= max_pages {
+                break;
+            }
+            let floor = facet.ranked.first().map_or(0.0, |(_, top)| top * CUTOFF);
+            while let Some((record_id, score)) = facet.ranked.get(facet.next) {
+                if *score < floor {
+                    facet.next = facet.ranked.len();
+                    break;
+                }
+                facet.next += 1;
+                if taken.insert(record_id.clone()) && loaded.fetch(record_id)? {
+                    selected.push((record_id.clone(), None));
+                    open = true;
+                    break;
+                }
+            }
         }
-        taken.insert(record_id.to_string());
-        if !loaded.fetch(record_id)? {
-            continue;
-        }
-        first.get_or_insert(gain);
-        selected.push((record_id.to_string(), None));
-        cover(&mut remaining, record_id);
     }
     // What a selected page depends on, and what replaced it, comes along.
     if !plain {
@@ -1137,9 +1193,10 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
     }
 
-    // Pack the pages into the budget.
-    let share = (budget / 3).max(250);
-    let mut used = 0;
+    // Pack the pages into the budget. Every page gets what it needs up to
+    // a common level, so short pages come whole and long ones share what
+    // is left. Pages that would get less than a useful excerpt are named
+    // instead of shown.
     let mut hits = Vec::new();
     let mut more = Vec::new();
     let brief = |page: &Page| {
@@ -1148,22 +1205,36 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             ("title", Value::from(page.field("title"))),
         ])
     };
-    for (record_id, parent) in &selected {
-        let Some(page) = loaded.page(record_id) else {
-            continue;
-        };
-        let header = estimate_tokens(&page.key) + estimate_tokens(page.field("title")) + 12;
-        let left = budget.saturating_sub(used);
-        if left < header + 40 {
-            more.push(brief(page));
-            continue;
+    let mut packed = selected
+        .iter()
+        .filter_map(|(record_id, parent)| {
+            let page = loaded.page(record_id)?;
+            let header = estimate_tokens(&page.key) + estimate_tokens(page.field("title")) + 12;
+            Some((page, parent, header, estimate_tokens(page.field("body"))))
+        })
+        .collect::<Vec<_>>();
+    let level = loop {
+        let fixed: usize = packed.iter().map(|(_, _, header, _)| header).sum();
+        let level = fill_level(
+            &packed.iter().map(|(.., body)| *body).collect::<Vec<_>>(),
+            budget.saturating_sub(fixed),
+        );
+        let starved = packed.iter().any(|(.., body)| level < MIN_SHARE.min(*body));
+        if !starved || packed.len() <= 1 {
+            break level;
         }
-        let allowance = share.min(left).saturating_sub(header);
+        if let Some((page, ..)) = packed.pop() {
+            more.push(brief(page));
+        }
+    };
+    more.reverse();
+    let mut used = 0;
+    for (page, parent, header, _) in packed {
         let body = page.field("body");
-        let text = if estimate_tokens(body) <= allowance {
+        let text = if estimate_tokens(body) <= level {
             body.to_string()
         } else {
-            excerpt(body, &terms, allowance)
+            excerpt(body, &terms, level)
         };
         used += header + estimate_tokens(&text);
         let mut shown = card(&view, &namespace_id, page, text)?;
@@ -1200,7 +1271,7 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         if more.len() >= 5 {
             break;
         }
-        if taken.contains(*record_id) || !loaded.fetch(record_id)? {
+        if taken.contains(record_id) || !loaded.fetch(record_id)? {
             continue;
         }
         if let Some(page) = loaded.page(record_id) {

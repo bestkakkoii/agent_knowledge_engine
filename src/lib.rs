@@ -13,6 +13,7 @@ pub mod json;
 pub mod platform;
 pub mod service;
 pub mod stage;
+mod stem;
 pub mod store;
 pub mod time_utc;
 

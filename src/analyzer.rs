@@ -57,6 +57,12 @@ pub fn tokens(original: &str) -> Vec<String> {
         }
         index += 1;
     }
+    // A word is indexed as its stem, so `tests` finds `testing`.
+    for token in &mut out {
+        if let Some(stemmed) = crate::stem::stem(token) {
+            *token = stemmed;
+        }
+    }
     out
 }
 
@@ -150,11 +156,11 @@ mod tests {
     #[test]
     fn identifiers_and_nfc() {
         let camel = tokens("camelCase");
-        assert!(has(&camel, "camelcase"));
-        assert!(has(&camel, "camel"));
-        assert!(has(&camel, "case"));
+        assert!(has(&camel, &tokens("camelcase")[0]));
+        assert!(has(&camel, &tokens("camel")[0]));
+        assert!(has(&camel, &tokens("case")[0]));
         assert!(has(&tokens("C++"), "c++"));
-        assert!(has(&tokens("pkg::Name"), "name"));
+        assert!(has(&tokens("pkg::Name"), &tokens("name")[0]));
         let decomposed = tokens("e\u{0301}");
         let composed = tokens("\u{00e9}");
         assert_eq!(decomposed, composed);
