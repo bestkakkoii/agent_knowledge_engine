@@ -55,8 +55,13 @@ event as JSON, and the engine answers where the agent is:
   directories and a harness's own directories are left alone. `ake allow
   <path> --reason <text>` lets one file through, or everything created in a
   directory inside the place of work (never the place itself or a directory
-  above one), and leaves the reason on record: for a document the user asked
-  for by name, and for the documents a project ships.
+  above one), and leaves the reason on record: for a document the owner
+  named, the documents a project ships, and an evidence bundle's index. It
+  prints the allowance's key, which `ake forget --space work` takes back.
+  Outside every repository a file named as knowledge (`notes`, `report`,
+  `findings` and the like) is refused even when allowed, and `ake allow`
+  refuses it: a live recheck showed agents allowing a findings file because
+  a coordinator's spec asked for it.
 - **A file written into a harness's private memory**, the `memory`
   directory under the harness home, is let through and also written as a
   page (`memory.<place>.<name>`), because no other harness reads that

@@ -118,7 +118,8 @@ command to use instead:
   file or a log.
 
 A report, notes, findings or a plan stay pages when a spec or another agent
-asks for them as a file: write the pages and answer with their keys. A message
+asks for them as a file: write the pages and answer with their keys. Outside
+every repository a file named like that is never allowed. A message
 to another agent is the message: give it with `--body`, or write it under
 your temporary directory, which is emptied anyway, and pass that file. Build
 products, deploy artifacts, evidence bundles and archives are outputs, not

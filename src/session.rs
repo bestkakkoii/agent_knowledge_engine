@@ -202,6 +202,14 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
                      Allow the file, or a directory inside the place.",
                 ));
             }
+            if guard::stray(&path).is_some() && guard::outside(&path) {
+                return Err(invalid(
+                    "cli",
+                    "That name is knowledge and the path is outside any repository: no \
+                     allowance lets it be written. Write `ake remember <key>` and reply with \
+                     the key, also when a spec or another agent asked for this file.",
+                ));
+            }
             let key = allowance(&path);
             engine
                 .tell(
@@ -750,31 +758,38 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));
-        let why = match guard::stray(&path) {
+        let word = guard::stray(&path);
+        let outside = guard::outside(&path);
+        let why = match word {
             Some(word) => format!("`{word}`"),
-            None if guard::outside(&path) => "outside any repository".to_string(),
+            None if outside => "outside any repository".to_string(),
             None => continue,
         };
         if path.exists() {
             continue;
         }
-        // The file, or a directory it lies in, may have been allowed.
-        // Without an engine to ask, the file is let through.
         let engine = Engine::open(arguments)?;
-        let allowances = path
-            .ancestors()
-            .take(ALLOWED_ABOVE)
-            .map(|path| Value::from(allowance(path)))
-            .collect();
-        let allowed = engine.ask(
-            "get",
-            &Value::object([
-                ("space", Value::from(SPACE)),
-                ("keys", Value::Array(allowances)),
-            ]),
-        )?;
-        if !allowed.is_some_and(|found| items(&found, "pages").is_empty()) {
-            continue;
+        // Named as knowledge and outside every repository, it is knowledge
+        // whoever asked for the file: no allowance lets it through.
+        let knowledge = word.is_some() && outside;
+        // Otherwise the file, or a directory it lies in, may have been
+        // allowed. Without an engine to ask, the file is let through.
+        if !knowledge {
+            let allowances = path
+                .ancestors()
+                .take(ALLOWED_ABOVE)
+                .map(|path| Value::from(allowance(path)))
+                .collect();
+            let allowed = engine.ask(
+                "get",
+                &Value::object([
+                    ("space", Value::from(SPACE)),
+                    ("keys", Value::Array(allowances)),
+                ]),
+            )?;
+            if !allowed.is_some_and(|found| items(&found, "pages").is_empty()) {
+                continue;
+            }
         }
         // Grok gives the model the first 256 characters of a refusal, so
         // each way out is named before that and the rest comes last.
@@ -782,15 +797,25 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(target);
-        let reason = format!(
-            "{name} is a stray document ({why}). Knowledge, also a file a spec asks for: \
-             `{ake} remember <key>`, reply with the key; work state: `{ake} handoff`. Only a \
-             file the owner named or the project ships: `{ake} allow <path>`, then write it \
-             again. A message body or draft: your temporary directory; an allowed directory \
-             covers its files; an evidence bundle's index is allowed like a shipped file.",
-            name = truncate(name, 40),
-            ake = engine.config.command,
-        );
+        let name = truncate(name, 40);
+        let ake = &engine.config.command;
+        let reason = if knowledge {
+            format!(
+                "{name}: knowledge by its name ({why}), outside any repository; no allowance \
+                 makes it a file. `{ake} remember <key>` and reply with the key, even if a spec \
+                 asks for the file; work state `{ake} handoff`; message body or draft: \
+                 temporary directory."
+            )
+        } else {
+            format!(
+                "{name} is a stray document ({why}). Knowledge, also a file a spec asks for: \
+                 `{ake} remember <key>`, reply with the key; work state: `{ake} handoff`. Only \
+                 a file the owner named or the project ships: `{ake} allow <path>`, then write \
+                 it again. A message body or draft: your temporary directory; an allowed \
+                 directory covers its files; an evidence bundle's index is allowed like a \
+                 shipped file."
+            )
+        };
         return Ok(if event.camel {
             Value::object([
                 ("decision", Value::from("deny")),

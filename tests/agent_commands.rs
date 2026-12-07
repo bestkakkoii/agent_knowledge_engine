@@ -655,8 +655,9 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         .get("permissionDecisionReason")
         .and_then(Value::as_str)
         .expect("reason");
+    // Named as knowledge and outside any repository: no allowance helps.
     assert!(
-        reason.contains("ake remember") && reason.contains("ake allow"),
+        reason.contains("ake remember") && reason.contains("no allowance"),
         "{reason}"
     );
 
@@ -686,40 +687,62 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         )
         .contains("\"deny\"")
     );
-    // Grok names the event in its own spelling and its fields in camelCase.
-    let out = machine.hook([
-        ("hookEventName", Value::from("pre_tool_use")),
-        ("toolName", Value::from("run_terminal_command")),
-        (
-            "toolInput",
-            Value::object([("command", Value::from("echo x > report.md"))]),
-        ),
-        ("cwd", path_value(&place)),
-    ]);
-    let answer = json::parse(out.trim().as_bytes()).expect("json");
-    assert_eq!(answer.get("decision").and_then(Value::as_str), Some("deny"));
-    // Grok cuts a refusal at 256 characters: every way out is before that.
-    let reason = answer
-        .get("reason")
-        .and_then(Value::as_str)
-        .expect("reason");
-    let shown = reason.chars().take(256).collect::<String>();
+    // Grok names the event in its own spelling and its fields in camelCase,
+    // and cuts a refusal at 256 characters: every way out is before that.
+    let grok = |cwd: &Path, command: &str| {
+        let out = machine.hook([
+            ("hookEventName", Value::from("pre_tool_use")),
+            ("toolName", Value::from("run_terminal_command")),
+            (
+                "toolInput",
+                Value::object([("command", Value::from(command))]),
+            ),
+            ("cwd", path_value(cwd)),
+        ]);
+        let answer = json::parse(out.trim().as_bytes()).expect("json");
+        assert_eq!(answer.get("decision").and_then(Value::as_str), Some("deny"));
+        let reason = answer
+            .get("reason")
+            .and_then(Value::as_str)
+            .expect("reason");
+        reason.chars().take(256).collect::<String>()
+    };
+    let shown = grok(ours, "echo x > docs/report.md");
     for needed in ["ake remember", "ake handoff", "ake allow", "write it again"] {
         assert!(shown.contains(needed), "{needed}: {shown}");
     }
+    let shown = grok(&place, "echo x > report.md");
+    for needed in ["ake remember", "ake handoff", "temporary directory"] {
+        assert!(shown.contains(needed), "{needed}: {shown}");
+    }
 
-    // The user asked for this one, and the agent says so on the record.
+    // Outside any repository a file named as knowledge cannot be allowed,
+    // whoever asked for it.
     let named = notes.to_str().expect("utf8");
+    let reason = "A coordinator spec names this file.";
+    let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
+    assert!(out.contains("no allowance"), "{out}");
+    assert!(write(&notes).contains("\"deny\""));
+
+    // Another document there, or a knowledge name in a repository, can be:
+    // the agent says on the record who asked.
+    let layout = place.join("console-layout.md");
+    let named = layout.to_str().expect("utf8");
     let out = machine.run_in(&machine.root, &["allow", named], "");
     assert!(out.contains("--reason"), "{out}");
-    let reason = "The user asked for NOTES.md by name.";
+    let reason = "The owner asked for console-layout.md by name.";
     let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
     assert!(out.starts_with("allowed "), "{out}");
-    assert_eq!(write(&notes), "");
+    assert_eq!(write(&layout), "");
+    let ours_notes = ours.join("docs").join("NOTES.md");
+    let named = ours_notes.to_str().expect("utf8");
+    let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
+    assert!(out.starts_with("allowed "), "{out}");
+    assert_eq!(write(&ours_notes), "");
     assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
 
     // A project that ships such documents allows their directory once.
-    let docs = place.join("docs");
+    let docs = ours.join("ake-guard-shipped");
     assert!(write(&docs.join("release-notes.md")).contains("\"deny\""));
     let out = machine.run_in(
         &machine.root,
