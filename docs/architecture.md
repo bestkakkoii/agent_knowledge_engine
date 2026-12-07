@@ -51,7 +51,8 @@ event as JSON, and the engine answers where the agent is:
   shell redirection, `tee`, `Out-File`. Existing files, temporary
   directories and a harness's own directories are left alone. `ake allow
   <path> --reason <text>` lets one file through, or everything created in a
-  directory, and leaves the reason on record: for a document the user asked
+  directory inside the place of work (never the place itself or a directory
+  above one), and leaves the reason on record: for a document the user asked
   for by name, and for the documents a project ships.
 - **A file written into a harness's private memory**, the `memory`
   directory under the harness home, is let through and also written as a

@@ -237,35 +237,38 @@ def query(
 
 
 def working_set(pid: int) -> int | None:
-    import ctypes
-    from ctypes import wintypes
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
 
-    class Counters(ctypes.Structure):
-        _fields_ = [
-            ("cb", wintypes.DWORD),
-            ("page_fault_count", wintypes.DWORD),
-            ("peak_working_set", ctypes.c_size_t),
-            ("working_set", ctypes.c_size_t),
-            ("quota_peak_paged", ctypes.c_size_t),
-            ("quota_paged", ctypes.c_size_t),
-            ("quota_peak_nonpaged", ctypes.c_size_t),
-            ("quota_nonpaged", ctypes.c_size_t),
-            ("pagefile", ctypes.c_size_t),
-            ("peak_pagefile", ctypes.c_size_t),
-        ]
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("page_fault_count", wintypes.DWORD),
+                ("peak_working_set", ctypes.c_size_t),
+                ("working_set", ctypes.c_size_t),
+                ("quota_peak_paged", ctypes.c_size_t),
+                ("quota_paged", ctypes.c_size_t),
+                ("quota_peak_nonpaged", ctypes.c_size_t),
+                ("quota_nonpaged", ctypes.c_size_t),
+                ("pagefile", ctypes.c_size_t),
+                ("peak_pagefile", ctypes.c_size_t),
+            ]
 
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    psapi = ctypes.WinDLL("psapi", use_last_error=True)
-    handle = kernel.OpenProcess(0x1000, False, pid)
-    if not handle:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        counters = Counters()
+        counters.cb = ctypes.sizeof(Counters)
+        ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+        kernel.CloseHandle(handle)
+        if not ok:
+            return None
+        return int(cast(int, counters.working_set))
+    else:
         return None
-    counters = Counters()
-    counters.cb = ctypes.sizeof(Counters)
-    ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
-    kernel.CloseHandle(handle)
-    if not ok:
-        return None
-    return int(cast(int, counters.working_set))
 
 
 def prepare(

@@ -15,7 +15,7 @@ use crate::json::{self, Value};
 use crate::service::CallResult;
 use crate::time_utc;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const COMMANDS: &[&str] = &["resume", "handoff", "allow", "hook"];
 
@@ -169,6 +169,24 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
                 .filter(|reason| !reason.trim().is_empty())
                 .ok_or_else(|| invalid("cli", "Say with --reason what the user asked for."))?;
             let path = here()?.join(local(path));
+            // One allowance must not switch the rule off for a whole place
+            // of work or for more than one.
+            let place = guard::place_of(&here()?);
+            let names = path
+                .components()
+                .filter(|part| matches!(part, Component::Normal(_)))
+                .count();
+            if path.join(".git").exists()
+                || guard::path_id(&path) == guard::path_id(&place)
+                || guard::within(&place, &path)
+                || names < 2
+            {
+                return Err(invalid(
+                    "cli",
+                    "A place of work, or a directory above one, is not allowed as a whole. \
+                     Allow the file, or a directory inside the place.",
+                ));
+            }
             engine
                 .tell(
                     "remember",

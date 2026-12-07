@@ -16,6 +16,7 @@ python tools/resolve_sources.py --check
 python -m ruff format --check tools tests dependencies
 python -m ruff check tools tests dependencies
 python -m mypy tools tests dependencies
+python -m mypy --platform linux tools tests dependencies   # what the Ubuntu CI job sees
 gitleaks git --no-banner --redact .         # every commit; no finding is allowed
 ```
 

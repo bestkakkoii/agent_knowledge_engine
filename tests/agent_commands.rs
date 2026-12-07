@@ -652,6 +652,16 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(write(&docs.join("release-notes.md")), "");
     assert_eq!(write(&docs.join("guide").join("test-plan.md")), "");
     assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
+
+    // One allowance never covers a place of work, or more than one.
+    let (real, inside) = machine.place();
+    let above = place.parent().expect("parent");
+    for whole in [real.as_path(), machine.root.as_path(), above] {
+        let named = whole.to_str().expect("utf8");
+        let reason = "The project ships all of it.";
+        let out = machine.run_in(&inside, &["allow", named, "--reason", reason], "");
+        assert!(out.contains("not allowed as a whole"), "{out}");
+    }
 }
 
 #[test]

@@ -353,12 +353,11 @@ def launchers(directory: Path, binary: Path) -> dict[Path, str]:
     """The files that make `ake` run the installed executable from a
     directory on PATH: one for cmd and PowerShell and one for a POSIX shell
     on Windows, a link elsewhere."""
-    if sys.platform != "win32":
-        return {directory / "ake": ""}
-    return {
+    scripts = {
         directory / "ake.cmd": f'@"{binary}" %*\r\n',
         directory / "ake": f'#!/bin/sh\nexec "{binary.as_posix()}" "$@"\n',
     }
+    return scripts if sys.platform == "win32" else {directory / "ake": ""}
 
 
 def place_launchers(directory: Path, binary: Path, ours: list[str]) -> list[Path]:
