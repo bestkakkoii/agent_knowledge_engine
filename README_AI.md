@@ -122,6 +122,7 @@ python tools/resolve_sources.py --check
 python -m ruff format --check tools tests dependencies
 python -m ruff check tools tests dependencies
 python -m mypy tools tests dependencies
+gitleaks git --no-banner --redact .         # every commit; no finding is allowed
 ```
 
 State what you ran and what it showed. A check that was not run is not a pass.

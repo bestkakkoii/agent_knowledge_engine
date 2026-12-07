@@ -56,7 +56,7 @@ class installer(unittest.TestCase):
         settings.write_text(json.dumps(before), encoding="utf-8")
         binary = self.root / "bin" / "ake.exe"
 
-        install.wire("claude", home, binary)
+        self.assertEqual(install.wire("claude", home, binary), (settings, "hooks"))
         install.wire("claude", home, binary)
         after = json.loads(settings.read_text(encoding="utf-8"))
         command = f"{binary.as_posix()} hook"
@@ -68,14 +68,31 @@ class installer(unittest.TestCase):
         self.assertEqual(after["hooks"]["PreToolUse"][0]["matcher"], "Write|Bash|PowerShell")
         self.assertEqual(sorted(after["hooks"]), sorted(install.HOOKS["claude"][1]))
 
-        install.unwire(settings)
+        install.unwire(settings, "hooks")
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), before)
 
         # A file this tool created alone goes away with its entries.
-        created = install.wire("grok", home, binary)
-        self.assertEqual(created, home / "hooks" / "ake.json")
-        install.unwire(created)
+        created, found = install.wire("grok", home, binary)
+        self.assertEqual((created, found), (home / "hooks" / "ake.json", "absent"))
+        install.unwire(created, found)
         self.assertFalse(created.exists())
+
+    def test_what_a_hook_file_held_is_put_back_as_it_was(self) -> None:
+        binary = self.root / "ake.exe"
+        for held in ('{"hooks": {}}', '{"model": "any"}', "{}"):
+            home = self.root / str(len(held))
+            home.mkdir()
+            file = home / "settings.json"
+            file.write_text(held, encoding="utf-8")
+            _, found = install.wire("claude", home, binary)
+            install.unwire(file, found)
+            self.assertEqual(json.loads(file.read_text(encoding="utf-8")), json.loads(held), held)
+
+    def test_text_outside_ascii_in_a_hook_file_is_kept_as_written(self) -> None:
+        settings = self.root / "settings.json"
+        settings.write_text('{"note": "café 設定"}', encoding="utf-8")
+        install.wire("claude", self.root, self.root / "ake.exe")
+        self.assertIn("café 設定", settings.read_text(encoding="utf-8"))
 
     def test_a_hook_file_that_is_not_json_is_left_as_it_is(self) -> None:
         settings = self.root / "settings.json"

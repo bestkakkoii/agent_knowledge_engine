@@ -1,23 +1,15 @@
+/// The commit the executable was built from, or `unknown` when the source is
+/// not a git checkout: an archive of the source must still build.
 fn main() {
-    let output = std::process::Command::new("git")
+    let sha = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
-        .output();
-    let sha = match output {
-        Ok(output) if output.status.success() => {
-            let text = String::from_utf8_lossy(&output.stdout);
-            let sha = text.trim();
-            if sha.len() == 40 && sha.chars().all(|ch| ch.is_ascii_hexdigit()) {
-                sha.to_string()
-            } else {
-                panic!("git rev-parse HEAD returned an unexpected commit id");
-            }
-        }
-        Ok(output) => panic!(
-            "git rev-parse HEAD failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ),
-        Err(error) => panic!("git rev-parse HEAD could not start: {error}"),
-    };
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|sha| sha.len() == 40 && sha.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=AKE_BUILD_COMMIT={sha}");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=.git/HEAD");
 }

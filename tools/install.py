@@ -248,7 +248,9 @@ def is_ours(handler: object) -> bool:
 
 
 def without_ours(document: dict[str, object]) -> None:
-    """Take this tool's hook entries out of a harness hook document."""
+    """Take this tool's hook entries out of a harness hook document, and
+    with them only what they alone were holding open: a group or an event
+    that is empty for another reason stays."""
     hooks = document.get("hooks")
     if not isinstance(hooks, dict):
         return
@@ -263,14 +265,12 @@ def without_ours(document: dict[str, object]) -> None:
                 kept.append(group)
                 continue
             others = [handler for handler in handlers if not is_ours(handler)]
-            if others:
+            if others or len(others) == len(handlers):
                 kept.append({**group, "hooks": others})
-        if kept:
+        if kept or len(kept) == len(groups):
             hooks[event] = kept
         else:
             del hooks[event]
-    if not hooks:
-        del document["hooks"]
 
 
 def read_hooks(file: Path) -> dict[str, object]:
@@ -289,17 +289,21 @@ def write_hooks(file: Path, document: dict[str, object]) -> None:
     """Replace the file in one step, so a harness never reads half of it."""
     file.parent.mkdir(parents=True, exist_ok=True)
     partial = file.with_name(file.name + ".partial")
-    partial.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    partial.write_text(text, encoding="utf-8", newline="\n")
     partial.replace(file)
 
 
-def wire(harness: str, home: Path, binary: Path) -> Path:
-    """Add the hook entries of one harness, replacing those of an earlier run."""
+def wire(harness: str, home: Path, binary: Path) -> tuple[Path, str]:
+    """Add the hook entries of one harness, replacing those of an earlier
+    run. Also says what was there, for `unwire` to put back: `absent` (no
+    file), `bare` (a file with no `hooks`) or `hooks`."""
     name, events = HOOKS[harness]
     file = home / name
     if is_link(file):
         raise failure(f"{file} is a link; its hooks were not changed.")
     document = read_hooks(file)
+    before = "absent" if not file.is_file() else "hooks" if "hooks" in document else "bare"
     without_ours(document)
     hooks = document.setdefault("hooks", {})
     if not isinstance(hooks, dict):
@@ -311,15 +315,19 @@ def wire(harness: str, home: Path, binary: Path) -> Path:
             group = {"matcher": matcher, **group}
         hooks.setdefault(event, []).append(group)
     write_hooks(file, document)
-    return file
+    return file, before
 
 
-def unwire(file: Path) -> None:
+def unwire(file: Path, before: str = "absent") -> None:
+    """Take this tool's entries out of a hook file and leave what `wire`
+    found: no file, a file with no `hooks`, or the `hooks` it had."""
     if not file.is_file() or is_link(file):
         return
     document = read_hooks(file)
     without_ours(document)
-    if document:
+    if before != "hooks" and document.get("hooks") == {}:
+        del document["hooks"]
+    if document or before != "absent":
         write_hooks(file, document)
     else:
         file.unlink()
@@ -374,6 +382,15 @@ def commit_of() -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def wired_of(manifest: dict[str, object]) -> dict[str, str]:
+    """Hook files and what each held before: a manifest written before that
+    was recorded lists the files only, and they are treated as created."""
+    wired = manifest.get("wired", {})
+    if isinstance(wired, dict):
+        return {str(file): str(before) for file, before in wired.items()}
+    return {str(file): "absent" for file in wired} if isinstance(wired, list) else {}
+
+
 def endpoint_of(root: Path) -> str:
     pipe = "ake-" + hashlib.sha256(str(root).encode()).hexdigest()[:16]
     return PIPES + pipe if sys.platform == "win32" else str(root / "broker.sock")
@@ -390,11 +407,11 @@ def install(arguments: argparse.Namespace) -> int:
     config = bin_dir / "ake.config.json"
     manifest_path = root / "install.json"
     placed: list[str] = []
-    wired: list[str] = []
+    wired: dict[str, str] = {}
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         placed = manifest["placed"]
-        wired = manifest.get("wired", [])
+        wired = wired_of(manifest)
     for directory in (root, bin_dir, root / "model"):
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -449,13 +466,15 @@ def install(arguments: argparse.Namespace) -> int:
     for skill_root in skill_roots:
         placed.append(str(place_skill(skill_root, binary, on_path)))
     for harness, home in homes.items():
-        wired.append(str(wire(harness, home, binary)))
+        file, before = wire(harness, home, binary)
+        # What the first run found is what an uninstall puts back.
+        wired.setdefault(str(file), before)
 
     manifest_path.write_text(
         json.dumps(
             {
                 "placed": sorted(set(placed)),
-                "wired": sorted(set(wired)),
+                "wired": wired,
                 "source_commit": commit_of(),
                 "model": MODEL if arguments.model != "none" else None,
             },
@@ -481,8 +500,8 @@ def install(arguments: argparse.Namespace) -> int:
     print(f"installed {binary}")
     print(f"store     {root / 'data'}: {check.stdout.splitlines()[0]}")
     print(f"meaning   {document.get('embedding_model', 'off: ranking by words only')}")
-    for file in sorted(set(wired)):
-        print(f"hooks     {file}")
+    for hooked in sorted(wired):
+        print(f"hooks     {hooked}")
     if "codex" in homes:
         print("          Codex runs new hooks only after they are trusted: `/hooks` in Codex")
     if "grok" in homes:
@@ -513,8 +532,8 @@ def uninstall(arguments: argparse.Namespace) -> int:
         raise failure(f"{manifest_path} is missing: nothing here was installed by this tool.")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     placed = [Path(item) for item in manifest["placed"]]
-    for file in manifest.get("wired", []):
-        unwire(Path(file))
+    for file, before in wired_of(manifest).items():
+        unwire(Path(file), before)
         print(f"unhooked {file}")
     for item in placed:
         # The executable is the one with its configuration beside it; the
@@ -527,7 +546,9 @@ def uninstall(arguments: argparse.Namespace) -> int:
             patiently(item.unlink, item)
             print(f"removed {item}")
         # The directory goes too when the installed files were all it held.
-        if item.parent.is_dir() and not any(item.parent.iterdir()):
+        # Never a directory this tool was only given, such as one on PATH.
+        made = item.parent.name == SKILL or root in item.parent.parents
+        if made and item.parent.is_dir() and not any(item.parent.iterdir()):
             item.parent.rmdir()
     manifest_path.unlink()
     kept = [root / name for name in ("data", "model", "owner.token") if (root / name).exists()]

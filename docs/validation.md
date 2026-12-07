@@ -16,6 +16,7 @@ python tools/resolve_sources.py --check
 python -m ruff format --check tools tests dependencies
 python -m ruff check tools tests dependencies
 python -m mypy tools tests dependencies
+gitleaks git --no-banner --redact .         # every commit; no finding is allowed
 ```
 
 `cargo test` covers, among others: a failed or panicking write job changes
@@ -163,8 +164,8 @@ agent.
 | Every `remember` leaves an idempotency row that is never removed. | `src/app/agent.rs` `commit` |
 | Agents other than the owner credential cannot use a space until a grant is written by hand. | `src/app/agent.rs` `create_space` |
 | Stray documents already on disk are not collected. | not built |
-| The stray-document rule goes by file name and extension only, and reads a shell command by its redirections and a few writing commands. A script that writes a file is not seen. | `src/guard.rs` |
-| A harness memory file is mirrored when it is written whole, not when it is edited, and the page stays when the file is deleted. | `src/session.rs` `mirrored` |
+| The stray-document rule goes by file name and extension only, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. That an existing file is left alone is not covered by a test. | `src/guard.rs`, `src/session.rs` `guarded` |
+| A harness memory file is mirrored when it is written whole, not when it is edited, and the page stays when the file is deleted. Only a `memory` directory under a harness home counts. | `src/session.rs` `mirrored` |
 | Each prompt of the user is a page in the `work` space and none is ever removed. | `src/session.rs` `prompted` |
 | Work is keyed by place: two agents working in one directory at once share one record of it. | `src/session.rs` |
 | Grok gives a session no context from a hook, so a Grok session is not given earlier work; its hooks need the folder trusted, and Codex needs new hooks trusted once. | harness limits |

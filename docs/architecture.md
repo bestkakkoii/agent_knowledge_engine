@@ -49,11 +49,13 @@ event as JSON, and the engine answers where the agent is:
   The same holds whichever tool creates the file: a write tool, a patch, a
   shell redirection, `tee`, `Out-File`. Existing files, temporary
   directories and a harness's own directories are left alone. `ake allow
-  <path> --reason <text>` lets one file through and leaves the reason on
-  record, for a document the user asked for by name.
-- **A file written into a harness's private memory** is let through and also
-  written as a page (`memory.<place>.<name>`), because no other harness
-  reads that directory.
+  <path> --reason <text>` lets one file through, or everything created in a
+  directory, and leaves the reason on record: for a document the user asked
+  for by name, and for the documents a project ships.
+- **A file written into a harness's private memory**, the `memory`
+  directory under the harness home, is let through and also written as a
+  page (`memory.<place>.<name>`), because no other harness reads that
+  directory.
 
 `src/guard.rs` holds the name rules and reads no store, so the check costs a
 process start. A hook that fails lets the agent continue.

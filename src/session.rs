@@ -31,6 +31,9 @@ const MESSAGE: usize = 400;
 const LONGEST: usize = 20_000;
 /// A prompt shorter than this asks nothing the store could answer.
 const SHORTEST: usize = 8;
+/// How far above a file an allowed directory is looked for: the file, its
+/// directory and six more.
+const ALLOWED_ABOVE: usize = 8;
 /// Pages named to the agent beside a prompt.
 const HINTS: usize = 4;
 
@@ -444,6 +447,20 @@ fn keep(engine: &Engine, work: &Work, part: &str, title: &str, body: &str) -> Re
     Ok(())
 }
 
+/// Where the agent harnesses of this user keep their own files.
+fn harness_homes() -> Vec<PathBuf> {
+    let mut homes = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    let user = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    if let Some(user) = std::env::var_os(user) {
+        homes.extend([".claude", ".codex", ".grok"].map(|name| Path::new(&user).join(name)));
+    }
+    homes
+}
+
 /// A harness keeps its own memory files, which no other harness reads. A
 /// memory an agent writes there is also written as a page of the shared
 /// store, so an agent of any kind recalls it. Nothing is refused and the
@@ -453,11 +470,13 @@ fn mirrored(arguments: &Arguments, work: &Work, path: &Path, content: &str) -> R
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
+    // A project may have a `memory` directory of its own; only the one a
+    // harness keeps under its home is the harness's.
     let in_memory = path.parent().is_some_and(|parent| {
         parent
             .components()
             .any(|part| matches!(part.as_os_str().to_str(), Some("memory" | "memories")))
-    });
+    }) && harness_homes().iter().any(|home| guard::within(path, home));
     let markdown = path.extension().is_some_and(|extension| extension == "md");
     if !in_memory || !markdown || stem.eq_ignore_ascii_case("memory") || content.trim().is_empty() {
         return Ok(());
@@ -519,14 +538,19 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
         let Some(word) = guard::stray(&path).filter(|_| !path.exists()) else {
             continue;
         };
-        // The agent may have said the user asked for this file. Without an
-        // engine to ask, the file is let through.
+        // The file, or a directory it lies in, may have been allowed.
+        // Without an engine to ask, the file is let through.
         let engine = Engine::open(arguments)?;
+        let allowances = path
+            .ancestors()
+            .take(ALLOWED_ABOVE)
+            .map(|path| Value::from(allowance(path)))
+            .collect();
         let allowed = engine.ask(
             "get",
             &Value::object([
                 ("space", Value::from(SPACE)),
-                ("keys", Value::Array(vec![Value::from(allowance(&path))])),
+                ("keys", Value::Array(allowances)),
             ]),
         )?;
         if !allowed.is_some_and(|found| items(&found, "pages").is_empty()) {
@@ -536,8 +560,9 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
             "denied: {name} is a stray document (name contains `{word}`). Store the content \
              instead: `{ake} remember <key> --kind <kind>` (page on stdin) for a finding, \
              decision, procedure or failed approach; `{ake} handoff` (state on stdin) for \
-             unfinished work. If the user asked for this exact file: `{ake} allow \"{path}\" \
-             --reason \"<their request>\"`, then write it again.",
+             unfinished work. If the project ships this file or the user asked for it: `{ake} \
+             allow \"{path}\" --reason \"<why>\"` (a directory allows what is created in it), \
+             then write it again.",
             name = path
                 .file_name()
                 .and_then(|name| name.to_str())

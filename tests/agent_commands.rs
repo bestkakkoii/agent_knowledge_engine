@@ -116,7 +116,6 @@ impl Machine {
 impl Drop for Machine {
     fn drop(&mut self) {
         let _ = self.run(&["serve", "stop"], None);
-        let _ = fs::remove_dir_all(self.outside());
         // The broker releases its files a moment after it answers.
         for _ in 0..50 {
             if fs::remove_dir_all(&self.root).is_ok() || !Path::new(&self.root).exists() {
@@ -386,17 +385,14 @@ fn a_long_page_is_cut_to_its_relevant_part_and_the_listing_folds() {
 }
 
 impl Machine {
-    /// Where this machine's place of work is: outside the system's temporary
-    /// directory, where nothing an agent writes is a stray document.
-    fn outside(&self) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(self.root.file_name().expect("name"))
+    /// The home of this machine's agent harness.
+    fn harness(&self) -> PathBuf {
+        self.root.join("harness")
     }
 
     /// A directory that is a place of work, and a directory inside it.
     fn place(&self) -> (PathBuf, PathBuf) {
-        let place = self.outside().join("place");
+        let place = self.root.join("place");
         let inside = place.join("src");
         fs::create_dir_all(place.join(".git")).expect("place");
         fs::create_dir_all(&inside).expect("inside");
@@ -406,6 +402,8 @@ impl Machine {
     fn run_in(&self, directory: &Path, args: &[&str], input: &str) -> String {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ake"))
             .env("AKE_CONFIG", &self.config)
+            .env("CLAUDE_CONFIG_DIR", self.harness())
+            .env_remove("CODEX_HOME")
             .current_dir(directory)
             .args(args)
             .stdin(Stdio::piped())
@@ -538,7 +536,15 @@ fn work_is_resumed_by_whoever_comes_next() {
 #[test]
 fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     let machine = Machine::new();
-    let (place, inside) = machine.place();
+    // Nothing is written: the rule goes by the name of a file that is not
+    // there. The scratch directory of a test is disposable, where no
+    // document is stray, so the place is one that does not exist.
+    let place = PathBuf::from(if cfg!(windows) {
+        r"C:\ake-guard\place"
+    } else {
+        "/ake-guard/place"
+    });
+    let inside = place.join("src");
     let write = |path: &Path| {
         machine.hook([
             ("hook_event_name", Value::from("PreToolUse")),
@@ -582,11 +588,9 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         "{reason}"
     );
 
-    // What a project ships, and a file that is already there, pass in silence.
+    // What a project ships passes in silence.
     assert_eq!(write(&place.join("README.md")), "");
     assert_eq!(write(&inside.join("report.rs")), "");
-    fs::write(place.join("PLAN.md"), "kept").expect("plan");
-    assert_eq!(write(&place.join("PLAN.md")), "");
 
     // The same rule whichever tool creates the file.
     assert!(shell("Bash", "cat > findings.md <<'EOF'\ntext\nEOF").contains("\"deny\""));
@@ -612,20 +616,31 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(answer.get("decision").and_then(Value::as_str), Some("deny"));
 
     // The user asked for this one, and the agent says so on the record.
-    let out = machine.run_in(&place, &["allow", "NOTES.md"], "");
+    let named = notes.to_str().expect("utf8");
+    let out = machine.run_in(&machine.root, &["allow", named], "");
     assert!(out.contains("--reason"), "{out}");
+    let reason = "The user asked for NOTES.md by name.";
+    let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
+    assert!(out.starts_with("allowed "), "{out}");
+    assert_eq!(write(&notes), "");
+    assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
+
+    // A project that ships such documents allows their directory once.
+    let docs = place.join("docs");
+    assert!(write(&docs.join("release-notes.md")).contains("\"deny\""));
     let out = machine.run_in(
-        &place,
+        &machine.root,
         &[
             "allow",
-            "NOTES.md",
+            docs.to_str().expect("utf8"),
             "--reason",
-            "The user asked for NOTES.md by name.",
+            "The project ships its documentation here.",
         ],
         "",
     );
     assert!(out.starts_with("allowed "), "{out}");
-    assert_eq!(write(&notes), "");
+    assert_eq!(write(&docs.join("release-notes.md")), "");
+    assert_eq!(write(&docs.join("guide").join("test-plan.md")), "");
     assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
 }
 
@@ -662,7 +677,11 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
 fn a_memory_one_harness_keeps_is_recalled_by_every_agent() {
     let machine = Machine::new();
     let (place, _) = machine.place();
-    let memory = machine.outside().join("harness").join("memory");
+    let memory = machine
+        .harness()
+        .join("projects")
+        .join("one")
+        .join("memory");
     let write = |name: &str, content: &str| {
         machine.hook([
             ("hook_event_name", Value::from("PreToolUse")),
@@ -705,6 +724,24 @@ The verifier interpreter with ruff and mypy is in the tools environment.
         "{out}"
     );
     assert!(!out.contains("description:"), "{out}");
+
+    // A project's own directory of that name is the project's.
+    let own = place.join("memory").join("design.md");
+    machine.hook([
+        ("hook_event_name", Value::from("PreToolUse")),
+        ("tool_name", Value::from("Write")),
+        (
+            "tool_input",
+            Value::object([
+                ("file_path", path_value(&own)),
+                (
+                    "content",
+                    Value::from("The allocator design of this project."),
+                ),
+            ]),
+        ),
+        ("cwd", path_value(&place)),
+    ]);
     assert!(machine.ok(&["index"]).starts_with(
         "1 pages
 "

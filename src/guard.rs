@@ -229,6 +229,11 @@ fn normal(path: &Path) -> String {
     }
 }
 
+/// Whether `path` lies in `directory`, however either is spelled.
+pub fn within(path: &Path, directory: &Path) -> bool {
+    normal(path).starts_with(&(normal(directory) + "/"))
+}
+
 /// A short name for a path that is the same for every process: sixteen
 /// hexadecimal digits.
 pub fn path_id(path: &Path) -> String {

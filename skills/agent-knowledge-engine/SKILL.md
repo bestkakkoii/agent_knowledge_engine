@@ -104,8 +104,9 @@ findings, a plan or a handoff, write pages and give the reader their keys. The
 repository holds what the project ships; knowledge lives in the store, where
 the next agent finds it with one recall. Where hooks are installed, creating
 such a file is refused with the command to use instead. A document the user
-asked for by name is a deliverable: `ake allow <path> --reason "<their
-request>"`, then write it where they asked.
+asked for by name, or one the project ships, is a deliverable: `ake allow
+<path> --reason "<why>"`, then write it. Allowing a directory covers what is
+created in it.
 
 ## Work in progress
 
