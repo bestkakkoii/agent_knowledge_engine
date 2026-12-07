@@ -21,11 +21,13 @@ Claude Code (`settings.json`), Codex (`hooks.json`) and Grok
 call `ake hook`, which refuses stray documents, keeps what the user said and
 gives a new session the state of the work in its directory.
 
-It never edits PATH or the environment: when `ake` on PATH is not the
-installed one, the configuration and the installed Skill name the executable
-by its path. Running it again updates everything and keeps the store.
-`uninstall` removes what `install` placed and its hook entries, and keeps the
-store, the model and the credential unless `--delete-data` is given.
+It never edits PATH or the environment. `--entry-dir <directory on PATH>`
+places launchers there that run the installed executable, without a second
+copy of it. When `ake` on PATH is not the installed one, the configuration
+and the installed Skill name the executable by its path. Running it again
+updates everything and keeps the store. `uninstall` removes what `install`
+placed and its hook entries, and keeps the store, the model and the
+credential unless `--delete-data` is given.
 """
 
 from __future__ import annotations
@@ -335,6 +337,43 @@ def place_skill(directory: Path, binary: Path, on_path: bool) -> Path:
     return skill / "SKILL.md"
 
 
+def launchers(directory: Path, binary: Path) -> dict[Path, str]:
+    """The files that make `ake` run the installed executable from a
+    directory on PATH: one for cmd and PowerShell and one for a POSIX shell
+    on Windows, a link elsewhere."""
+    if sys.platform != "win32":
+        return {directory / "ake": ""}
+    return {
+        directory / "ake.cmd": f'@"{binary}" %*\r\n',
+        directory / "ake": f'#!/bin/sh\nexec "{binary.as_posix()}" "$@"\n',
+    }
+
+
+def place_launchers(directory: Path, binary: Path, ours: list[str]) -> list[Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    files = launchers(directory, binary)
+    for file in files:
+        if (file.exists() or is_link(file)) and str(file) not in ours:
+            raise failure(f"{file} exists and was not placed by this tool; it was left as it is.")
+    for file, text in files.items():
+        if sys.platform != "win32":
+            file.unlink(missing_ok=True)
+            file.symlink_to(binary)
+        else:
+            file.write_bytes(text.encode("utf-8"))
+    return list(files)
+
+
+def commit_of() -> str | None:
+    done = subprocess.run(
+        ["git", "-C", str(REPOSITORY), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
 def endpoint_of(root: Path) -> str:
     pipe = "ake-" + hashlib.sha256(str(root).encode()).hexdigest()[:16]
     return PIPES + pipe if sys.platform == "win32" else str(root / "broker.sock")
@@ -366,8 +405,15 @@ def install(arguments: argparse.Namespace) -> int:
     patiently(lambda: shutil.copyfile(source, binary), binary)
     shutil.copymode(source, binary)
 
+    entries: list[Path] = []
+    if arguments.entry_dir:
+        entries = place_launchers(Path(arguments.entry_dir).resolve(), binary, placed)
+        placed += [str(entry) for entry in entries]
     found = shutil.which("ake")
-    on_path = found is not None and Path(found).resolve() == binary.resolve()
+    on_path = found is not None and Path(found).resolve() in (
+        binary.resolve(),
+        *(entry.resolve() for entry in entries),
+    )
     document: dict[str, object] = {
         "schema_version": 1,
         "command": "ake" if on_path else binary.as_posix(),
@@ -406,7 +452,16 @@ def install(arguments: argparse.Namespace) -> int:
         wired.append(str(wire(harness, home, binary)))
 
     manifest_path.write_text(
-        json.dumps({"placed": sorted(set(placed)), "wired": sorted(set(wired))}, indent=2) + "\n",
+        json.dumps(
+            {
+                "placed": sorted(set(placed)),
+                "wired": sorted(set(wired)),
+                "source_commit": commit_of(),
+                "model": MODEL if arguments.model != "none" else None,
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
 
@@ -461,12 +516,14 @@ def uninstall(arguments: argparse.Namespace) -> int:
     for file in manifest.get("wired", []):
         unwire(Path(file))
         print(f"unhooked {file}")
-    configs = [item for item in placed if item.name == "ake.config.json" and item.is_file()]
     for item in placed:
-        if item.stem == "ake" and item.is_file() and configs:
-            run(item, configs[0], "serve", "stop")
+        # The executable is the one with its configuration beside it; the
+        # launchers on PATH share its name.
+        config = item.with_name("ake.config.json")
+        if item.name == EXECUTABLE and item.is_file() and config.is_file():
+            run(item, config, "serve", "stop")
     for item in placed:
-        if item.is_file() and not is_link(item):
+        if is_link(item) or item.is_file():
             patiently(item.unlink, item)
             print(f"removed {item}")
         # The directory goes too when the installed files were all it held.
@@ -499,6 +556,7 @@ def main() -> int:
     add.add_argument("--codex-home", help="default: CODEX_HOME, else ~/.codex")
     add.add_argument("--grok-home", help="default: ~/.grok")
     add.add_argument("--bin-dir", help="where the executable goes; default <root>/bin")
+    add.add_argument("--entry-dir", help="a directory on PATH to place `ake` launchers in")
     add.add_argument("--skill-root", help="one Skill directory in place of each harness's own")
     add.add_argument("--model", choices=[*TABLES, "none"], default="512")
     add.add_argument("--model-source", help="directory holding the model files; no download")

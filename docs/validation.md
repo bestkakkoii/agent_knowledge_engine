@@ -105,6 +105,19 @@ configuration in the environment. A second run keeps the store. `uninstall
 --delete-data` leaves no file and no process, and a harness hook file gets
 back exactly what it held before.
 
+### Cost of a hook (`ake hook`, release build, broker running)
+
+| Event | Process alone, p50 | Through Git Bash, as Claude Code runs it, p50 |
+| --- | --- | --- |
+| a tool call that creates no file | 17 ms | 76 ms |
+| a prompt: kept, and answered with page titles | 22 ms | 74 ms |
+| the end of a turn: last reply kept | 19 ms | 80 ms |
+| a session start | 20 ms | 75 ms |
+
+The shell the harness starts is three quarters of it. In tokens: nothing for
+a tool call that is let through, one line for a prompt some page bears on,
+and at most 1000 tokens for a new session in a place that holds earlier work.
+
 ### In real harnesses
 
 One disposable install, hooks wired at project level, one task: find the
@@ -128,7 +141,7 @@ installed git and record it for the next agent.
   the hint costs when it is wrong.
 - How often the stray-document rule refuses a file a project needs, and how
   often an agent then uses `ake allow` correctly.
-- Hook latency per tool call in each harness.
+- Hook latency inside Codex and Grok, whose shells differ.
 - Token savings, time and files left on disk in real sessions, against the
   same tasks done without the engine. This comparison is the acceptance bar.
 

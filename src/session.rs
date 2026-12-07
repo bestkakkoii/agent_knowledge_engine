@@ -23,6 +23,8 @@ pub const COMMANDS: &[&str] = &["resume", "handoff", "allow", "hook"];
 const SPACE: &str = "work";
 /// Tokens of a resume when none are asked for.
 const BUDGET: i64 = 2000;
+/// Tokens a new session is given unasked.
+const SESSION: usize = 1000;
 /// The most one message of the user takes in a resume, in tokens.
 const MESSAGE: usize = 400;
 /// The longest message kept, in characters.
@@ -408,7 +410,7 @@ fn hook(arguments: &Arguments) -> Result<String> {
         }
         "SessionStart" => {
             let engine = Engine::open(arguments)?;
-            let text = resume(&engine, &work, 2000)?;
+            let text = resume(&engine, &work, SESSION)?;
             // A context that was only compacted, resumed or forked still
             // holds the work; one line says where the rest is.
             Ok(match event.text("source", "source") {
