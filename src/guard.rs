@@ -65,6 +65,8 @@ const CONVENTIONAL: &[&str] = &[
 const STRAY_DATA: &[&str] = &["evidence", "receipt", "report", "finding", "audit"];
 /// Directories that belong to an agent harness.
 const EXEMPT: &[&str] = &[
+    "archive",
+    "archives",
     "memory",
     "memories",
     "skills",
@@ -173,10 +175,15 @@ enum Piece {
 
 /// Commands whose operands are files they write.
 const WRITERS: &[&str] = &["tee", "out-file", "set-content", "add-content", "new-item"];
+/// Commands that change the directory the rest of a command line works in.
+const MOVERS: &[&str] = &["cd", "chdir", "pushd", "set-location", "sl"];
 
 /// The files a shell command may write: targets of `>` and `>>`, and the
 /// operands of `tee` and of the PowerShell commands that write a file. Read
-/// up to the first here-document, whose text is not commands.
+/// up to the first here-document, whose text is not commands. A relative
+/// target after a `cd` is joined to that directory. A target this cannot
+/// know, one named through a variable or after a `cd` to one, is left out:
+/// a guess would refuse a write into the agent's own scratch directory.
 pub fn written_by(command: &str) -> Vec<String> {
     let command = match command.find("<<") {
         Some(at) => &command[..at],
@@ -226,26 +233,69 @@ pub fn written_by(command: &str) -> Vec<String> {
     let mut targets = Vec::new();
     let mut writing = false;
     let mut redirected = false;
+    let mut first = true;
+    let mut moving = false;
+    // Where relative paths now start: None for the session's directory,
+    // Some(None) for a directory that cannot be known.
+    let mut moved: Option<Option<String>> = None;
+    let mut target = |word: String, moved: &Option<Option<String>>| {
+        if unknowable(&word) {
+            return;
+        }
+        match moved {
+            _ if absolute(&word) => targets.push(word),
+            None => targets.push(word),
+            Some(Some(directory)) => targets.push(format!("{directory}/{word}")),
+            Some(None) => {}
+        }
+    };
     for piece in pieces {
         match piece {
             Piece::Redirect => redirected = true,
             Piece::Break => {
                 writing = false;
                 redirected = false;
+                moving = false;
+                first = true;
             }
             Piece::Word(word) => {
+                let name = word.to_ascii_lowercase();
                 if redirected {
-                    targets.push(word);
+                    target(word, &moved);
                     redirected = false;
+                } else if moving && !word.starts_with('-') && name != "/d" {
+                    moved = Some(match &moved {
+                        _ if unknowable(&word) => None,
+                        _ if absolute(&word) => Some(word),
+                        None => Some(word),
+                        Some(Some(directory)) => Some(format!("{directory}/{word}")),
+                        Some(None) => None,
+                    });
+                    moving = false;
                 } else if writing && !word.starts_with('-') {
-                    targets.push(word);
-                } else if WRITERS.contains(&word.to_ascii_lowercase().as_str()) {
+                    target(word, &moved);
+                } else if first && MOVERS.contains(&name.as_str()) {
+                    moving = true;
+                } else if WRITERS.contains(&name.as_str()) {
                     writing = true;
                 }
+                first = false;
             }
         }
     }
     targets
+}
+
+/// A path the shell fills in: a variable, or a home directory.
+fn unknowable(word: &str) -> bool {
+    word.contains('$') || word.contains('%') || word.starts_with('~')
+}
+
+fn absolute(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    word.starts_with('/')
+        || word.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
 }
 
 /// The files a patch in the `*** Add File: <path>` form creates.
@@ -372,6 +422,7 @@ mod tests {
             // build of 2026-12-07 before scratchpads were exempt.
             "/data/session/scratchpad/gitleaks_gate/agent_probe_A/notes.txt",
             "/repo/notes",
+            "/backup/archives/fix_20261207/README.txt",
         ] {
             assert_eq!(stray(Path::new(path)), None, "{path}");
         }
@@ -425,6 +476,22 @@ mod tests {
             ["/dev/null"]
         );
         assert!(written_by("grep -n report src/lib.rs").is_empty());
+        // A `cd` moves where a relative target lands; a variable is not
+        // guessed at.
+        assert_eq!(
+            written_by("cd scratchpad && cat > review.md"),
+            ["scratchpad/review.md"]
+        );
+        assert_eq!(
+            written_by("cd /work && cd docs; echo x > /abs/plan.md; echo y > out.md"),
+            ["/abs/plan.md", "/work/docs/out.md"]
+        );
+        assert!(written_by("cat > $S/r2/findings_after.md").is_empty());
+        assert!(written_by("cd \"$D\" && echo x > evidence.md").is_empty());
+        assert_eq!(
+            written_by("Set-Content -Path $env:TEMP\\notes.md -Value x"),
+            ["x"]
+        );
     }
 
     #[test]

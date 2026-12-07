@@ -40,7 +40,7 @@ a whole place of work; a prompt answered with the page that bears on it and an
 unrelated one with nothing; with a model, a prompt on one subject given its
 pages and a prompt that touches every subject given none; a prompt reported
 twice kept once and a task
-notice of the harness not kept; any new document outside a repository refused whatever its name, a README there and one inside a repository let through; a revision that restates its
+notice of the harness not kept; a shell target after a `cd` joined to that directory and one named through a variable left alone; a file in an archive directory let through; any new document outside a repository refused whatever its name, a README there and one inside a repository let through; a revision that restates its
 link accepted, one that states none keeping kind, aliases, links and source, the source shown by `get`, a link
 back refused as a cycle and two ways to one page accepted; relative links in a
 body reported when it is written; a scratchpad file named like a note let
