@@ -307,6 +307,30 @@ fn a_page_is_found_by_meaning_when_no_word_is_shared() {
 }
 
 #[test]
+fn an_installed_copy_reads_the_configuration_beside_it() {
+    let machine = Machine::new();
+    let name = Path::new(env!("CARGO_BIN_EXE_ake"))
+        .file_name()
+        .expect("name");
+    let installed = machine.root.join("bin").join(name);
+    fs::create_dir_all(installed.parent().expect("bin")).expect("bin");
+    fs::copy(env!("CARGO_BIN_EXE_ake"), &installed).expect("copy");
+    let run = || {
+        Command::new(&installed)
+            .env_remove("AKE_CONFIG")
+            .arg("index")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run")
+    };
+    let without = run();
+    assert_eq!(without.status.code(), Some(2));
+    fs::copy(&machine.config, installed.with_file_name("ake.config.json")).expect("config");
+    let with = run();
+    assert_eq!(String::from_utf8_lossy(&with.stdout), "0 pages\n");
+}
+
+#[test]
 fn a_command_right_after_a_stop_starts_the_broker_again() {
     let machine = Machine::new();
     machine.ok(&["remember", "a.b", "--title", "t", "--body", "b"]);

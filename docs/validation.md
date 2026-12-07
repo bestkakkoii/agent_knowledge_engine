@@ -88,6 +88,13 @@ The tasks were written by the developer of the engine from the documents'
 descriptions, which favours a ranking by names; agents asking in their own
 words have not been measured.
 
+### Installation (`tools/install.py`)
+
+Into an empty directory, with the 256-dimension model downloaded: 4.7 s, then
+`remember`, `recall` and `index` answer from the installed copy with no
+configuration in the environment. A second run keeps the store. `uninstall
+--delete-data` leaves no file and no process.
+
 ## Not measured
 
 - Behaviour on power loss. The journal is flushed on every group; no pulled
@@ -113,11 +120,11 @@ words have not been measured.
 | An unanswerable question that still matches a page gives that page the whole budget. | `src/app/agent.rs` `recall` |
 | The ranking by meaning reads every vector of the space for each recall. | `src/app/agent.rs` `recall` |
 | A page chosen by meaning is excerpted by the question's words, which it may not contain. | `src/app/agent.rs` `excerpt` |
-| The model is fetched and placed by hand; pages written before it was configured have no vector until they are written again. | not built |
+| Pages written before a model was configured have no vector until they are written again. | not built |
 | Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. | not built |
 | Every `remember` leaves an idempotency row that is never removed. | `src/app/agent.rs` `commit` |
 | Agents other than the owner credential cannot use a space until a grant is written by hand. | `src/app/agent.rs` `create_space` |
 | Nothing stops or collects stray report files written by agents; the Skill only asks. | not built |
-| No installer: configuration, `AKE_CONFIG` and the Skill are placed by hand. | not built |
+| The installer does not put `ake` on PATH and places the Skill only where it is told; each agent harness still has to be pointed at it. | `tools/install.py` |
 | `tools/workload.py` reuses the warm-up keys in the measured round, which shows as conflicts when a warm-up is requested. | `tools/workload.py` |
 | CI runs no native build, lint or test step. | `.github/workflows/ci.yml` |

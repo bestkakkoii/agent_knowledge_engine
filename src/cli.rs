@@ -120,6 +120,9 @@ pub fn run() -> Result<i32> {
     }
 }
 
+/// The configuration an installed executable reads when it is given none.
+const INSTALLED_CONFIG: &str = "ake.config.json";
+
 pub fn capabilities_document() -> Value {
     Value::object([
         ("schema_version", Value::from(1)),
@@ -192,17 +195,27 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
         .await
 }
 
-/// The configuration and the path it was read from.
+/// The configuration and the path it was read from: `--config`, then
+/// `AKE_CONFIG`, then `ake.config.json` beside the executable. The last is
+/// how an installed copy finds its store from any process, whatever
+/// environment that process was started with.
 pub(crate) fn load_config(path: Option<&str>) -> Result<(Config, String)> {
-    let configured = match path {
-        Some(path) => path.to_string(),
-        None => std::env::var("AKE_CONFIG").map_err(|_| {
+    let beside = || {
+        let path = std::env::current_exe()
+            .ok()?
+            .with_file_name(INSTALLED_CONFIG);
+        path.is_file().then(|| path.to_str().map(str::to_string))?
+    };
+    let configured = path
+        .map(str::to_string)
+        .or_else(|| std::env::var("AKE_CONFIG").ok())
+        .or_else(beside)
+        .ok_or_else(|| {
             invalid(
                 "config",
-                "Set --config or AKE_CONFIG to an absolute configuration path.",
+                "No configuration: pass --config, set AKE_CONFIG, or install with tools/install.py.",
             )
-        })?,
-    };
+        })?;
     Ok((Config::load(Path::new(&configured))?, configured))
 }
 

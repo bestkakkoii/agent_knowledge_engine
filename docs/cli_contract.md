@@ -10,9 +10,10 @@ commands are listed in validation.md.
 
 The target native executable is `ake`. No arguments prints help without opening a
 store. `--help` and build-level `capabilities` have no configuration or filesystem
-write side effects. Other operations require one explicit absolute configuration
-path, from `--config` or `AKE_CONFIG` (CLI wins). An unset, unreadable, malformed or
-conflicting configuration is an error, not a request to initialize storage.
+write side effects. Other operations require one absolute configuration path:
+`--config`, then `AKE_CONFIG`, then `ake.config.json` beside the executable,
+which the installer writes. An unset, unreadable, malformed or conflicting
+configuration is an error, not a request to initialize storage.
 There are no automatic cwd/parent-directory/project-marker or home fallbacks.
 
 Configuration includes instance identity, absolute data root, local endpoint,

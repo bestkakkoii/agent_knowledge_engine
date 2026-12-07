@@ -157,10 +157,9 @@ meaning alone finds the page for 35% of questions and words for 100%.
 The bar is a clear gain over working without the engine in quality, time,
 tokens and files left on disk, not a perfect match rate. In order:
 
-1. An installer, then hooks in each agent harness that redirect stray report
-   files into pages and a sweep that ingests the ones already on disk. The
-   engine cannot stop another process from writing a file; the Skill only
-   asks.
+1. Hooks in each agent harness that redirect stray report files into pages,
+   and a sweep that ingests the ones already on disk. The engine cannot stop
+   another process from writing a file; the Skill only asks.
 2. The same tasks run by different agents with and without the engine,
    compared on those four measures.
 3. Three layers of knowledge searched in one recall: the caller's role, the

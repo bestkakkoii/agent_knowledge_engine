@@ -41,6 +41,7 @@ file is the status; nothing else is.
 | `src/service.rs`, `src/platform.rs` | Broker, named pipe, OS specifics |
 | `src/cli.rs` | Record-level and administrative commands |
 | `skills/agent-knowledge-engine/SKILL.md` | What agents are told |
+| `tools/install.py` | Install and uninstall on a machine |
 | `tools/recall_eval.py` | Retrieval quality on a corpus and a task list |
 | `tools/workload.py` | Write and read throughput through the broker |
 | `contracts/engine_schema.json`, `tools/check_contracts.py` | Record-level wire shapes and their offline check |

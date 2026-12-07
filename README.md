@@ -40,17 +40,25 @@ multilingual static embedding, read as a table with no inference runtime), so
 a question in other words or another language still finds its page. See
 [architecture](docs/architecture.md).
 
-## Set up for development
+## Install
 
 ```text
 cargo build --release
-ake --config <absolute path to config.json> store init
+python tools/install.py install --root <absolute directory> \
+    --binary target/release/ake --skill-root <directory of agent Skills>
 ```
 
-The configuration names the data directory, the pipe and the owner credential
-file; `AKE_CONFIG` can hold its path. The broker starts on first use. To rank
-by meaning as well, set `semantic_enabled` and `embedding_model`, the path of
-the model's int8 table with its `tokenizer.json` beside it
-([dependencies](docs/dependencies.md)).
+This places the executable with its configuration beside it, creates the
+store, fetches the embedding model and checks its hash, places the Skill, and
+ends by asking the installed copy a question. The executable finds its
+configuration from any process, so nothing is added to the environment; the
+installer says whether `ake` on PATH is the installed one. Running it again
+updates everything and keeps the store. `--model none` ranks by words only.
+
+```text
+python tools/install.py uninstall --root <absolute directory> [--delete-data]
+```
+
+removes what was placed and keeps the store unless told otherwise.
 
 Contributors and agents start at [README_AI.md](README_AI.md). MIT licensed.
