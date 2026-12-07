@@ -88,10 +88,11 @@ closes the work.
 A state the agent wrote carries the instructions given before it, so only
 what the user said after it is shown. A summary only retells them, so the
 messages before it are shown too, and a quarter of the budget is kept for
-them. Short messages come whole and long ones share what is left: mail from
-another agent or a pasted log is cut to its first lines and does not push
-out a one-line instruction. A summary is kept without the draft a harness
-writes before it (`<analysis>`).
+them. A message of up to 200 tokens was typed and comes whole. Longer ones,
+mail from another agent or a pasted log, share what is left, each cut to its
+first lines, and the oldest of them go first when that is under 60 tokens
+each: mail does not push out a one-line instruction. A summary is kept
+without the draft a harness writes before it (`<analysis>`).
 
 Measured on a real session: an agent told by injected text to update the
 state declined, because the text did not come from the user. Capture that

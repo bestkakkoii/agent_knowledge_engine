@@ -31,8 +31,9 @@ command, a patch and a Grok-shaped event, with every way out inside the 256
 characters Grok shows of a refusal, and let through once allowed; the
 user's prompts, a compaction summary and a last reply given to the next
 session of the same place, and kept out of recall; a summary kept without
-the draft before it, the messages before it still shown, and a long message
-cut without pushing out a short one; a harness memory file
+the draft before it, the messages before it still shown, and what was typed
+shown whole while long messages are cut and the oldest of them dropped; a
+harness memory file
 recalled as a page; earlier work and page hints given to a Grok session at
 its next tool call, once, and to no other session; an allowance refused for
 a whole place of work; a prompt answered with the page that bears on it and an

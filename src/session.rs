@@ -27,10 +27,13 @@ const BUDGET: i64 = 2000;
 const SESSION: usize = 1000;
 /// The most one message of the user takes in a resume, in tokens.
 const MESSAGE: usize = 400;
-/// What the time before a message costs, and the least of a message
-/// worth showing, in tokens.
+/// A message up to this long was typed, and is shown whole. A longer one
+/// was pasted or sent by a machine.
+const TYPED: usize = 200;
+/// What the time before a message costs, and the least of a long message
+/// worth showing: who sent it and its subject. In tokens.
 const STAMP: usize = 8;
-const LEAST: usize = 24;
+const LEAST: usize = 60;
 /// The longest message kept, in characters.
 const LONGEST: usize = 20_000;
 /// A prompt shorter than this asks nothing the store could answer.
@@ -346,7 +349,8 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         let Some(page) = page(part).filter(|page| field(page, "at") > since) else {
             continue;
         };
-        let (text, cut) = clip(field(page, "text"), share.min(left));
+        // A summary kept before the draft was left out still holds it.
+        let (text, cut) = clip(digest(field(page, "text")), share.min(left));
         out.push_str(&format!("{label}, {}:\n{text}\n", field(page, "at")));
         if cut {
             out.push_str(&format!(
@@ -362,25 +366,30 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
             heard = field(page, "at");
         }
     }
-    // Short messages come whole and long ones share what is left, so a
-    // long one, pasted or sent by a machine, does not push out a short
-    // instruction. The oldest go when there is too little for all.
+    // What the user typed comes whole. Long messages, pasted or sent by
+    // a machine, share what is left, and the oldest of them go first when
+    // that is too little: mail does not push out a one-line instruction.
     let prefix = work.page("said.");
     let mut said = pages
         .iter()
         .filter(|page| field(page, "key").starts_with(&prefix) && field(page, "at") > heard)
         .collect::<Vec<_>>();
     let left = left + held;
+    let size = |page: &Value| estimate_tokens(field(page, "text"));
     let level = loop {
-        let needs = said
-            .iter()
-            .map(|page| estimate_tokens(field(page, "text")).min(MESSAGE) + STAMP)
-            .collect::<Vec<_>>();
-        let level = fill_level(&needs, left);
-        if level >= STAMP + LEAST || said.len() <= 1 {
+        let (mut typed, mut long) = (0, Vec::new());
+        for page in &said {
+            match size(page) {
+                size if size <= TYPED => typed += size + STAMP,
+                size => long.push(size.min(MESSAGE) + STAMP),
+            }
+        }
+        let level = fill_level(&long, left.saturating_sub(typed));
+        if said.len() <= 1 || (typed <= left && level >= STAMP + LEAST) {
             break level;
         }
-        said.remove(0);
+        let oldest = said.iter().position(|page| size(page) > TYPED);
+        said.remove(oldest.unwrap_or(0));
     };
     if !said.is_empty() {
         out.push_str(if heard == closed {
@@ -390,10 +399,12 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         });
     }
     for page in said {
-        let (text, cut) = clip(
-            field(page, "text"),
-            level.saturating_sub(STAMP).min(MESSAGE),
-        );
+        let most = if size(page) <= TYPED {
+            TYPED
+        } else {
+            level.saturating_sub(STAMP).clamp(LEAST, MESSAGE)
+        };
+        let (text, cut) = clip(field(page, "text"), most);
         out.push_str(&format!(
             "[{}] {}{}\n",
             field(page, "at"),

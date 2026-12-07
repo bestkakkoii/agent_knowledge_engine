@@ -548,6 +548,22 @@ fn work_is_resumed_by_whoever_comes_next() {
         "{out}"
     );
     assert!(out.len() < 1400, "{}", out.len());
+    // With more long messages than there is room for, the oldest of them
+    // goes and what was typed stays whole.
+    for mail in ["Second mail.", "Third mail."] {
+        pause();
+        say(&format!("{mail}\n{}", "A line of a report.\n".repeat(400)));
+    }
+    let out = machine.run_in(&place, &["resume", "--budget", "200"], "");
+    assert!(
+        out.contains("Stop before the backfill and show me the plan first.\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("] Second mail.\n") && out.contains("] Third mail.\n"),
+        "{out}"
+    );
+    assert!(!out.contains("Mail from another agent."), "{out}");
     let key = machine.run_in(&place, &["index", "--space", "work"], "");
     assert!(
         key.contains(".summary — Context before a compaction"),
