@@ -1,6 +1,6 @@
 //! UTC timestamps at whole seconds. Leap seconds are not represented.
 
-use crate::error::{invalid, Result};
+use crate::error::{Result, invalid};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now() -> String {
@@ -56,7 +56,10 @@ pub fn parse(value: &str) -> Result<u64> {
     }
     let max_day = days_in_month(year, month);
     if day == 0 || day > max_day {
-        return Err(invalid("time", "Timestamp day is not a real calendar date."));
+        return Err(invalid(
+            "time",
+            "Timestamp day is not a real calendar date.",
+        ));
     }
     let days = days_from_civil(year, month, day);
     Ok(days as u64 * 86_400 + hour as u64 * 3_600 + minute as u64 * 60 + second as u64)
@@ -65,7 +68,10 @@ pub fn parse(value: &str) -> Result<u64> {
 pub fn plus_days(stamp: &str, days: i64) -> Result<String> {
     let seconds = parse(stamp)? as i64 + days * 86_400;
     if seconds < 0 {
-        return Err(invalid("time", "Timestamp arithmetic left the supported range."));
+        return Err(invalid(
+            "time",
+            "Timestamp arithmetic left the supported range.",
+        ));
     }
     Ok(format_seconds(seconds as u64))
 }
@@ -102,7 +108,8 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as u64;
-    let doy = ((153 * (if month > 2 { month - 3 } else { month + 9 }) as u64 + 2) / 5 + day as u64 - 1) as u64;
+    let doy =
+        (153 * (if month > 2 { month - 3 } else { month + 9 }) as u64 + 2) / 5 + day as u64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     (era * 146_097 + doe as i64) - 719_468
 }

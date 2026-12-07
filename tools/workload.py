@@ -387,6 +387,33 @@ def load_records(endpoint, token, namespace_id, epoch, records, clients):
     }
 
 
+def verify_exact(endpoint, token, namespace_id, epoch, records):
+    session = Session(endpoint, token)
+    missing = []
+    extra = []
+    try:
+        for index in range(records):
+            response, _elapsed = session.call(
+                "query",
+                query(namespace_id, epoch, "exact", key=f"load.{index}"),
+            )
+            hits = response.get("hits") or []
+            if len(hits) == 0:
+                missing.append(index)
+            elif len(hits) != 1:
+                extra.append(index)
+    finally:
+        session.close()
+    return {
+        "expected": records,
+        "missing_count": len(missing),
+        "duplicate_count": len(extra),
+        "missing_sample": missing[:5],
+        "duplicate_sample": extra[:5],
+        "exact_singleton_count": records - len(missing) - len(extra),
+    }
+
+
 def measure_round(endpoint, token, namespace_id, epoch, records, clients, duration_s):
     sessions = [Session(endpoint, token) for _ in range(clients)]
     exact = []
@@ -487,6 +514,7 @@ def main():
     broker, owner, token, namespace_id, epoch = prepare(args.binary, root, endpoint)
     try:
         loaded = load_records(endpoint, token, namespace_id, epoch, args.records, args.clients)
+        verified = verify_exact(endpoint, token, namespace_id, epoch, args.records)
         time.sleep(1)
         resident = working_set(broker.pid)
         rounds = []
@@ -522,6 +550,7 @@ def main():
                 and args.repetitions >= 5
             ),
             "setup": loaded,
+            "verification": verified,
             "working_set_bytes_after_setup": resident,
             "rounds": rounds,
             "broker_exit": code,

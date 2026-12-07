@@ -6,7 +6,7 @@ use crate::app;
 use crate::config::Config;
 use crate::crypto;
 use crate::domain;
-use crate::error::{invalid, Result};
+use crate::error::{Result, invalid};
 use crate::json::{self, Value};
 use crate::platform;
 use crate::service::{self, CallResult};
@@ -73,19 +73,24 @@ pub fn run() -> Result<i32> {
                 }
             }
             Some(value) if value.as_str() == Some(namespace) => {}
-            Some(_) => return Err(invalid("namespace", "--namespace does not match the payload namespace_id.")),
+            Some(_) => {
+                return Err(invalid(
+                    "namespace",
+                    "--namespace does not match the payload namespace_id.",
+                ));
+            }
         }
     }
     match invocation.command.as_str() {
         "store init" => {
-            service::ensure_stopped(&config.data_root)?;
+            service::ensure_stopped(&config)?;
             let value = block_on(app::initialize(&config))?;
             emit(&value);
             Ok(0)
         }
         "serve start" => service::serve(&config),
         "backup restore" => {
-            service::ensure_stopped(&config.data_root)?;
+            service::ensure_stopped(&config)?;
             let path = payload_path(&payload, "backup_path")?;
             let token = app::read_token(&config.credential_file)?;
             let value = block_on(app::restore_backup(&config, Path::new(&path), &token))?;
@@ -93,7 +98,7 @@ pub fn run() -> Result<i32> {
             Ok(0)
         }
         "schema migrate" => {
-            service::ensure_stopped(&config.data_root)?;
+            service::ensure_stopped(&config)?;
             let value = block_on(local_owner(&config, "schema_migrate", &payload))?;
             emit(&value);
             Ok(0)
@@ -116,20 +121,46 @@ pub fn capabilities_document() -> Value {
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("capabilities")),
         ("build_commit", Value::from(BUILD_COMMIT)),
-        ("contract_version", Value::from(i64::from(CONTRACT_VERSION as u16))),
+        (
+            "contract_version",
+            Value::from(i64::from(CONTRACT_VERSION as u16)),
+        ),
         ("runtime_implemented", Value::Bool(true)),
-        ("capabilities", Value::Array(vec![
-            capability("exact_query", true, None),
-            capability("lexical_query", true, None),
-            capability("semantic_query", true, Some(SEMANTIC_MODEL)),
-            capability("hybrid_query", true, Some("reciprocal_rank_fusion_k60")),
-            capability("rag_context", true, Some("cited untrusted context, no generation")),
-            capability("knowledge_bundle", true, None),
-            capability("admin_backup", true, None),
-            capability("local_broker", true, None),
-            capability("windows_named_pipe", cfg!(windows), if cfg!(windows) { None } else { Some("not compiled for this target") }),
-            capability("unix_domain_socket", cfg!(unix), if cfg!(unix) { None } else { Some("not compiled for this target") }),
-        ])),
+        (
+            "capabilities",
+            Value::Array(vec![
+                capability("exact_query", true, None),
+                capability("lexical_query", true, None),
+                capability("semantic_query", true, Some(SEMANTIC_MODEL)),
+                capability("hybrid_query", true, Some("reciprocal_rank_fusion_k60")),
+                capability(
+                    "rag_context",
+                    true,
+                    Some("cited untrusted context, no generation"),
+                ),
+                capability("knowledge_bundle", true, None),
+                capability("admin_backup", true, None),
+                capability("local_broker", true, None),
+                capability(
+                    "windows_named_pipe",
+                    cfg!(windows),
+                    if cfg!(windows) {
+                        None
+                    } else {
+                        Some("not compiled for this target")
+                    },
+                ),
+                capability(
+                    "unix_domain_socket",
+                    cfg!(unix),
+                    if cfg!(unix) {
+                        None
+                    } else {
+                        Some("not compiled for this target")
+                    },
+                ),
+            ]),
+        ),
     ])
 }
 
@@ -137,10 +168,13 @@ fn capability(name: &str, available: bool, reason: Option<&str>) -> Value {
     Value::object([
         ("name", Value::from(name)),
         ("available", Value::Bool(available)),
-        ("reason", match reason {
-            Some(reason) => Value::from(reason),
-            None => Value::Null,
-        }),
+        (
+            "reason",
+            match reason {
+                Some(reason) => Value::from(reason),
+                None => Value::Null,
+            },
+        ),
     ])
 }
 
@@ -149,13 +183,20 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
     let token = app::read_token(&config.credential_file)?;
     let session = service.authenticate(&token).await?;
     let request_id = crypto::random_id()?;
-    service.dispatch(&session, operation, &request_id, payload).await
+    service
+        .dispatch(&session, operation, &request_id, payload)
+        .await
 }
 
 fn load_config(path: Option<&str>) -> Result<Config> {
     let configured = match path {
         Some(path) => path.to_string(),
-        None => std::env::var("AKE_CONFIG").map_err(|_| invalid("config", "Set --config or AKE_CONFIG to an absolute configuration path."))?,
+        None => std::env::var("AKE_CONFIG").map_err(|_| {
+            invalid(
+                "config",
+                "Set --config or AKE_CONFIG to an absolute configuration path.",
+            )
+        })?,
     };
     Config::load(Path::new(&configured))
 }
@@ -166,7 +207,9 @@ fn load_payload(path: Option<&str>) -> Result<Value> {
     };
     let bytes = if path == "-" {
         let mut bytes = Vec::new();
-        std::io::stdin().read_to_end(&mut bytes).map_err(|error| invalid("input", error.to_string()))?;
+        std::io::stdin()
+            .read_to_end(&mut bytes)
+            .map_err(|error| invalid("input", error.to_string()))?;
         bytes
     } else {
         let file = Path::new(path);
@@ -190,7 +233,12 @@ fn payload_path(payload: &Value, key: &str) -> Result<String> {
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
     let args = args.into_iter().collect::<Vec<_>>();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        return Ok(Invocation { config: None, input: None, namespace: None, command: String::new() });
+        return Ok(Invocation {
+            config: None,
+            input: None,
+            namespace: None,
+            command: String::new(),
+        });
     }
     let mut config = None;
     let mut input = None;
@@ -205,7 +253,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
             "--input" => input = Some(take_value(&args, &mut index, "--input")?),
             "--namespace" => namespace = Some(take_value(&args, &mut index, "--namespace")?),
             "--quiet" => quiet = true,
-            value if value.starts_with('-') => return Err(invalid("cli", format!("Unknown flag {value}."))),
+            value if value.starts_with('-') => {
+                return Err(invalid("cli", format!("Unknown flag {value}.")));
+            }
             value => words.push(value.to_string()),
         }
         index += 1;
@@ -213,16 +263,28 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
     let _ = quiet;
     let command = words.join(" ");
     if command.is_empty() {
-        return Ok(Invocation { config, input, namespace, command });
+        return Ok(Invocation {
+            config,
+            input,
+            namespace,
+            command,
+        });
     }
     if !COMMANDS.contains(&command.as_str()) {
         return Err(invalid("cli", "Command is not recognized."));
     }
-    Ok(Invocation { config, input, namespace, command })
+    Ok(Invocation {
+        config,
+        input,
+        namespace,
+        command,
+    })
 }
 
 fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String> {
-    let next = args.get(*index + 1).ok_or_else(|| invalid("cli", format!("{flag} requires a value.")))?;
+    let next = args
+        .get(*index + 1)
+        .ok_or_else(|| invalid("cli", format!("{flag} requires a value.")))?;
     if next.starts_with('-') && next != "-" {
         return Err(invalid("cli", format!("{flag} requires a value.")));
     }

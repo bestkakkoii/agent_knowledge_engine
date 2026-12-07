@@ -3,12 +3,25 @@
 
 use crate::analyzer;
 use crate::crypto;
-use crate::error::{map_db, unavailable, Result};
+use crate::error::{self, Result, map_db, unavailable};
 use crate::time_utc;
 use std::collections::BTreeMap;
 use std::path::Path;
-use turso::transaction::TransactionBehavior;
+use std::time::{Duration, Instant};
+use turso::transaction::{DropBehavior, TransactionBehavior};
 use turso::{Builder, Connection, Database, Value};
+
+/// Spin guard. The request deadline is the latency bound.
+///
+/// Eight concurrent writers on one namespace generation row exhausted 8
+/// attempts before a 30s deadline: 716 of 1000 commits, 284 missing, 0
+/// duplicates. A per-attempt success chance near 1/8 leaves about
+/// `(7/8)^8` of requests unfinished. 64 covers that measured tail.
+const MAX_ATTEMPTS: u32 = 64;
+
+pub fn request_deadline(deadline_ms: i64) -> Instant {
+    Instant::now() + Duration::from_millis(u64::try_from(deadline_ms.max(1)).unwrap_or(30_000))
+}
 
 pub const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -157,14 +170,20 @@ pub struct Store {
 impl Store {
     pub async fn create(path: &Path) -> Result<Self> {
         if path.exists() {
-            return Err(crate::error::conflict("store", "The database file already exists."));
+            return Err(crate::error::conflict(
+                "store",
+                "The database file already exists.",
+            ));
         }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| unavailable("store", error.to_string()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| unavailable("store", error.to_string()))?;
         }
         let db = open_db(path).await?;
         let conn = connect(&db).await?;
-        conn.execute_batch(SCHEMA).await.map_err(|error| map_db("store", error))?;
+        conn.execute_batch(SCHEMA)
+            .await
+            .map_err(|error| map_db("store", error))?;
         Ok(Self {
             db,
             semantic_enabled: false,
@@ -187,7 +206,10 @@ impl Store {
                 "Stored schema version is not the supported version.",
             ));
         }
-        Ok(Self { db, semantic_enabled })
+        Ok(Self {
+            db,
+            semantic_enabled,
+        })
     }
 }
 
@@ -212,24 +234,67 @@ pub async fn connect(db: &Database) -> Result<Connection> {
     Ok(conn)
 }
 
-/// Bounded storage attempts. This body was edited after the last passing
-/// release tests and has not been rebuilt. The previous binary's eight-client
-/// ingest failed with `cannot rollback - no transaction is active`.
+/// One connection owns one transaction attempt.
+///
+/// `BEGIN CONCURRENT` moves the phase to `begun`. The attempt then commits or
+/// rolls back itself. A failed `ROLLBACK` is recorded beside the original
+/// operation or commit error. Only `database_busy` is retried, including a
+/// transient failure while opening the attempt connection, and only while
+/// both the attempt cap and `deadline` still have room. An uncertain commit is
+/// accepted only when `reconcile` finds the durable idempotency receipt.
 pub async fn retry<T>(
     db: &Database,
+    deadline: Instant,
+    mut reconcile: impl AsyncFnMut(&Connection) -> Result<Option<T>>,
     mut operation: impl AsyncFnMut(&Connection) -> Result<T>,
 ) -> Result<T> {
-    let mut last = unavailable("storage", "Storage retries were exhausted.");
-    for _ in 0..8 {
-        let mut conn = connect(db).await?;
-        let tx = match begin(&mut conn).await {
-            Ok(tx) => tx,
-            Err(error) if error.code == crate::error::Code::Unavailable => {
+    let mut last = error::Error::new(
+        error::Code::BudgetExceeded,
+        "storage",
+        "Storage retries were exhausted.",
+    );
+    let mut completed_attempts = 0_u32;
+    while completed_attempts < MAX_ATTEMPTS {
+        if Instant::now() >= deadline {
+            return Err(stop_at_bound(last, completed_attempts));
+        }
+        if completed_attempts > 0 {
+            // The previous connection is already dropped. Pause outside any transaction.
+            backoff(completed_attempts, deadline);
+            if Instant::now() >= deadline {
+                return Err(stop_at_bound(last, completed_attempts));
+            }
+        }
+        match read_receipt(db, &mut reconcile).await {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => {}
+            Err(error) if error::is_transient(&error) => {
                 last = error;
+                completed_attempts += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        let mut conn = match connect(db).await {
+            Ok(conn) => conn,
+            Err(error) if error::is_transient(&error) => {
+                last = error;
+                completed_attempts += 1;
                 continue;
             }
             Err(error) => return Err(error),
         };
+        let mut tx = match begin(&mut conn).await {
+            Ok(tx) => tx,
+            Err(error) if error::is_transient(&error) => {
+                last = error;
+                completed_attempts += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        // Drop must not schedule a hidden rollback. Cleanup is explicit.
+        tx.set_drop_behavior(DropBehavior::Ignore);
         match operation(&tx).await {
             Ok(value) => {
                 fault("before_commit");
@@ -239,26 +304,106 @@ pub async fn retry<T>(
                         return Ok(value);
                     }
                     Err(error) => {
-                        last = map_db("storage", error);
-                        // Commit may already have aborted the transaction.
-                        let _ = conn.execute("ROLLBACK", ()).await;
+                        let commit_error = map_db("storage", error);
+                        match read_receipt(db, &mut reconcile).await {
+                            Ok(Some(found)) => return Ok(found),
+                            Ok(None) => {}
+                            Err(error) if error::is_transient(&error) => {
+                                last = commit_error.with_cleanup(&format!(
+                                    "phase=commit; receipt read failed: {}",
+                                    error.cause_message.unwrap_or(error.message)
+                                ));
+                                completed_attempts += 1;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                        let cleanup = rollback_outcome(&conn).await;
+                        let error = commit_error.with_cleanup(&format!("phase=commit; {cleanup}"));
+                        if error::is_transient(&error) {
+                            last = error;
+                            completed_attempts += 1;
+                            continue;
+                        }
+                        return Err(error);
                     }
                 }
             }
             Err(error) => {
-                // A conflict can clear the transaction before this rollback.
-                // The connection is dropped with the attempt, so a failed
-                // rollback must not hide a retryable outcome.
-                let _ = tx.rollback().await;
-                if error.code == crate::error::Code::Unavailable {
+                let cleanup = match tx.rollback().await {
+                    Ok(()) => "rollback completed".to_string(),
+                    Err(cleanup) => cleanup.to_string(),
+                };
+                let error = error.with_cleanup(&format!("phase=operation; {cleanup}"));
+                if error::is_transient(&error) {
                     last = error;
-                } else {
-                    return Err(error);
+                    completed_attempts += 1;
+                    continue;
+                }
+                match read_receipt(db, &mut reconcile).await {
+                    Ok(Some(found)) => return Ok(found),
+                    Ok(None) => return Err(error),
+                    Err(read_error) if error::is_transient(&read_error) => {
+                        last = error;
+                        completed_attempts += 1;
+                        continue;
+                    }
+                    Err(read_error) => return Err(read_error),
                 }
             }
         }
     }
-    Err(last)
+    Err(stop_at_bound(last, completed_attempts))
+}
+
+async fn read_receipt<T>(
+    db: &Database,
+    reconcile: &mut impl AsyncFnMut(&Connection) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let conn = connect(db).await?;
+    reconcile(&conn).await
+}
+
+async fn rollback_outcome(conn: &Connection) -> String {
+    match conn.execute("ROLLBACK", ()).await {
+        Ok(_) => "rollback completed".to_string(),
+        Err(error) => error.to_string(),
+    }
+}
+
+fn backoff(attempt: u32, deadline: Instant) {
+    // Full jitter. A fixed pause lets the eight writers wake together and
+    // collide again on the same generation row.
+    let shift = attempt.saturating_sub(1).min(5);
+    let cap_ms = 15_u64.saturating_mul(1_u64 << shift).min(400);
+    let tick = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::from(duration.subsec_nanos()))
+        .unwrap_or(0);
+    let mixed = tick
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(u64::from(attempt).wrapping_mul(0x6C62_272E_07BB_0142));
+    let pause_ms = mixed % (cap_ms + 1);
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let pause = Duration::from_millis(pause_ms).min(remaining);
+    if !pause.is_zero() {
+        std::thread::sleep(pause);
+    }
+}
+
+fn stop_at_bound(mut error: error::Error, attempts: u32) -> error::Error {
+    if attempts == 0 {
+        return error::Error::new(
+            error::Code::BudgetExceeded,
+            "storage",
+            "Storage deadline elapsed before an attempt.",
+        );
+    }
+    error.message = error::truncate(
+        &format!("{} Stopped after {attempts} attempts.", error.message),
+        2048,
+    );
+    error
 }
 
 pub async fn begin(conn: &mut Connection) -> Result<turso::transaction::Transaction<'_>> {
@@ -279,14 +424,22 @@ pub async fn exec(conn: &Connection, statement: &str, params: Vec<Value>) -> Res
         .map_err(|error| map_db("storage", error))
 }
 
-pub async fn query(conn: &Connection, statement: &str, params: Vec<Value>) -> Result<Vec<Vec<Value>>> {
+pub async fn query(
+    conn: &Connection,
+    statement: &str,
+    params: Vec<Value>,
+) -> Result<Vec<Vec<Value>>> {
     let mut cursor = conn
         .query(statement, turso::params::Params::Positional(params))
         .await
         .map_err(|error| map_db("storage", error))?;
     let mut out = Vec::new();
     loop {
-        match cursor.next().await.map_err(|error| map_db("storage", error))? {
+        match cursor
+            .next()
+            .await
+            .map_err(|error| map_db("storage", error))?
+        {
             None => break,
             Some(row) => {
                 let mut values = Vec::new();
@@ -315,7 +468,10 @@ pub fn text(row: &[Value], index: usize) -> Result<String> {
 pub fn integer(row: &[Value], index: usize) -> Result<i64> {
     match row.get(index) {
         Some(Value::Integer(value)) => Ok(*value),
-        _ => Err(crate::error::corrupt("storage", "Expected an integer column.")),
+        _ => Err(crate::error::corrupt(
+            "storage",
+            "Expected an integer column.",
+        )),
     }
 }
 
@@ -386,7 +542,7 @@ pub async fn publish(conn: &Connection, namespace_id: &str) -> Result<i64> {
     let row = rows
         .first()
         .ok_or_else(|| crate::error::missing("namespace"))?;
-    Ok(integer(row, 0)?)
+    integer(row, 0)
 }
 
 pub fn term_counts(text_value: &str) -> BTreeMap<String, i64> {
@@ -466,7 +622,11 @@ pub async fn replace_postings(
     Ok(())
 }
 
-pub fn hash_embedding(tokens: &BTreeMap<String, i64>, df_lookup: &dyn Fn(&str) -> i64, documents: i64) -> Vec<u8> {
+pub fn hash_embedding(
+    tokens: &BTreeMap<String, i64>,
+    df_lookup: &dyn Fn(&str) -> i64,
+    documents: i64,
+) -> Vec<u8> {
     let mut accum = [0_f32; 256];
     for (term, tf) in tokens {
         let digest = crypto::sha256(term.as_bytes());
@@ -492,8 +652,10 @@ pub fn cosine(left: &[u8], right: &[u8]) -> f32 {
     let mut left_norm = 0_f32;
     let mut right_norm = 0_f32;
     for index in 0..256 {
-        let a = i32::from_le_bytes(left[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4])) as f32;
-        let b = i32::from_le_bytes(right[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4])) as f32;
+        let a =
+            i32::from_le_bytes(left[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4])) as f32;
+        let b =
+            i32::from_le_bytes(right[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4])) as f32;
         dot += a * b;
         left_norm += a * a;
         right_norm += b * b;

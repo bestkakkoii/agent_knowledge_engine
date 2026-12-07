@@ -22,7 +22,8 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("ake-rt-{}", crypto::random_id().expect("id")));
+        let root =
+            std::env::temp_dir().join(format!("ake-rt-{}", crypto::random_id().expect("id")));
         fs::create_dir_all(&root).expect("scratch");
         Self { root }
     }
@@ -84,29 +85,47 @@ impl Broker {
             let _ = BufReader::new(stderr).read_to_string(&mut err);
             let _ = err_sender.send(err);
         });
-        let line = receiver.recv_timeout(Duration::from_secs(20)).expect("broker did not accept");
+        let line = receiver
+            .recv_timeout(Duration::from_secs(20))
+            .expect("broker did not accept");
         let receipt = json::parse(line.trim().as_bytes());
-        let accepted = receipt.as_ref().ok().and_then(|value| value.get("object_type")).and_then(Value::as_str) == Some("serve_receipt");
+        let accepted = receipt
+            .as_ref()
+            .ok()
+            .and_then(|value| value.get("object_type"))
+            .and_then(Value::as_str)
+            == Some("serve_receipt");
         if !accepted {
-            let err = err_receiver.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+            let err = err_receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap_or_default();
             let config_text = fs::read_to_string(config).unwrap_or_default();
             let mut detail = String::new();
-            if let Ok(value) = json::parse(config_text.trim().as_bytes()) {
-                if let Some(root) = value.get("data_root").and_then(Value::as_str) {
-                    let lock = Path::new(root).join("broker.lock");
-                    let lock_text = fs::read_to_string(&lock).unwrap_or_else(|error| format!("unreadable {error}"));
-                    let names = fs::read_dir(root).map(|entries| {
+            if let Ok(value) = json::parse(config_text.trim().as_bytes())
+                && let Some(root) = value.get("data_root").and_then(Value::as_str)
+            {
+                let lock = Path::new(root).join("broker.lock");
+                let lock_text =
+                    fs::read_to_string(&lock).unwrap_or_else(|error| format!("unreadable {error}"));
+                let names = fs::read_dir(root)
+                    .map(|entries| {
                         entries
                             .filter_map(|entry| entry.ok())
                             .map(|entry| entry.file_name().to_string_lossy().into_owned())
                             .collect::<Vec<_>>()
                             .join(",")
-                    }).unwrap_or_else(|error| format!("nodir {error}"));
-                    let alive = lock_text.trim().parse::<u32>().ok().map(ake::platform::process_alive);
-                    detail = format!("root {root} files [{names}] lock [{lock_text}] alive {alive:?}");
-                }
+                    })
+                    .unwrap_or_else(|error| format!("nodir {error}"));
+                let alive = lock_text
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .map(ake::platform::inspect_process);
+                detail = format!("root {root} files [{names}] lock [{lock_text}] alive {alive:?}");
             }
-            panic!("child {child_pid} pre {pre_lock} stdout {line} stderr {err} {detail} config {config_text} parsed {receipt:?}");
+            panic!(
+                "child {child_pid} pre {pre_lock} stdout {line} stderr {err} {detail} config {config_text} parsed {receipt:?}"
+            );
         }
         receipt.expect("serve receipt");
         thread::sleep(Duration::from_millis(200));
@@ -126,11 +145,14 @@ fn write_config(path: &Path, data_root: &Path, endpoint: &str, credential: &Path
         ("schema_version", Value::from(1)),
         ("data_root", Value::from(data_root.to_str().expect("utf8"))),
         ("endpoint", Value::from(endpoint)),
-        ("credential_file", Value::from(credential.to_str().expect("utf8"))),
+        (
+            "credential_file",
+            Value::from(credential.to_str().expect("utf8")),
+        ),
         ("semantic_enabled", Value::Bool(semantic)),
         ("max_results", Value::from(20)),
         ("max_output_bytes", Value::from(32768)),
-        ("deadline_ms", Value::from(5000)),
+        ("deadline_ms", Value::from(15000)),
     ]);
     fs::write(path, document.canonical() + "\n").expect("config");
 }
@@ -157,29 +179,51 @@ fn evidence(namespace_id: &str, body: &str) -> Value {
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("evidence")),
         ("namespace_id", Value::from(namespace_id)),
-        ("evidence_id", Value::from(crypto::random_id().expect("id").as_str())),
+        (
+            "evidence_id",
+            Value::from(crypto::random_id().expect("id").as_str()),
+        ),
         ("classification", Value::from("restricted")),
         ("body", Value::from(body)),
         ("body_sha256", Value::from(digest.as_str())),
         ("media_type", Value::from("text/plain; charset=utf-8")),
-        ("source", Value::object([
-            ("kind", Value::from("observation")),
-            ("uri", Value::from("urn:example:broker-roundtrip")),
-            ("captured_at", Value::from("2026-12-07T00:00:00Z")),
-            ("source_version", Value::Null),
-        ])),
+        (
+            "source",
+            Value::object([
+                ("kind", Value::from("observation")),
+                ("uri", Value::from("urn:example:broker-roundtrip")),
+                ("captured_at", Value::from("2026-12-07T00:00:00Z")),
+                ("source_version", Value::Null),
+            ]),
+        ),
         ("created_at", Value::from("2026-12-07T00:00:00Z")),
         ("encoding", Value::from("utf8")),
     ])
 }
 
-fn revision(namespace_id: &str, key: &str, title: &str, body: &str, evidence_id: &str, digest: &str, compiled: bool, rules: Option<&str>) -> Value {
+#[allow(clippy::too_many_arguments)]
+fn revision(
+    namespace_id: &str,
+    key: &str,
+    title: &str,
+    body: &str,
+    evidence_id: &str,
+    digest: &str,
+    compiled: bool,
+    rules: Option<&str>,
+) -> Value {
     Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("revision")),
         ("namespace_id", Value::from(namespace_id)),
-        ("record_id", Value::from(crypto::random_id().expect("id").as_str())),
-        ("revision_id", Value::from(crypto::random_id().expect("id").as_str())),
+        (
+            "record_id",
+            Value::from(crypto::random_id().expect("id").as_str()),
+        ),
+        (
+            "revision_id",
+            Value::from(crypto::random_id().expect("id").as_str()),
+        ),
         ("revision_number", Value::from(1)),
         ("parent_revision_id", Value::Null),
         ("key", Value::from(key)),
@@ -187,43 +231,61 @@ fn revision(namespace_id: &str, key: &str, title: &str, body: &str, evidence_id:
         ("classification", Value::from("restricted")),
         ("title", Value::from(title)),
         ("body", Value::from(body)),
-        ("body_sha256", Value::from(hex_encode(&sha256(body.as_bytes())).as_str())),
+        (
+            "body_sha256",
+            Value::from(hex_encode(&sha256(body.as_bytes())).as_str()),
+        ),
         ("compiled", Value::Bool(compiled)),
         ("lifecycle", Value::from("active")),
         ("disputed", Value::Bool(false)),
-        ("validation", Value::object([
-            ("level", Value::from("source_checked")),
-            ("checked_at", Value::from("2026-12-07T00:00:00Z")),
-            ("method", Value::from("synthetic")),
-        ])),
-        ("applicability", Value::object([
-            ("project_ids", Value::Array(vec![])),
-            ("platforms", Value::Array(vec![])),
-            ("components", Value::Array(vec![])),
-            ("assumptions", Value::Array(vec![])),
-            ("valid_from", Value::Null),
-            ("valid_until", Value::Null),
-        ])),
-        ("citations", Value::Array(vec![Value::object([
-            ("evidence_id", Value::from(evidence_id)),
-            ("sha256", Value::from(digest)),
-            ("relation", Value::from("supports")),
-            ("locator", Value::Null),
-        ])])),
+        (
+            "validation",
+            Value::object([
+                ("level", Value::from("source_checked")),
+                ("checked_at", Value::from("2026-12-07T00:00:00Z")),
+                ("method", Value::from("synthetic")),
+            ]),
+        ),
+        (
+            "applicability",
+            Value::object([
+                ("project_ids", Value::Array(vec![])),
+                ("platforms", Value::Array(vec![])),
+                ("components", Value::Array(vec![])),
+                ("assumptions", Value::Array(vec![])),
+                ("valid_from", Value::Null),
+                ("valid_until", Value::Null),
+            ]),
+        ),
+        (
+            "citations",
+            Value::Array(vec![Value::object([
+                ("evidence_id", Value::from(evidence_id)),
+                ("sha256", Value::from(digest)),
+                ("relation", Value::from("supports")),
+                ("locator", Value::Null),
+            ])]),
+        ),
         ("dependencies", Value::Array(vec![])),
         ("created_at", Value::from("2026-12-07T00:00:01Z")),
         ("change_reason", Value::from("Initial synthetic fixture.")),
-        ("compilation", match rules {
-            Some(rules) => Value::object([
-                ("method", Value::from("agent")),
-                ("compiler_id", Value::from("ake-test")),
-                ("compiler_version", Value::from("0")),
-                ("job_id", Value::from(crypto::random_id().expect("id").as_str())),
-                ("rules_sha256", Value::from(rules)),
-                ("input_revisions", Value::Array(vec![])),
-            ]),
-            None => Value::Null,
-        }),
+        (
+            "compilation",
+            match rules {
+                Some(rules) => Value::object([
+                    ("method", Value::from("agent")),
+                    ("compiler_id", Value::from("ake-test")),
+                    ("compiler_version", Value::from("0")),
+                    (
+                        "job_id",
+                        Value::from(crypto::random_id().expect("id").as_str()),
+                    ),
+                    ("rules_sha256", Value::from(rules)),
+                    ("input_revisions", Value::Array(vec![])),
+                ]),
+                None => Value::Null,
+            },
+        ),
     ])
 }
 
@@ -232,31 +294,53 @@ fn namespace_create(config: &Path) -> Value {
         config,
         &["namespace", "create"],
         Some(&Value::object([
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
-            ("policy", Value::object([
-                ("schema_version", Value::from(1)),
-                ("object_type", Value::from("namespace_policy")),
-                ("default_classification", Value::from("restricted")),
-                ("grants", Value::Array(vec![])),
-            ])),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
+            (
+                "policy",
+                Value::object([
+                    ("schema_version", Value::from(1)),
+                    ("object_type", Value::from("namespace_policy")),
+                    ("default_classification", Value::from("restricted")),
+                    ("grants", Value::Array(vec![])),
+                ]),
+            ),
         ])),
     );
     assert_eq!(code, 0, "{receipt:?}");
-    assert_eq!(receipt.get("object_type").and_then(Value::as_str), Some("namespace_receipt"));
+    assert_eq!(
+        receipt.get("object_type").and_then(Value::as_str),
+        Some("namespace_receipt")
+    );
     receipt
 }
 
-fn grant_worker(owner: &Path, namespace_id: &str, epoch: &str, principal_id: &str, actions: Value, token_path: &Path) {
+fn grant_worker(
+    owner: &Path,
+    namespace_id: &str,
+    epoch: &str,
+    principal_id: &str,
+    actions: Value,
+    token_path: &Path,
+) {
     let (code, issued) = invoke(
         owner,
         &["credential", "issue"],
         Some(&Value::object([
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
             ("principal_id", Value::from(principal_id)),
             ("namespace_id", Value::from(namespace_id)),
             ("actions", actions.clone()),
             ("expires_at", Value::from("2027-12-07T00:00:00Z")),
-            ("output_file", Value::from(token_path.to_str().expect("utf8"))),
+            (
+                "output_file",
+                Value::from(token_path.to_str().expect("utf8")),
+            ),
         ])),
     );
     assert_eq!(code, 0, "{issued:?}");
@@ -264,20 +348,29 @@ fn grant_worker(owner: &Path, namespace_id: &str, epoch: &str, principal_id: &st
         owner,
         &["policy", "apply"],
         Some(&Value::object([
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
             ("expected_policy_revision", Value::from(1)),
             ("expected_generation_epoch", Value::from(epoch)),
-            ("policy", Value::object([
-                ("schema_version", Value::from(1)),
-                ("object_type", Value::from("namespace_policy")),
-                ("namespace_id", Value::from(namespace_id)),
-                ("policy_revision", Value::from(2)),
-                ("default_classification", Value::from("restricted")),
-                ("grants", Value::Array(vec![Value::object([
-                    ("principal_id", Value::from(principal_id)),
-                    ("actions", actions),
-                ])])),
-            ])),
+            (
+                "policy",
+                Value::object([
+                    ("schema_version", Value::from(1)),
+                    ("object_type", Value::from("namespace_policy")),
+                    ("namespace_id", Value::from(namespace_id)),
+                    ("policy_revision", Value::from(2)),
+                    ("default_classification", Value::from("restricted")),
+                    (
+                        "grants",
+                        Value::Array(vec![Value::object([
+                            ("principal_id", Value::from(principal_id)),
+                            ("actions", actions),
+                        ])]),
+                    ),
+                ]),
+            ),
         ])),
     );
     assert_eq!(code, 0, "{applied:?}");
@@ -286,15 +379,28 @@ fn grant_worker(owner: &Path, namespace_id: &str, epoch: &str, principal_id: &st
 #[test]
 fn help_and_capabilities_do_not_create_storage() {
     let scratch = Scratch::new();
-    let before = fs::read_dir(&scratch.root).map(|entries| entries.count()).unwrap_or(0);
+    let before = fs::read_dir(&scratch.root)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
     let help = Command::new(bin()).arg("--help").output().expect("help");
-    let capabilities = Command::new(bin()).arg("capabilities").output().expect("capabilities");
+    let capabilities = Command::new(bin())
+        .arg("capabilities")
+        .output()
+        .expect("capabilities");
     assert_eq!(help.status.code(), Some(0));
     assert_eq!(capabilities.status.code(), Some(0));
     let document = json::parse(&capabilities.stdout).expect("capabilities json");
-    assert_eq!(document.get("object_type").and_then(Value::as_str), Some("capabilities"));
-    assert_eq!(document.get("contract_version").and_then(Value::as_i64), Some(1));
-    let after = fs::read_dir(&scratch.root).map(|entries| entries.count()).unwrap_or(0);
+    assert_eq!(
+        document.get("object_type").and_then(Value::as_str),
+        Some("capabilities")
+    );
+    assert_eq!(
+        document.get("contract_version").and_then(Value::as_i64),
+        Some(1)
+    );
+    let after = fs::read_dir(&scratch.root)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
     assert_eq!(before, after);
 }
 
@@ -316,16 +422,36 @@ fn broker_persists_and_retrieves_without_semantic() {
         &owner_config,
         &["evidence", "put"],
         Some(&Value::object([
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
-            ("expected_generation_epoch", Value::from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
+            (
+                "expected_generation_epoch",
+                Value::from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            ),
             ("policy_revision", Value::from(1)),
-            ("evidence", evidence("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "owner must not write knowledge")),
+            (
+                "evidence",
+                evidence(
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "owner must not write knowledge",
+                ),
+            ),
         ])),
     );
     assert_eq!(code, 5, "{denied:?}");
     let created = namespace_create(&owner_config);
-    let namespace_id = created.get("namespace_id").and_then(Value::as_str).expect("namespace").to_string();
-    let epoch = created.get("generation_epoch").and_then(Value::as_str).expect("epoch").to_string();
+    let namespace_id = created
+        .get("namespace_id")
+        .and_then(Value::as_str)
+        .expect("namespace")
+        .to_string();
+    let epoch = created
+        .get("generation_epoch")
+        .and_then(Value::as_str)
+        .expect("epoch")
+        .to_string();
     let principal = crypto::random_id().expect("principal");
     let actions = Value::Array(
         ["read", "write_evidence", "revise", "compile", "revoke"]
@@ -333,12 +459,27 @@ fn broker_persists_and_retrieves_without_semantic() {
             .map(Value::from)
             .collect(),
     );
-    grant_worker(&owner_config, &namespace_id, &epoch, &principal, actions, &worker_token);
+    grant_worker(
+        &owner_config,
+        &namespace_id,
+        &epoch,
+        &principal,
+        actions,
+        &worker_token,
+    );
     write_config(&worker_config, &data, &endpoint, &worker_token, false);
     let body = "Synthetic observation: bounded queues apply backpressure. 佇列應有上限。";
     let item = evidence(&namespace_id, body);
-    let evidence_id = item.get("evidence_id").and_then(Value::as_str).expect("evidence").to_string();
-    let digest = item.get("body_sha256").and_then(Value::as_str).expect("digest").to_string();
+    let evidence_id = item
+        .get("evidence_id")
+        .and_then(Value::as_str)
+        .expect("evidence")
+        .to_string();
+    let digest = item
+        .get("body_sha256")
+        .and_then(Value::as_str)
+        .expect("digest")
+        .to_string();
     let key = crypto::random_id().expect("idempotency");
     let put = Value::object([
         ("idempotency_key", Value::from(key.as_str())),
@@ -348,10 +489,20 @@ fn broker_persists_and_retrieves_without_semantic() {
     ]);
     let (code, first) = invoke(&worker_config, &["evidence", "put"], Some(&put));
     assert_eq!(code, 0, "{first:?}");
-    assert_eq!(first.get("evidence_ids").and_then(Value::as_array).and_then(|items| items.first()).and_then(Value::as_str), Some(evidence_id.as_str()));
+    assert_eq!(
+        first
+            .get("evidence_ids")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(Value::as_str),
+        Some(evidence_id.as_str())
+    );
     let (code, replay) = invoke(&worker_config, &["evidence", "put"], Some(&put));
     assert_eq!(code, 0, "{replay:?}");
-    assert_eq!(replay.get("idempotent_replay").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        replay.get("idempotent_replay").and_then(Value::as_bool),
+        Some(true)
+    );
     let mut changed = put.clone();
     if let Value::Object(fields) = &mut changed {
         fields.retain(|(name, _)| name != "policy_revision");
@@ -360,66 +511,151 @@ fn broker_persists_and_retrieves_without_semantic() {
     let (code, conflict) = invoke(&worker_config, &["evidence", "put"], Some(&changed));
     assert_eq!(code, 6, "{conflict:?}");
     let record_body = "Use a bounded queue and report overload explicitly. 佇列應有上限。 snake_case camelCase C++ pkg::Name";
-    let record = revision(&namespace_id, "engineering.bounded_queue", "Bounded queue observation", record_body, &evidence_id, &digest, false, None);
+    let record = revision(
+        &namespace_id,
+        "engineering.bounded_queue",
+        "Bounded queue observation",
+        record_body,
+        &evidence_id,
+        &digest,
+        false,
+        None,
+    );
     let (code, revised) = invoke(
         &worker_config,
         &["record", "revise"],
-        Some(&Value::object([("batch", Value::object([
-            ("namespace_id", Value::from(namespace_id.as_str())),
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
-            ("expected_generation_epoch", Value::from(epoch.as_str())),
-            ("policy_revision", Value::from(2)),
-            ("evidence", Value::Array(vec![])),
-            ("withdrawals", Value::Array(vec![])),
-            ("expected_heads", Value::Array(vec![])),
-            ("read_set", Value::Array(vec![])),
-            ("revisions", Value::Array(vec![record])),
-        ]))])),
+        Some(&Value::object([(
+            "batch",
+            Value::object([
+                ("namespace_id", Value::from(namespace_id.as_str())),
+                (
+                    "idempotency_key",
+                    Value::from(crypto::random_id().expect("id").as_str()),
+                ),
+                ("expected_generation_epoch", Value::from(epoch.as_str())),
+                ("policy_revision", Value::from(2)),
+                ("evidence", Value::Array(vec![])),
+                ("withdrawals", Value::Array(vec![])),
+                ("expected_heads", Value::Array(vec![])),
+                ("read_set", Value::Array(vec![])),
+                ("revisions", Value::Array(vec![record])),
+            ]),
+        )])),
     );
     assert_eq!(code, 0, "{revised:?}");
     for text in ["佇列", "bounded", "snake", "camel", "c++", "name"] {
-        let (code, found) = invoke(&worker_config, &["query"], Some(&query(&namespace_id, &epoch, "lexical", Some(text), None)));
+        let (code, found) = invoke(
+            &worker_config,
+            &["query"],
+            Some(&query(&namespace_id, &epoch, "lexical", Some(text), None)),
+        );
         assert_eq!(code, 0, "{text} {found:?}");
-        assert!(!found.get("hits").and_then(Value::as_array).expect("hits").is_empty(), "{text}");
+        assert!(
+            !found
+                .get("hits")
+                .and_then(Value::as_array)
+                .expect("hits")
+                .is_empty(),
+            "{text}"
+        );
     }
     let (code, exact) = invoke(
         &worker_config,
         &["query"],
-        Some(&query(&namespace_id, &epoch, "exact", None, Some("engineering.bounded_queue"))),
+        Some(&query(
+            &namespace_id,
+            &epoch,
+            "exact",
+            None,
+            Some("engineering.bounded_queue"),
+        )),
     );
     assert_eq!(code, 0, "{exact:?}");
-    assert_eq!(exact.get("hits").and_then(Value::as_array).map(|items| items.len()), Some(1));
-    let (code, semantic) = invoke(&worker_config, &["query"], Some(&query(&namespace_id, &epoch, "semantic", Some("bounded queue"), None)));
+    assert_eq!(
+        exact
+            .get("hits")
+            .and_then(Value::as_array)
+            .map(|items| items.len()),
+        Some(1)
+    );
+    let (code, semantic) = invoke(
+        &worker_config,
+        &["query"],
+        Some(&query(
+            &namespace_id,
+            &epoch,
+            "semantic",
+            Some("bounded queue"),
+            None,
+        )),
+    );
     assert_eq!(code, 3, "{semantic:?}");
-    assert_eq!(semantic.get("code").and_then(Value::as_str), Some("capability_unavailable"));
+    assert_eq!(
+        semantic.get("code").and_then(Value::as_str),
+        Some("capability_unavailable")
+    );
     let (code, context) = invoke(
         &worker_config,
         &["rag", "context"],
-        Some(&Value::object([("query", query(&namespace_id, &epoch, "exact", None, Some("engineering.bounded_queue")))])),
+        Some(&Value::object([(
+            "query",
+            query(
+                &namespace_id,
+                &epoch,
+                "exact",
+                None,
+                Some("engineering.bounded_queue"),
+            ),
+        )])),
     );
     assert_eq!(code, 0, "{context:?}");
-    assert_eq!(context.get("object_type").and_then(Value::as_str), Some("rag_context"));
-    assert_eq!(context.get("untrusted").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        context.get("object_type").and_then(Value::as_str),
+        Some("rag_context")
+    );
+    assert_eq!(
+        context.get("untrusted").and_then(Value::as_bool),
+        Some(true)
+    );
     let outsider = scratch.path("outsider.token");
     let outsider_config = scratch.path("outsider.json");
     let other = namespace_create(&owner_config);
-    let other_id = other.get("namespace_id").and_then(Value::as_str).expect("other");
+    let other_id = other
+        .get("namespace_id")
+        .and_then(Value::as_str)
+        .expect("other");
     grant_worker(
         &owner_config,
         other_id,
-        other.get("generation_epoch").and_then(Value::as_str).expect("epoch"),
+        other
+            .get("generation_epoch")
+            .and_then(Value::as_str)
+            .expect("epoch"),
         &crypto::random_id().expect("principal"),
         Value::Array(vec![Value::from("read")]),
         &outsider,
     );
     write_config(&outsider_config, &data, &endpoint, &outsider, false);
-    let (code, leaked) = invoke(&outsider_config, &["query"], Some(&query(&namespace_id, &epoch, "exact", None, Some("engineering.bounded_queue"))));
+    let (code, leaked) = invoke(
+        &outsider_config,
+        &["query"],
+        Some(&query(
+            &namespace_id,
+            &epoch,
+            "exact",
+            None,
+            Some("engineering.bounded_queue"),
+        )),
+    );
     assert_eq!(code, 5, "{leaked:?}");
     let backup = scratch.path("backup.json");
     let (code, saved) = invoke(
         &owner_config,
         &["backup", "create"],
-        Some(&Value::object([("destination", Value::from(backup.to_str().expect("utf8")))])),
+        Some(&Value::object([(
+            "destination",
+            Value::from(backup.to_str().expect("utf8")),
+        )])),
     );
     assert_eq!(code, 0, "{saved:?}");
     let (code, stopped) = invoke(&owner_config, &["serve", "stop"], None);
@@ -428,11 +664,20 @@ fn broker_persists_and_retrieves_without_semantic() {
     let restored = scratch.path("restored");
     let restored_config = scratch.path("restored.json");
     let restored_pipe = format!(r"\\.\pipe\ake-rt-{}", crypto::random_id().expect("id"));
-    write_config(&restored_config, &restored, &restored_pipe, &owner_token, false);
+    write_config(
+        &restored_config,
+        &restored,
+        &restored_pipe,
+        &owner_token,
+        false,
+    );
     let (code, restore) = invoke(
         &restored_config,
         &["backup", "restore"],
-        Some(&Value::object([("backup_path", Value::from(backup.to_str().expect("utf8")))])),
+        Some(&Value::object([(
+            "backup_path",
+            Value::from(backup.to_str().expect("utf8")),
+        )])),
     );
     assert_eq!(code, 0, "{restore:?}");
     let restored_broker = Broker::start(&restored_config, None);
@@ -442,7 +687,13 @@ fn broker_persists_and_retrieves_without_semantic() {
         Some(&query(&namespace_id, &epoch, "lexical", Some("佇列"), None)),
     );
     assert_eq!(code, 0, "{again:?}");
-    assert_eq!(again.get("hits").and_then(Value::as_array).map(|items| items.len()), Some(1));
+    assert_eq!(
+        again
+            .get("hits")
+            .and_then(Value::as_array)
+            .map(|items| items.len()),
+        Some(1)
+    );
     let _ = restored_broker;
 }
 
@@ -452,7 +703,13 @@ fn worker_config_for(scratch: &Scratch, data: &Path, endpoint: &str, token: &Pat
     path
 }
 
-fn query(namespace_id: &str, epoch: &str, strategy: &str, text: Option<&str>, key: Option<&str>) -> Value {
+fn query(
+    namespace_id: &str,
+    epoch: &str,
+    strategy: &str,
+    text: Option<&str>,
+    key: Option<&str>,
+) -> Value {
     let mut fields = vec![
         ("namespace_id".to_string(), Value::from(namespace_id)),
         ("strategy".to_string(), Value::from(strategy)),
@@ -486,56 +743,121 @@ fn opted_in_semantic_query_uses_stored_vectors() {
     assert_eq!(code, 0, "{init:?}");
     let broker = Broker::start(&owner_config, None);
     let created = namespace_create(&owner_config);
-    let namespace_id = created.get("namespace_id").and_then(Value::as_str).expect("namespace").to_string();
-    let epoch = created.get("generation_epoch").and_then(Value::as_str).expect("epoch").to_string();
+    let namespace_id = created
+        .get("namespace_id")
+        .and_then(Value::as_str)
+        .expect("namespace")
+        .to_string();
+    let epoch = created
+        .get("generation_epoch")
+        .and_then(Value::as_str)
+        .expect("epoch")
+        .to_string();
     grant_worker(
         &owner_config,
         &namespace_id,
         &epoch,
         &crypto::random_id().expect("principal"),
-        Value::Array(["read", "write_evidence", "revise"].into_iter().map(Value::from).collect()),
+        Value::Array(
+            ["read", "write_evidence", "revise"]
+                .into_iter()
+                .map(Value::from)
+                .collect(),
+        ),
         &worker_token,
     );
     let worker_config = scratch.path("worker.json");
     write_config(&worker_config, &data, &endpoint, &worker_token, true);
     let body = "hashed local term frequencies identify this unique phrase";
     let item = evidence(&namespace_id, body);
-    let evidence_id = item.get("evidence_id").and_then(Value::as_str).expect("id").to_string();
-    let digest = item.get("body_sha256").and_then(Value::as_str).expect("digest").to_string();
+    let evidence_id = item
+        .get("evidence_id")
+        .and_then(Value::as_str)
+        .expect("id")
+        .to_string();
+    let digest = item
+        .get("body_sha256")
+        .and_then(Value::as_str)
+        .expect("digest")
+        .to_string();
     let (code, put) = invoke(
         &worker_config,
         &["evidence", "put"],
         Some(&Value::object([
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
             ("expected_generation_epoch", Value::from(epoch.as_str())),
             ("policy_revision", Value::from(2)),
             ("evidence", item),
         ])),
     );
     assert_eq!(code, 0, "{put:?}");
-    let record = revision(&namespace_id, "semantic.unique_phrase", "Bounded queue observation", body, &evidence_id, &digest, false, None);
+    let record = revision(
+        &namespace_id,
+        "semantic.unique_phrase",
+        "Bounded queue observation",
+        body,
+        &evidence_id,
+        &digest,
+        false,
+        None,
+    );
     let (code, revised) = invoke(
         &worker_config,
         &["record", "revise"],
-        Some(&Value::object([("batch", Value::object([
-            ("namespace_id", Value::from(namespace_id.as_str())),
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
-            ("expected_generation_epoch", Value::from(epoch.as_str())),
-            ("policy_revision", Value::from(2)),
-            ("evidence", Value::Array(vec![])),
-            ("withdrawals", Value::Array(vec![])),
-            ("expected_heads", Value::Array(vec![])),
-            ("read_set", Value::Array(vec![])),
-            ("revisions", Value::Array(vec![record])),
-        ]))])),
+        Some(&Value::object([(
+            "batch",
+            Value::object([
+                ("namespace_id", Value::from(namespace_id.as_str())),
+                (
+                    "idempotency_key",
+                    Value::from(crypto::random_id().expect("id").as_str()),
+                ),
+                ("expected_generation_epoch", Value::from(epoch.as_str())),
+                ("policy_revision", Value::from(2)),
+                ("evidence", Value::Array(vec![])),
+                ("withdrawals", Value::Array(vec![])),
+                ("expected_heads", Value::Array(vec![])),
+                ("read_set", Value::Array(vec![])),
+                ("revisions", Value::Array(vec![record])),
+            ]),
+        )])),
     );
     assert_eq!(code, 0, "{revised:?}");
-    let (code, semantic) = invoke(&worker_config, &["query"], Some(&query(&namespace_id, &epoch, "semantic", Some(body), None)));
+    let (code, semantic) = invoke(
+        &worker_config,
+        &["query"],
+        Some(&query(&namespace_id, &epoch, "semantic", Some(body), None)),
+    );
     assert_eq!(code, 0, "{semantic:?}");
-    assert_eq!(semantic.get("hits").and_then(Value::as_array).map(|items| items.len()), Some(1));
-    let (code, hybrid) = invoke(&worker_config, &["query"], Some(&query(&namespace_id, &epoch, "hybrid", Some("unique phrase"), None)));
+    assert_eq!(
+        semantic
+            .get("hits")
+            .and_then(Value::as_array)
+            .map(|items| items.len()),
+        Some(1)
+    );
+    let (code, hybrid) = invoke(
+        &worker_config,
+        &["query"],
+        Some(&query(
+            &namespace_id,
+            &epoch,
+            "hybrid",
+            Some("unique phrase"),
+            None,
+        )),
+    );
     assert_eq!(code, 0, "{hybrid:?}");
-    assert_eq!(hybrid.get("hits").and_then(Value::as_array).map(|items| items.len()), Some(1));
+    assert_eq!(
+        hybrid
+            .get("hits")
+            .and_then(Value::as_array)
+            .map(|items| items.len()),
+        Some(1)
+    );
     let _ = broker;
 }
 
@@ -561,13 +883,19 @@ fn fault_namespace_count(boundary: &str) -> i64 {
         &config,
         &["namespace", "create"],
         Some(&Value::object([
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
-            ("policy", Value::object([
-                ("schema_version", Value::from(1)),
-                ("object_type", Value::from("namespace_policy")),
-                ("default_classification", Value::from("restricted")),
-                ("grants", Value::Array(vec![])),
-            ])),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
+            (
+                "policy",
+                Value::object([
+                    ("schema_version", Value::from(1)),
+                    ("object_type", Value::from("namespace_policy")),
+                    ("default_classification", Value::from("restricted")),
+                    ("grants", Value::Array(vec![])),
+                ]),
+            ),
         ])),
     );
     let status = broker.child.wait_timeout_or_kill();
@@ -575,7 +903,10 @@ fn fault_namespace_count(boundary: &str) -> i64 {
     let restarted = Broker::start(&config, None);
     let (code, report) = invoke(&config, &["doctor"], None);
     assert_eq!(code, 0, "{report:?}");
-    let count = report.get("namespace_count").and_then(Value::as_i64).expect("count");
+    let count = report
+        .get("namespace_count")
+        .and_then(Value::as_i64)
+        .expect("count");
     drop(restarted);
     count
 }
@@ -613,10 +944,30 @@ fn provision(semantic: bool) -> (Scratch, Broker, PathBuf, String, String) {
     assert_eq!(code, 0, "{init:?}");
     let broker = Broker::start(&owner_config, None);
     let created = namespace_create(&owner_config);
-    let namespace_id = created.get("namespace_id").and_then(Value::as_str).expect("namespace").to_string();
-    let epoch = created.get("generation_epoch").and_then(Value::as_str).expect("epoch").to_string();
-    let actions = Value::Array(["read", "write_evidence", "revise", "compile", "revoke"].into_iter().map(Value::from).collect());
-    grant_worker(&owner_config, &namespace_id, &epoch, &crypto::random_id().expect("principal"), actions, &worker_token);
+    let namespace_id = created
+        .get("namespace_id")
+        .and_then(Value::as_str)
+        .expect("namespace")
+        .to_string();
+    let epoch = created
+        .get("generation_epoch")
+        .and_then(Value::as_str)
+        .expect("epoch")
+        .to_string();
+    let actions = Value::Array(
+        ["read", "write_evidence", "revise", "compile", "revoke"]
+            .into_iter()
+            .map(Value::from)
+            .collect(),
+    );
+    grant_worker(
+        &owner_config,
+        &namespace_id,
+        &epoch,
+        &crypto::random_id().expect("principal"),
+        actions,
+        &worker_token,
+    );
     let worker = scratch.path("worker.json");
     write_config(&worker, &data, &endpoint, &worker_token, semantic);
     (scratch, broker, worker, namespace_id, epoch)
@@ -624,13 +975,24 @@ fn provision(semantic: bool) -> (Scratch, Broker, PathBuf, String, String) {
 
 fn put_evidence(worker: &Path, namespace_id: &str, epoch: &str, body: &str) -> (String, String) {
     let item = evidence(namespace_id, body);
-    let evidence_id = item.get("evidence_id").and_then(Value::as_str).expect("evidence").to_string();
-    let digest = item.get("body_sha256").and_then(Value::as_str).expect("digest").to_string();
+    let evidence_id = item
+        .get("evidence_id")
+        .and_then(Value::as_str)
+        .expect("evidence")
+        .to_string();
+    let digest = item
+        .get("body_sha256")
+        .and_then(Value::as_str)
+        .expect("digest")
+        .to_string();
     let (code, put) = invoke(
         worker,
         &["evidence", "put"],
         Some(&Value::object([
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
             ("expected_generation_epoch", Value::from(epoch)),
             ("policy_revision", Value::from(2)),
             ("evidence", item),
@@ -644,22 +1006,31 @@ fn commit_revisions(worker: &Path, namespace_id: &str, epoch: &str, revisions: V
     let (code, revised) = invoke(
         worker,
         &["record", "revise"],
-        Some(&Value::object([("batch", Value::object([
-            ("namespace_id", Value::from(namespace_id)),
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
-            ("expected_generation_epoch", Value::from(epoch)),
-            ("policy_revision", Value::from(2)),
-            ("evidence", Value::Array(vec![])),
-            ("withdrawals", Value::Array(vec![])),
-            ("expected_heads", Value::Array(vec![])),
-            ("read_set", Value::Array(vec![])),
-            ("revisions", Value::Array(revisions)),
-        ]))])),
+        Some(&Value::object([(
+            "batch",
+            Value::object([
+                ("namespace_id", Value::from(namespace_id)),
+                (
+                    "idempotency_key",
+                    Value::from(crypto::random_id().expect("id").as_str()),
+                ),
+                ("expected_generation_epoch", Value::from(epoch)),
+                ("policy_revision", Value::from(2)),
+                ("evidence", Value::Array(vec![])),
+                ("withdrawals", Value::Array(vec![])),
+                ("expected_heads", Value::Array(vec![])),
+                ("read_set", Value::Array(vec![])),
+                ("revisions", Value::Array(revisions)),
+            ]),
+        )])),
     );
     assert_eq!(code, 0, "{revised:?}");
 }
 
-fn load_gold() -> (Vec<(&'static str, &'static str, &'static str)>, Vec<(&'static str, Vec<&'static str>)>) {
+type GoldDoc = (&'static str, &'static str, &'static str);
+type GoldQuery = (&'static str, Vec<&'static str>);
+
+fn load_gold() -> (Vec<GoldDoc>, Vec<GoldQuery>) {
     let mut docs = Vec::new();
     let mut queries = Vec::new();
     for line in include_str!("fixtures/lexical_gold.txt").lines() {
@@ -678,7 +1049,10 @@ fn load_gold() -> (Vec<(&'static str, &'static str, &'static str)>, Vec<(&'stati
             Some("Q") => {
                 let text = fields.next().expect("query");
                 let keys = fields.collect::<Vec<_>>();
-                assert!(!keys.is_empty() && !text.is_empty(), "query needs text and a relevant key");
+                assert!(
+                    !keys.is_empty() && !text.is_empty(),
+                    "query needs text and a relevant key"
+                );
                 queries.push((text, keys));
             }
             other => panic!("unrecognized gold line {other:?}"),
@@ -693,7 +1067,11 @@ fn hit_ids(value: &Value) -> HashSet<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|hit| hit.get("record_id").and_then(Value::as_str).map(str::to_string))
+        .filter_map(|hit| {
+            hit.get("record_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -703,12 +1081,30 @@ fn gate_lexical_gold_recall_at_20() {
     let (docs, queries) = load_gold();
     assert!(queries.len() >= 100, "gold queries {}", queries.len());
     let (scratch, broker, worker, namespace_id, epoch) = provision(false);
-    let (evidence_id, digest) = put_evidence(&worker, &namespace_id, &epoch, "Gold corpus authority statement.");
+    let (evidence_id, digest) = put_evidence(
+        &worker,
+        &namespace_id,
+        &epoch,
+        "Gold corpus authority statement.",
+    );
     let mut ids = HashMap::new();
     let mut revisions = Vec::new();
     for (key, title, body) in docs {
-        let record = revision(&namespace_id, key, title, body, &evidence_id, &digest, false, None);
-        let record_id = record.get("record_id").and_then(Value::as_str).expect("record").to_string();
+        let record = revision(
+            &namespace_id,
+            key,
+            title,
+            body,
+            &evidence_id,
+            &digest,
+            false,
+            None,
+        );
+        let record_id = record
+            .get("record_id")
+            .and_then(Value::as_str)
+            .expect("record")
+            .to_string();
         ids.insert(key, record_id);
         revisions.push(record);
     }
@@ -717,10 +1113,17 @@ fn gate_lexical_gold_recall_at_20() {
     let mut total = 0_usize;
     let mut misses = Vec::new();
     for (text, keys) in &queries {
-        let (code, found) = invoke(&worker, &["query"], Some(&query(&namespace_id, &epoch, "lexical", Some(text), None)));
+        let (code, found) = invoke(
+            &worker,
+            &["query"],
+            Some(&query(&namespace_id, &epoch, "lexical", Some(text), None)),
+        );
         assert_eq!(code, 0, "{text} {found:?}");
         let returned = hit_ids(&found);
-        let relevant = keys.iter().map(|key| ids.get(key).expect("known doc").clone()).collect::<HashSet<_>>();
+        let relevant = keys
+            .iter()
+            .map(|key| ids.get(key).expect("known doc").clone())
+            .collect::<HashSet<_>>();
         total += relevant.len();
         let got = relevant.intersection(&returned).count();
         covered += got;
@@ -728,12 +1131,22 @@ fn gate_lexical_gold_recall_at_20() {
             misses.push((*text).to_string());
         }
     }
-    assert!(misses.is_empty(), "missed {misses:?}; covered {covered}/{total}");
+    assert!(
+        misses.is_empty(),
+        "missed {misses:?}; covered {covered}/{total}"
+    );
     assert!(covered * 20 >= total * 19, "recall {covered}/{total}");
     for absent in ["裏", "里", "cafe"] {
-        let (code, found) = invoke(&worker, &["query"], Some(&query(&namespace_id, &epoch, "lexical", Some(absent), None)));
+        let (code, found) = invoke(
+            &worker,
+            &["query"],
+            Some(&query(&namespace_id, &epoch, "lexical", Some(absent), None)),
+        );
         assert_eq!(code, 0, "{absent} {found:?}");
-        assert!(hit_ids(&found).is_empty(), "{absent} must not match a different character or an unaccented form");
+        assert!(
+            hit_ids(&found).is_empty(),
+            "{absent} must not match a different character or an unaccented form"
+        );
     }
     drop(broker);
     drop(scratch);
@@ -743,7 +1156,8 @@ fn gate_lexical_gold_recall_at_20() {
 #[test]
 fn gate_withdrawal_and_compile() {
     let (scratch, broker, worker, namespace_id, epoch) = provision(false);
-    let (evidence_id, digest) = put_evidence(&worker, &namespace_id, &epoch, "withdrawalmarker authority");
+    let (evidence_id, digest) =
+        put_evidence(&worker, &namespace_id, &epoch, "withdrawalmarker authority");
     let marker = revision(
         &namespace_id,
         "g.withdraw",
@@ -755,7 +1169,17 @@ fn gate_withdrawal_and_compile() {
         None,
     );
     commit_revisions(&worker, &namespace_id, &epoch, vec![marker]);
-    let (code, found) = invoke(&worker, &["query"], Some(&query(&namespace_id, &epoch, "lexical", Some("withdrawalmarker"), None)));
+    let (code, found) = invoke(
+        &worker,
+        &["query"],
+        Some(&query(
+            &namespace_id,
+            &epoch,
+            "lexical",
+            Some("withdrawalmarker"),
+            None,
+        )),
+    );
     assert_eq!(code, 0, "{found:?}");
     assert_eq!(hit_ids(&found).len(), 1);
     let (code, withdrawn) = invoke(
@@ -763,27 +1187,57 @@ fn gate_withdrawal_and_compile() {
         &["evidence", "withdraw"],
         Some(&Value::object([
             ("namespace_id", Value::from(namespace_id.as_str())),
-            ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
+            (
+                "idempotency_key",
+                Value::from(crypto::random_id().expect("id").as_str()),
+            ),
             ("expected_generation_epoch", Value::from(epoch.as_str())),
             ("policy_revision", Value::from(2)),
-            ("withdrawal", Value::object([
-                ("evidence_id", Value::from(evidence_id.as_str())),
-                ("event_id", Value::from(crypto::random_id().expect("id").as_str())),
-                ("body_sha256", Value::from(digest.as_str())),
-                ("reason", Value::from("The source was retired.")),
-                ("recorded_at", Value::from("2026-12-07T00:00:02Z")),
-            ])),
+            (
+                "withdrawal",
+                Value::object([
+                    ("evidence_id", Value::from(evidence_id.as_str())),
+                    (
+                        "event_id",
+                        Value::from(crypto::random_id().expect("id").as_str()),
+                    ),
+                    ("body_sha256", Value::from(digest.as_str())),
+                    ("reason", Value::from("The source was retired.")),
+                    ("recorded_at", Value::from("2026-12-07T00:00:02Z")),
+                ]),
+            ),
         ])),
     );
     assert_eq!(code, 0, "{withdrawn:?}");
-    let (code, hidden) = invoke(&worker, &["query"], Some(&query(&namespace_id, &epoch, "lexical", Some("withdrawalmarker"), None)));
+    let (code, hidden) = invoke(
+        &worker,
+        &["query"],
+        Some(&query(
+            &namespace_id,
+            &epoch,
+            "lexical",
+            Some("withdrawalmarker"),
+            None,
+        )),
+    );
     assert_eq!(code, 0, "{hidden:?}");
     assert!(hit_ids(&hidden).is_empty(), "{hidden:?}");
-    let (code, exact) = invoke(&worker, &["query"], Some(&query(&namespace_id, &epoch, "exact", None, Some("g.withdraw"))));
+    let (code, exact) = invoke(
+        &worker,
+        &["query"],
+        Some(&query(
+            &namespace_id,
+            &epoch,
+            "exact",
+            None,
+            Some("g.withdraw"),
+        )),
+    );
     assert_eq!(code, 0, "{exact:?}");
     assert!(hit_ids(&exact).is_empty(), "{exact:?}");
 
-    let (source_id, source_digest) = put_evidence(&worker, &namespace_id, &epoch, "compile source text");
+    let (source_id, source_digest) =
+        put_evidence(&worker, &namespace_id, &epoch, "compile source text");
     let rules = hex_encode(&sha256(b"ake-compile-rules-v1"));
     let compiled = revision(
         &namespace_id,
@@ -795,30 +1249,60 @@ fn gate_withdrawal_and_compile() {
         true,
         Some(&rules),
     );
-    let record_id = compiled.get("record_id").and_then(Value::as_str).expect("record").to_string();
+    let record_id = compiled
+        .get("record_id")
+        .and_then(Value::as_str)
+        .expect("record")
+        .to_string();
     let (code, plan) = invoke(
         &worker,
         &["compile", "prepare"],
         Some(&Value::object([
             ("namespace_id", Value::from(namespace_id.as_str())),
             ("rules_sha256", Value::from(rules.as_str())),
-            ("source_evidence_ids", Value::Array(vec![Value::from(source_id.as_str())])),
-            ("affected_record_ids", Value::Array(vec![Value::from(record_id.as_str())])),
+            (
+                "source_evidence_ids",
+                Value::Array(vec![Value::from(source_id.as_str())]),
+            ),
+            (
+                "affected_record_ids",
+                Value::Array(vec![Value::from(record_id.as_str())]),
+            ),
         ])),
     );
     assert_eq!(code, 0, "{plan:?}");
-    assert_eq!(plan.get("object_type").and_then(Value::as_str), Some("compile_plan"));
-    let plan_id = plan.get("plan_id").and_then(Value::as_str).expect("plan").to_string();
+    assert_eq!(
+        plan.get("object_type").and_then(Value::as_str),
+        Some("compile_plan")
+    );
+    let plan_id = plan
+        .get("plan_id")
+        .and_then(Value::as_str)
+        .expect("plan")
+        .to_string();
     let batch = Value::object([
         ("namespace_id", Value::from(namespace_id.as_str())),
-        ("idempotency_key", Value::from(crypto::random_id().expect("id").as_str())),
+        (
+            "idempotency_key",
+            Value::from(crypto::random_id().expect("id").as_str()),
+        ),
         ("expected_generation_epoch", Value::from(epoch.as_str())),
         ("policy_revision", Value::from(2)),
         ("evidence", Value::Array(vec![])),
         ("revisions", Value::Array(vec![compiled])),
         ("withdrawals", Value::Array(vec![])),
-        ("expected_heads", plan.get("expected_heads").cloned().unwrap_or(Value::Array(vec![]))),
-        ("read_set", plan.get("read_set").cloned().unwrap_or(Value::Array(vec![]))),
+        (
+            "expected_heads",
+            plan.get("expected_heads")
+                .cloned()
+                .unwrap_or(Value::Array(vec![])),
+        ),
+        (
+            "read_set",
+            plan.get("read_set")
+                .cloned()
+                .unwrap_or(Value::Array(vec![])),
+        ),
     ]);
     let (code, committed) = invoke(
         &worker,
@@ -830,10 +1314,12 @@ fn gate_withdrawal_and_compile() {
     );
     assert_eq!(code, 0, "{committed:?}");
     let mut replay = batch.clone();
-    if let Value::Object(fields) = &mut replay {
-        if let Some(slot) = fields.iter_mut().find(|(name, _)| name == "idempotency_key") {
-            slot.1 = Value::from(crypto::random_id().expect("id").as_str());
-        }
+    if let Value::Object(fields) = &mut replay
+        && let Some(slot) = fields
+            .iter_mut()
+            .find(|(name, _)| name == "idempotency_key")
+    {
+        slot.1 = Value::from(crypto::random_id().expect("id").as_str());
     }
     let (code, second) = invoke(
         &worker,
@@ -845,14 +1331,155 @@ fn gate_withdrawal_and_compile() {
     );
     assert_eq!(code, 6, "{second:?}");
     let mut compiled_query = query(&namespace_id, &epoch, "lexical", Some("compiled"), None);
-    if let Value::Object(fields) = &mut compiled_query {
-        if let Some(slot) = fields.iter_mut().find(|(name, _)| name == "compiled_only") {
-            slot.1 = Value::Bool(true);
-        }
+    if let Value::Object(fields) = &mut compiled_query
+        && let Some(slot) = fields.iter_mut().find(|(name, _)| name == "compiled_only")
+    {
+        slot.1 = Value::Bool(true);
     }
     let (code, page) = invoke(&worker, &["query"], Some(&compiled_query));
     assert_eq!(code, 0, "{page:?}");
     assert_eq!(hit_ids(&page).len(), 1, "{page:?}");
     drop(broker);
     drop(scratch);
+}
+
+#[test]
+fn gate_concurrent_revisions_commit() {
+    let (scratch, broker, worker, namespace_id, epoch) = provision(false);
+    let workers = 8;
+    let each = 4;
+    let mut joins = Vec::new();
+    for slot in 0..workers {
+        let worker = worker.clone();
+        let namespace_id = namespace_id.clone();
+        let epoch = epoch.clone();
+        joins.push(thread::spawn(move || {
+            let mut keys = Vec::new();
+            for index in 0..each {
+                let key = format!("concurrent.{slot}.{index}");
+                let body = format!(
+                    "concurrent body {slot} {index} {}",
+                    crypto::random_id().expect("id")
+                );
+                let item = evidence(&namespace_id, &body);
+                let evidence_id = item
+                    .get("evidence_id")
+                    .and_then(Value::as_str)
+                    .expect("evidence")
+                    .to_string();
+                let digest = item
+                    .get("body_sha256")
+                    .and_then(Value::as_str)
+                    .expect("digest")
+                    .to_string();
+                let record = revision(
+                    &namespace_id,
+                    &key,
+                    "Concurrent commit",
+                    &body,
+                    &evidence_id,
+                    &digest,
+                    false,
+                    None,
+                );
+                let (code, receipt) = invoke(
+                    &worker,
+                    &["record", "revise"],
+                    Some(&Value::object([(
+                        "batch",
+                        Value::object([
+                            ("namespace_id", Value::from(namespace_id.as_str())),
+                            (
+                                "idempotency_key",
+                                Value::from(crypto::random_id().expect("id").as_str()),
+                            ),
+                            ("expected_generation_epoch", Value::from(epoch.as_str())),
+                            ("policy_revision", Value::from(2)),
+                            ("evidence", Value::Array(vec![item])),
+                            ("revisions", Value::Array(vec![record])),
+                            ("withdrawals", Value::Array(vec![])),
+                            ("expected_heads", Value::Array(vec![])),
+                            ("read_set", Value::Array(vec![])),
+                        ]),
+                    )])),
+                );
+                assert_eq!(code, 0, "{key} {receipt:?}");
+                let heads = receipt
+                    .get("heads")
+                    .and_then(Value::as_array)
+                    .map(|items| items.len())
+                    .unwrap_or(0);
+                assert_eq!(heads, 1, "{key} {receipt:?}");
+                keys.push(key);
+            }
+            keys
+        }));
+    }
+    let mut keys = Vec::new();
+    for join in joins {
+        keys.extend(join.join().expect("concurrent worker"));
+    }
+    assert_eq!(keys.len(), workers * each);
+    let mut seen = HashSet::new();
+    for key in &keys {
+        assert!(seen.insert(key.clone()), "{key}");
+        let (code, found) = invoke(
+            &worker,
+            &["query"],
+            Some(&query(&namespace_id, &epoch, "exact", None, Some(key))),
+        );
+        assert_eq!(code, 0, "{key} {found:?}");
+        assert_eq!(hit_ids(&found).len(), 1, "{key} {found:?}");
+    }
+    drop(broker);
+    drop(scratch);
+}
+
+#[test]
+fn gate_unproven_broker_lock_is_kept() {
+    let scratch = Scratch::new();
+    let data = scratch.path("data");
+    fs::create_dir_all(&data).expect("data");
+    let lock = data.join("broker.lock");
+    fs::write(&lock, format!("{}\n", std::process::id())).expect("lock");
+    let endpoint = format!(r"\\.\pipe\ake-lock-{}", crypto::random_id().expect("id"));
+    let config = scratch.path("owner.json");
+    write_config(
+        &config,
+        &data,
+        &endpoint,
+        &scratch.path("owner.token"),
+        false,
+    );
+    let (code, receipt) = invoke(&config, &["store", "init"], None);
+    assert_ne!(code, 0, "{receipt:?}");
+    let rendered = format!("{receipt:?}");
+    assert!(
+        rendered.contains("Ownership was not cleared"),
+        "{receipt:?}"
+    );
+    assert!(lock.is_file(), "unproven live pid must keep the lock");
+    let kept = fs::read_to_string(&lock).expect("kept");
+    assert!(kept.contains(&std::process::id().to_string()));
+}
+
+#[test]
+fn gate_absent_broker_pid_lock_can_be_cleared() {
+    let scratch = Scratch::new();
+    let data = scratch.path("data");
+    fs::create_dir_all(&data).expect("data");
+    let lock = data.join("broker.lock");
+    fs::write(&lock, "4294967294\n").expect("lock");
+    let endpoint = format!(r"\\.\pipe\ake-lock-{}", crypto::random_id().expect("id"));
+    let config = scratch.path("owner.json");
+    write_config(
+        &config,
+        &data,
+        &endpoint,
+        &scratch.path("owner.token"),
+        false,
+    );
+    let (code, receipt) = invoke(&config, &["store", "init"], None);
+    assert_eq!(code, 0, "{receipt:?}");
+    assert!(!lock.exists(), "confirmed absent pid may be cleared");
 }

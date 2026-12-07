@@ -75,15 +75,23 @@ primary latency budgets are still separate gates.
 
 The product binary built before `src/store.rs::retry` was edited did not
 sustain eight concurrent clients. A 1000-record parallel ingest acknowledged
-367 writes and sampled 35 failures. Each worker stopped after 5 failures, so
-35 is a sample cap. The sampled cause was `cannot rollback - no transaction
-is active`, mapped as a retryable storage failure. A sequential 8-session
-ingest of the same 1000 records acknowledged every write. The retry edit is
-in the tree and has not been rebuilt or tested. `production_release_allowed`
-stays false.
+367 writes and sampled 35 failures. A later reproduction of that binary
+acknowledged 311 writes and sampled 39 failures whose text was `cannot
+rollback - no transaction is active`. Each worker stops after 5 failures, so
+those counts are sample caps. An 8-attempt cap then acknowledged 716 of 1000
+writes, with 284 missing, 0 duplicates, and both the original conflict and
+the rollback cleanup still visible. Raising the cap to 64, counting a
+transient connect failure as an attempt, and using jittered backoff
+acknowledged all 1000 writes: 0 failures, 0 missing keys, 0 duplicates.
+That run is a correctness screen. Its write p99 was 2650 ms and it is not a
+finalist percentile. `production_release_allowed` stays false. Details are
+in `evidence/concurrency_retry_20261207.json`. The earlier unqualified
+record remains in `evidence/wip_concurrency_20261207.json`.
 
 ## References
 
 - `evidence/g02_backend_selection.json`
+- `evidence/concurrency_retry_20261207.json`
+- `evidence/wip_concurrency_20261207.json`
 - `probes/backend_compare`
 - `probes/sqlite_control/sqlite_probe.c`

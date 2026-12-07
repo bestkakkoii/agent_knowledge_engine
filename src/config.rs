@@ -1,6 +1,6 @@
 //! Explicit absolute configuration. There is no cwd or home fallback.
 
-use crate::error::{invalid, Error, Result};
+use crate::error::{Error, Result, invalid};
 use crate::json::{self, Value};
 use crate::platform;
 use std::path::{Path, PathBuf};
@@ -84,7 +84,10 @@ fn absolute_field(document: &Value, key: &str) -> Result<PathBuf> {
     let text = json::string_field(document, key, "config")?;
     let path = PathBuf::from(text);
     if !path.is_absolute() {
-        return Err(invalid("config", format!("{key} must be an absolute path.")));
+        return Err(invalid(
+            "config",
+            format!("{key} must be an absolute path."),
+        ));
     }
     Ok(path)
 }
@@ -94,7 +97,10 @@ fn bounded(document: &Value, key: &str, min: i64, max: i64) -> Result<i64> {
         .as_i64()
         .ok_or_else(|| invalid("config", format!("{key} must be an integer.")))?;
     if !(min..=max).contains(&value) {
-        return Err(invalid("config", format!("{key} is outside the allowed range.")));
+        return Err(invalid(
+            "config",
+            format!("{key} is outside the allowed range."),
+        ));
     }
     Ok(value)
 }

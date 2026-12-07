@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use redb::{Database, ReadableDatabase, ReadableTableMetadata, TableDefinition};
@@ -29,10 +29,7 @@ fn json_escape(value: &str) -> String {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ake-probe-{name}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("ake-probe-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch directory");
     dir
 }
@@ -238,11 +235,7 @@ async fn turso_screen() -> String {
     )
 }
 
-async fn apply_pragma(
-    conn: &turso::Connection,
-    name: &str,
-    value: &str,
-) -> Result<String, String> {
+async fn apply_pragma(conn: &turso::Connection, name: &str, value: &str) -> Result<String, String> {
     conn.execute(format!("PRAGMA {name} = {value}"), ())
         .await
         .map_err(|error| error.to_string())?;
@@ -281,7 +274,9 @@ fn redb_child(commit: bool) {
     let txn = db.begin_write().expect("write");
     {
         let mut table = txn.open_table(TABLE).expect("table");
-        table.insert("child", &vec![7u8; 64].as_slice()).expect("insert");
+        table
+            .insert("child", &vec![7u8; 64].as_slice())
+            .expect("insert");
     }
     if commit {
         txn.commit().expect("commit");

@@ -4,18 +4,18 @@ mod work;
 
 pub use work::restore_backup;
 
+use crate::config::Config;
 use crate::crypto::{self, random_id};
 use crate::domain;
-use crate::error::{conflict, denied, invalid, missing, unavailable, Result};
+use crate::error::{Result, conflict, denied, invalid, missing, unavailable};
 use crate::json::{self, Value};
 use crate::platform;
 use crate::store::{self, Store};
 use crate::time_utc;
-use crate::config::Config;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use turso::Connection;
 
 pub(crate) const INSTANCE_SCOPE: &str = "00000000000000000000000000000000";
@@ -60,12 +60,16 @@ pub async fn initialize(config: &Config) -> Result<Value> {
             return Err(conflict("store", "The data root is not empty."));
         }
     } else {
-        std::fs::create_dir_all(&config.data_root).map_err(|error| unavailable("store", error.to_string()))?;
+        std::fs::create_dir_all(&config.data_root)
+            .map_err(|error| unavailable("store", error.to_string()))?;
     }
     platform::reject_reparse(&config.data_root)?;
     platform::reject_reparse(&config.credential_file)?;
     if config.credential_file.exists() {
-        return Err(conflict("credential", "The credential file already exists."));
+        return Err(conflict(
+            "credential",
+            "The credential file already exists.",
+        ));
     }
     let database = store::database_path(&config.data_root);
     let store = Store::create(&database).await?;
@@ -81,7 +85,10 @@ pub async fn initialize(config: &Config) -> Result<Value> {
     let receipt_credential = credential_id.clone();
     let receipt_principal = principal_id.clone();
     let receipt_expires = expires.clone();
-    store::retry(&store.db, async move |conn: &Connection| {
+    let deadline = store::request_deadline(config.deadline_ms);
+    store::retry(&store.db, deadline, async move |conn: &Connection| {
+        Ok(store::meta(conn, "instance_id").await?.map(|_| ()))
+    }, async move |conn: &Connection| {
         store::put_meta(conn, "schema_version", "1").await?;
         store::put_meta(conn, "instance_id", &instance_id).await?;
         store::put_meta(conn, "cursor_secret", &secret).await?;
@@ -95,10 +102,13 @@ pub async fn initialize(config: &Config) -> Result<Value> {
         store::audit(conn, None, &principal_id, "store_init", "{}").await?;
         Ok(())
     }).await?;
-    let mut file = platform::create_exclusive(&config.credential_file).map_err(|error| unavailable("credential", error.to_string()))?;
+    let mut file = platform::create_exclusive(&config.credential_file)
+        .map_err(|error| unavailable("credential", error.to_string()))?;
     use std::io::Write;
-    file.write_all(format!("{token}\n").as_bytes()).map_err(|error| unavailable("credential", error.to_string()))?;
-    platform::restrict_to_user(&config.credential_file).map_err(|error| unavailable("credential", error.to_string()))?;
+    file.write_all(format!("{token}\n").as_bytes())
+        .map_err(|error| unavailable("credential", error.to_string()))?;
+    platform::restrict_to_user(&config.credential_file)
+        .map_err(|error| unavailable("credential", error.to_string()))?;
     drop(store);
     Ok(Value::object([
         ("schema_version", Value::from(1)),
@@ -106,15 +116,25 @@ pub async fn initialize(config: &Config) -> Result<Value> {
         ("instance_id", Value::from(receipt_instance)),
         ("credential_id", Value::from(receipt_credential)),
         ("principal_id", Value::from(receipt_principal)),
-        ("credential_file", Value::from(config.credential_file.to_string_lossy().as_ref())),
+        (
+            "credential_file",
+            Value::from(config.credential_file.to_string_lossy().as_ref()),
+        ),
         ("expires_at", Value::from(receipt_expires)),
     ]))
 }
 
 pub async fn open_service(config: &Config) -> Result<Service> {
-    let store = Store::open(&store::database_path(&config.data_root), config.semantic_enabled).await?;
+    let store = Store::open(
+        &store::database_path(&config.data_root),
+        config.semantic_enabled,
+    )
+    .await?;
     Ok(Service {
-        store: Store { db: store.db, semantic_enabled: config.semantic_enabled },
+        store: Store {
+            db: store.db,
+            semantic_enabled: config.semantic_enabled,
+        },
         semantic_enabled: config.semantic_enabled,
         max_results: config.max_results,
         max_output_bytes: config.max_output_bytes,
@@ -126,7 +146,8 @@ pub async fn open_service(config: &Config) -> Result<Service> {
 
 pub fn read_token(path: &Path) -> Result<String> {
     platform::reject_reparse(path)?;
-    let text = std::fs::read_to_string(path).map_err(|error| invalid("credential", error.to_string()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|error| invalid("credential", error.to_string()))?;
     let token = text.trim();
     crypto::token_hash(token)?;
     Ok(token.to_string())
@@ -158,17 +179,30 @@ impl Service {
         }
         let actions_json = json::parse(store::text(row, 3)?.as_bytes())?;
         let mut actions = BTreeSet::new();
-        for action in actions_json.as_array().ok_or_else(|| crate::error::corrupt("credential", "Stored actions are invalid."))? {
-            let name = action.as_str().ok_or_else(|| crate::error::corrupt("credential", "Stored action is invalid."))?;
+        for action in actions_json
+            .as_array()
+            .ok_or_else(|| crate::error::corrupt("credential", "Stored actions are invalid."))?
+        {
+            let name = action
+                .as_str()
+                .ok_or_else(|| crate::error::corrupt("credential", "Stored action is invalid."))?;
             if !ACTIONS.contains(&name) {
-                return Err(crate::error::corrupt("credential", "Stored action is not in the contract."));
+                return Err(crate::error::corrupt(
+                    "credential",
+                    "Stored action is not in the contract.",
+                ));
             }
             actions.insert(name.to_string());
         }
         let namespace_scope = match row.get(2) {
             Some(turso::Value::Null) => None,
             Some(turso::Value::Text(value)) => Some(value.clone()),
-            _ => return Err(crate::error::corrupt("credential", "Credential scope is invalid.")),
+            _ => {
+                return Err(crate::error::corrupt(
+                    "credential",
+                    "Credential scope is invalid.",
+                ));
+            }
         };
         Ok(Session {
             credential_id: store::text(row, 0)?,
@@ -180,7 +214,13 @@ impl Service {
         })
     }
 
-    pub async fn dispatch(&self, session: &Session, operation: &str, request_id: &str, payload: &Value) -> Result<Value> {
+    pub async fn dispatch(
+        &self,
+        session: &Session,
+        operation: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value> {
         domain::id(request_id, "request")?;
         let conn = store::connect(&self.store.db).await?;
         let live = self.reload(&conn, &session.credential_id).await?;
@@ -218,7 +258,8 @@ impl Service {
             conn,
             "SELECT token_hash FROM credentials WHERE credential_id = ?1 AND revoked_at IS NULL",
             vec![store::t(credential_id)],
-        ).await?;
+        )
+        .await?;
         let Some(row) = rows.first() else {
             return Err(denied("credential"));
         };
@@ -257,45 +298,83 @@ impl Service {
         Ok(Value::object([
             ("schema_version", Value::from(1)),
             ("object_type", Value::from("doctor_report")),
-            ("ready", Value::Bool(version.as_deref() == Some("1") && instance.is_some())),
-            ("instance_id", match instance {
-                Some(value) => Value::from(value),
-                None => Value::Null,
-            }),
-            ("stored_schema_version", Value::from(version.unwrap_or_default())),
+            (
+                "ready",
+                Value::Bool(version.as_deref() == Some("1") && instance.is_some()),
+            ),
+            (
+                "instance_id",
+                match instance {
+                    Some(value) => Value::from(value),
+                    None => Value::Null,
+                },
+            ),
+            (
+                "stored_schema_version",
+                Value::from(version.unwrap_or_default()),
+            ),
             ("semantic_enabled", Value::Bool(self.semantic_enabled)),
-            ("namespace_count", Value::from(store::integer(count.first().ok_or_else(|| crate::error::corrupt("store", "Count failed."))?, 0)?)),
+            (
+                "namespace_count",
+                Value::from(store::integer(
+                    count
+                        .first()
+                        .ok_or_else(|| crate::error::corrupt("store", "Count failed."))?,
+                    0,
+                )?),
+            ),
             ("repairs", Value::from(0)),
         ]))
     }
 
     fn require_admin(&self, session: &Session) -> Result<()> {
-        if session.owner_admin { Ok(()) } else { Err(denied("admin")) }
+        if session.owner_admin {
+            Ok(())
+        } else {
+            Err(denied("admin"))
+        }
     }
 
-    async fn effective(&self, conn: &Connection, session: &Session, namespace_id: &str, action: &str) -> Result<()> {
+    async fn effective(
+        &self,
+        conn: &Connection,
+        session: &Session,
+        namespace_id: &str,
+        action: &str,
+    ) -> Result<()> {
         domain::id(namespace_id, "namespace")?;
-        if let Some(scope) = &session.namespace_scope {
-            if scope != namespace_id {
-                return Err(denied("namespace"));
-            }
+        if let Some(scope) = &session.namespace_scope
+            && scope != namespace_id
+        {
+            return Err(denied("namespace"));
         }
         if !session.actions.contains(action) {
             return Err(denied("namespace"));
         }
-        let rows = store::query(conn, "SELECT policy_json FROM namespaces WHERE namespace_id = ?1", vec![store::t(namespace_id)]).await?;
+        let rows = store::query(
+            conn,
+            "SELECT policy_json FROM namespaces WHERE namespace_id = ?1",
+            vec![store::t(namespace_id)],
+        )
+        .await?;
         let Some(row) = rows.first() else {
             return Err(missing("namespace"));
         };
         let policy = json::parse(store::text(row, 0)?.as_bytes())?;
-        let grants = json::require(&policy, "grants", "policy")?.as_array().ok_or_else(|| invalid("policy", "Grants must be an array."))?;
+        let grants = json::require(&policy, "grants", "policy")?
+            .as_array()
+            .ok_or_else(|| invalid("policy", "Grants must be an array."))?;
         let allowed = grants.iter().any(|grant| {
             grant.get("principal_id").and_then(Value::as_str) == Some(session.principal_id.as_str())
-                && grant.get("actions").and_then(Value::as_array).is_some_and(|actions| {
-                    actions.iter().any(|item| item.as_str() == Some(action))
-                })
+                && grant
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|actions| actions.iter().any(|item| item.as_str() == Some(action)))
         });
-        if allowed { Ok(()) } else { Err(denied("namespace")) }
+        if allowed {
+            Ok(())
+        } else {
+            Err(denied("namespace"))
+        }
     }
-
 }

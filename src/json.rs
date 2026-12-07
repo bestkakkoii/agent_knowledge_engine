@@ -2,7 +2,7 @@
 //! UTF-8, no BOM, no duplicate members, integers only, sorted object keys,
 //! and no insignificant whitespace.
 
-use crate::error::{invalid, Result};
+use crate::error::{Result, invalid};
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +27,10 @@ impl Value {
 
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
-            Self::Object(fields) => fields.iter().find(|(name, _)| name == key).map(|(_, value)| value),
+            Self::Object(fields) => fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
             _ => None,
         }
     }
@@ -92,7 +95,8 @@ pub fn parse(bytes: &[u8]) -> Result<Value> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Err(invalid("json", "JSON must not start with a BOM."));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| invalid("json", "JSON must be valid UTF-8."))?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| invalid("json", "JSON must be valid UTF-8."))?;
     let mut parser = Parser {
         text,
         index: 0,
@@ -202,7 +206,10 @@ impl Parser<'_> {
                 Some('"') => return Ok(out),
                 Some('\\') => out.push(self.escape()?),
                 Some(ch) if (ch as u32) < 0x20 => {
-                    return Err(invalid("json", "JSON string contains a raw control character."));
+                    return Err(invalid(
+                        "json",
+                        "JSON string contains a raw control character.",
+                    ));
                 }
                 Some(ch) => out.push(ch),
             }
@@ -235,12 +242,14 @@ impl Parser<'_> {
                 return Err(invalid("json", "JSON surrogate pair is invalid."));
             }
             let code = 0x10000 + (((unit - 0xD800) as u32) << 10) + (low - 0xDC00) as u32;
-            return char::from_u32(code).ok_or_else(|| invalid("json", "JSON unicode escape is invalid."));
+            return char::from_u32(code)
+                .ok_or_else(|| invalid("json", "JSON unicode escape is invalid."));
         }
         if (0xDC00..=0xDFFF).contains(&unit) {
             return Err(invalid("json", "JSON lone surrogate is invalid."));
         }
-        char::from_u32(unit as u32).ok_or_else(|| invalid("json", "JSON unicode escape is invalid."))
+        char::from_u32(unit as u32)
+            .ok_or_else(|| invalid("json", "JSON unicode escape is invalid."))
     }
 
     fn hex4(&mut self) -> Result<u16> {

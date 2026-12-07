@@ -48,7 +48,7 @@ fn push_identifier(out: &mut Vec<String>, raw: &str) {
         return;
     }
     out.push(folded.clone());
-    for segment in raw.split(|ch| matches!(ch, '_' | ':' | '.')) {
+    for segment in raw.split(['_', ':', '.']) {
         if segment.is_empty() {
             continue;
         }
@@ -116,23 +116,27 @@ fn is_cjk(ch: char) -> bool {
 mod tests {
     use super::tokens;
 
+    fn has(values: &[String], needle: &str) -> bool {
+        values.iter().any(|item| item == needle)
+    }
+
     #[test]
     fn cjk_unigram_and_bigram_and_no_s2t() {
         let indexed = tokens("機器");
-        assert!(indexed.contains(&"機".to_string()));
-        assert!(indexed.contains(&"器".to_string()));
-        assert!(indexed.contains(&"機器".to_string()));
-        assert!(!tokens("裡").contains(&"裏".to_string()));
+        assert!(has(&indexed, "機"));
+        assert!(has(&indexed, "器"));
+        assert!(has(&indexed, "機器"));
+        assert!(!has(&tokens("裡"), "裏"));
     }
 
     #[test]
     fn identifiers_and_nfc() {
         let camel = tokens("camelCase");
-        assert!(camel.contains(&"camelcase".to_string()));
-        assert!(camel.contains(&"camel".to_string()));
-        assert!(camel.contains(&"case".to_string()));
-        assert!(tokens("C++").contains(&"c++".to_string()));
-        assert!(tokens("pkg::Name").contains(&"name".to_string()));
+        assert!(has(&camel, "camelcase"));
+        assert!(has(&camel, "camel"));
+        assert!(has(&camel, "case"));
+        assert!(has(&tokens("C++"), "c++"));
+        assert!(has(&tokens("pkg::Name"), "name"));
         let decomposed = tokens("e\u{0301}");
         let composed = tokens("\u{00e9}");
         assert_eq!(decomposed, composed);

@@ -39,7 +39,12 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     let sddl = current_user_sddl("FA")?;
     let mut descriptor = core::ptr::null_mut();
     let status = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, core::ptr::null_mut())
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            core::ptr::null_mut(),
+        )
     };
     if status == 0 {
         return Err(io::Error::last_os_error());
@@ -47,7 +52,8 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     let mut present = 0;
     let mut defaulted = 0;
     let mut dacl = core::ptr::null_mut();
-    let dacl_ok = unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
+    let dacl_ok =
+        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
     if dacl_ok == 0 || present == 0 {
         unsafe { LocalFree(descriptor) };
         return Err(io::Error::other("credential DACL was not produced"));
@@ -65,7 +71,9 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     };
     unsafe { LocalFree(descriptor) };
     if set != 0 {
-        return Err(io::Error::other(format!("SetNamedSecurityInfoW status {set}")));
+        return Err(io::Error::other(format!(
+            "SetNamedSecurityInfoW status {set}"
+        )));
     }
     Ok(())
 }
@@ -118,7 +126,13 @@ fn current_user_sddl(rights: &str) -> io::Result<Vec<u16>> {
     let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
     let mut buffer = vec![0_u64; words];
     let informed = unsafe {
-        GetTokenInformation(token, TOKEN_USER, buffer.as_mut_ptr().cast(), needed, &mut needed)
+        GetTokenInformation(
+            token,
+            TOKEN_USER,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
     };
     if informed == 0 {
         unsafe { CloseHandle(token) };
@@ -141,8 +155,11 @@ fn current_user_sddl(rights: &str) -> io::Result<Vec<u16>> {
         }
         LocalFree(sid_string.cast());
     }
-    let sid_text = String::from_utf16(&chars).map_err(|error| io::Error::other(error.to_string()))?;
-    Ok(wide_null(OsStr::new(&format!("D:P(A;;{rights};;;{sid_text})"))))
+    let sid_text =
+        String::from_utf16(&chars).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(wide_null(OsStr::new(&format!(
+        "D:P(A;;{rights};;;{sid_text})"
+    ))))
 }
 
 #[cfg(windows)]
@@ -219,7 +236,10 @@ pub mod pipe {
     impl ServerPipe {
         pub fn accept(endpoint: &str) -> io::Result<Self> {
             if !endpoint.starts_with(r"\\.\pipe\") || endpoint.contains("..") {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "endpoint is not a local pipe"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "endpoint is not a local pipe",
+                ));
             }
             let name = wide(OsStr::new(endpoint));
             let sddl = super::current_user_sddl("GA")?;
@@ -365,7 +385,10 @@ pub mod pipe {
         pub fn accept(endpoint: &str) -> io::Result<Self> {
             let path = Path::new(endpoint);
             if !path.is_absolute() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket path must be absolute"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "socket path must be absolute",
+                ));
             }
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
@@ -522,11 +545,122 @@ pub fn create_exclusive(path: &Path) -> io::Result<std::fs::File> {
         .open(path)
 }
 
-/// A broker lock is live only when its pid is still running as `ake.exe`.
-/// Access denied, an exited process, and a reused pid of another image do not block startup.
+/// Result of inspecting a lock pid. Access denial is inaccessible, not death.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessQuery {
+    NotRunning,
+    Inaccessible {
+        os_error: i32,
+    },
+    Running {
+        image: String,
+        owner_sid: String,
+        created_ms: u128,
+    },
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
-pub fn process_alive(pid: u32) -> bool {
+fn token_user_sid(process: *mut core::ffi::c_void) -> io::Result<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(
+            process: *mut core::ffi::c_void,
+            access: u32,
+            token: *mut *mut core::ffi::c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token: *mut core::ffi::c_void,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: *mut core::ffi::c_void, string: *mut *mut u16) -> i32;
+        fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    }
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: u32 = 1;
+    let mut token = core::ptr::null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut needed = 0_u32;
+    let _ =
+        unsafe { GetTokenInformation(token, TOKEN_USER, core::ptr::null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        unsafe { CloseHandle(token) };
+        return Err(io::Error::last_os_error());
+    }
+    let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut buffer = vec![0_u64; words];
+    let informed = unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_USER,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if informed == 0 {
+        unsafe { CloseHandle(token) };
+        return Err(io::Error::last_os_error());
+    }
+    const _: () = assert!(cfg!(target_pointer_width = "64"));
+    let sid = buffer[0] as *mut core::ffi::c_void;
+    let mut sid_string = core::ptr::null_mut();
+    let converted = unsafe { ConvertSidToStringSidW(sid, &mut sid_string) };
+    unsafe { CloseHandle(token) };
+    if converted == 0 || sid_string.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut chars = Vec::new();
+    unsafe {
+        let mut cursor = sid_string;
+        while *cursor != 0 {
+            chars.push(*cursor);
+            cursor = cursor.add(1);
+        }
+        LocalFree(sid_string.cast());
+    }
+    String::from_utf16(&chars).map_err(|error| io::Error::other(error.to_string()))
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn current_user_sid() -> io::Result<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    }
+    unsafe { token_user_sid(GetCurrentProcess()) }
+}
+
+#[cfg(unix)]
+pub fn current_user_sid() -> io::Result<String> {
+    Ok(unsafe { libc_uid() }.to_string())
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn libc_uid() -> u32 {
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    unsafe { getuid() }
+}
+
+/// Inspect a pid without treating access denial as death.
+/// The full image path and owner SID are returned for a running process.
+/// A basename is not an identity.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn inspect_process(pid: u32) -> ProcessQuery {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
@@ -538,40 +672,134 @@ pub fn process_alive(pid: u32) -> bool {
             name: *mut u16,
             size: *mut u32,
         ) -> i32;
+        fn GetProcessTimes(
+            handle: *mut core::ffi::c_void,
+            created: *mut FileTime,
+            exited: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
     }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
     const STILL_ACTIVE: u32 = 259;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
     if pid == 0 {
-        return false;
+        return ProcessQuery::NotRunning;
     }
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION,
+            0,
+            pid,
+        )
+    };
     if handle.is_null() {
-        return false;
+        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if os_error == ERROR_INVALID_PARAMETER {
+            return ProcessQuery::NotRunning;
+        }
+        return ProcessQuery::Inaccessible { os_error };
     }
     let mut code = 0_u32;
-    let still_active = unsafe { GetExitCodeProcess(handle, &mut code) } != 0 && code == STILL_ACTIVE;
-    if !still_active {
+    if unsafe { GetExitCodeProcess(handle, &mut code) } == 0 {
+        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
         unsafe { CloseHandle(handle) };
-        return false;
+        return ProcessQuery::Inaccessible { os_error };
     }
+    if code != STILL_ACTIVE {
+        unsafe { CloseHandle(handle) };
+        return ProcessQuery::NotRunning;
+    }
+    let mut created = FileTime { low: 0, high: 0 };
+    let mut exited = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    if unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        unsafe { CloseHandle(handle) };
+        return ProcessQuery::Inaccessible { os_error };
+    }
+    let created_ms = filetime_unix_ms(created.low, created.high);
     let mut buffer = vec![0_u16; 32_768];
     let mut size = buffer.len() as u32;
-    let named = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } != 0;
-    unsafe { CloseHandle(handle) };
-    if !named || size as usize > buffer.len() {
-        return false;
+    if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } == 0
+        || size as usize > buffer.len()
+    {
+        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        unsafe { CloseHandle(handle) };
+        return ProcessQuery::Inaccessible { os_error };
     }
-    let name = String::from_utf16_lossy(&buffer[..size as usize]);
-    name.rsplit(['\\', '/']).next().is_some_and(|file| file.eq_ignore_ascii_case("ake.exe"))
+    let image = String::from_utf16_lossy(&buffer[..size as usize]);
+    let owner = token_user_sid(handle);
+    unsafe { CloseHandle(handle) };
+    match owner {
+        Ok(owner_sid) => ProcessQuery::Running {
+            image,
+            owner_sid,
+            created_ms,
+        },
+        Err(error) => ProcessQuery::Inaccessible {
+            os_error: error.raw_os_error().unwrap_or(0),
+        },
+    }
+}
+
+#[cfg(windows)]
+fn filetime_unix_ms(low: u32, high: u32) -> u128 {
+    let ticks = (u64::from(high) << 32) | u64::from(low);
+    // 100 ns ticks from 1601-01-01 to 1970-01-01. One zero short makes every
+    // live process look newer than its lock and clears an unproven pid.
+    const FILETIME_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+    let unix_100ns = ticks.saturating_sub(FILETIME_UNIX_EPOCH_100NS);
+    u128::from(unix_100ns / 10_000)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn filetime_unix_epoch_is_zero_milliseconds() {
+        assert_eq!(super::filetime_unix_ms(0xD53E_8000, 0x019D_B1DE), 0);
+        assert_eq!(
+            super::filetime_unix_ms(0xD53E_8000 + 10_000_000, 0x019D_B1DE),
+            1_000
+        );
+    }
 }
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-pub fn process_alive(pid: u32) -> bool {
+pub fn inspect_process(pid: u32) -> ProcessQuery {
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
     }
-    unsafe { kill(pid as i32, 0) == 0 }
+    if pid == 0 {
+        return ProcessQuery::NotRunning;
+    }
+    if unsafe { kill(pid as i32, 0) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return ProcessQuery::Inaccessible {
+                os_error: error.raw_os_error().unwrap_or(1),
+            };
+        }
+        return ProcessQuery::NotRunning;
+    }
+    match std::fs::read_link(format!("/proc/{pid}/exe")) {
+        Ok(path) => ProcessQuery::Running {
+            image: path.to_string_lossy().into_owned(),
+            owner_sid: libc_uid().to_string(),
+            created_ms: 0,
+        },
+        Err(error) => ProcessQuery::Inaccessible {
+            os_error: error.raw_os_error().unwrap_or(0),
+        },
+    }
 }
 
 pub fn read_frame(mut reader: impl std::io::Read) -> io::Result<Vec<u8>> {
@@ -579,7 +807,10 @@ pub fn read_frame(mut reader: impl std::io::Read) -> io::Result<Vec<u8>> {
     reader.read_exact(&mut length_bytes)?;
     let length = u32::from_be_bytes(length_bytes) as usize;
     if length > 8 * 1024 * 1024 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame exceeds 8 MiB"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame exceeds 8 MiB",
+        ));
     }
     let mut body = vec![0_u8; length];
     reader.read_exact(&mut body)?;
@@ -588,7 +819,10 @@ pub fn read_frame(mut reader: impl std::io::Read) -> io::Result<Vec<u8>> {
 
 pub fn write_frame(mut writer: impl std::io::Write, body: &[u8]) -> io::Result<()> {
     if body.len() > 8 * 1024 * 1024 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame exceeds 8 MiB"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame exceeds 8 MiB",
+        ));
     }
     writer.write_all(&(body.len() as u32).to_be_bytes())?;
     writer.write_all(body)?;

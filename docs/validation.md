@@ -278,5 +278,17 @@ Commands below used the prepared verifier executable and exited 0:
 | `python -m ruff check tools tests dependencies` | All checks passed |
 | `python -m mypy tools tests dependencies` | No issues in 4 source files |
 
-These results still do not establish native engine behavior. G02–G10 remain open
-until the implementation receipt below records commands that were actually run.
+These results still do not establish native engine behavior. G02–G10 remain open.
+
+### Concurrency correctness screen, 2026-12-07
+
+Release tests on nightly rustc 1.102.0 (`61893d563`, 2026-12-04),
+`cargo test --release -- --test-threads=1`, exited 0: lib 8 passed,
+`broker_roundtrip` 9 passed. The eight-client repair was then measured with
+`tools/workload.py` at 1000 records, 8 clients, warmup 0, measure 0,
+repetitions 1. Acknowledged writes 1000, failure_count 0, missing_count 0,
+duplicate_count 0, exact_singleton_count 1000, broker_exit 0. Write p99 on
+that screen was 2650 ms. This is not a finalist percentile, a power-loss
+result, or G02 acceptance. `production_release_allowed` stays false.
+`evidence/concurrency_retry_20261207.json` records the earlier 311/39 and
+716/284 samples beside this screen. Unix sockets were not executed.

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "object_type": "concurrency_correctness_screen",
+  "measured_on": "2026-12-07",
+  "qualification": "correctness_screen_not_p99",
+  "g02_satisfied": false,
+  "production_release_allowed": false,
+  "host": "Windows x64, 8 logical processors",
+  "compiler": "rustc 1.102.0-nightly (61893d563 2026-12-04)",
+  "profile": "release",
+  "preserved_failure": {
+    "records": 1000,
+    "clients": 8,
+    "binary": "release build before the classified retry",
+    "acknowledged_writes": 311,
+    "sampled_failure_count": 39,
+    "sampled_failure_count_meaning": "Each worker stops after 5 failures, so this is a sample cap.",
+    "failure_sample": "cannot rollback - no transaction is active",
+    "elapsed_seconds": 8.009
+  },
+  "eight_attempt_cap": {
+    "records": 1000,
+    "clients": 8,
+    "acknowledged_writes": 716,
+    "failure_count": 37,
+    "missing_count": 284,
+    "duplicate_count": 0,
+    "exact_singleton_count": 716,
+    "failure_sample": "operation: Write-write conflict; cleanup: phase=operation; cannot rollback - no transaction is active",
+    "also_observed": "database is locked",
+    "stop_reason": "attempt cap 8 bound before the 30s request deadline"
+  },
+  "repaired_screen": {
+    "records": 1000,
+    "clients": 8,
+    "warmup_seconds": 0,
+    "measure_seconds": 0,
+    "repetitions": 1,
+    "finalist_procedure": false,
+    "acknowledged_writes": 1000,
+    "failure_count": 0,
+    "missing_count": 0,
+    "duplicate_count": 0,
+    "exact_singleton_count": 1000,
+    "elapsed_seconds": 37.745,
+    "write_p50_ms": 155.481,
+    "write_p99_ms": 2650.21,
+    "write_max_ms": 4093.643,
+    "working_set_bytes_after_setup": 33939456,
+    "broker_exit": 0,
+    "policy": "Retry only database_busy, at most 64 attempts and only until the request deadline. Jittered backoff. A transient connect failure counts as an attempt. Uncertain commit is accepted only from a durable idempotency receipt or instance metadata. DropBehavior::Ignore, explicit rollback, both operation and cleanup text retained."
+  },
+  "ownership": {
+    "access_denied": "inaccessible, not dead; lock is kept",
+    "identity": "pid plus owner SID plus full image path plus creation time; basename is not identity",
+    "filetime_epoch_100ns": 116444736000000000,
+    "tests": [
+      "gate_unproven_broker_lock_is_kept",
+      "gate_absent_broker_pid_lock_can_be_cleared",
+      "platform::tests::filetime_unix_epoch_is_zero_milliseconds"
+    ]
+  },
+  "not_claimed": [
+    "p99 budgets",
+    "100k-record finalist",
+    "power loss",
+    "Unix sockets",
+    "G02 acceptance",
+    "production release"
+  ]
+}

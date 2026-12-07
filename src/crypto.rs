@@ -1,4 +1,4 @@
-use crate::error::{invalid, Error, Result};
+use crate::error::{Error, Result, invalid};
 use sha2::{Digest, Sha256};
 
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -20,7 +20,10 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 
 pub fn hex_decode(text: &str) -> Result<Vec<u8>> {
     if text.len() % 2 != 0 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(invalid("hex", "Expected lowercase or uppercase hexadecimal."));
+        return Err(invalid(
+            "hex",
+            "Expected lowercase or uppercase hexadecimal.",
+        ));
     }
     let mut out = Vec::with_capacity(text.len() / 2);
     let bytes = text.as_bytes();
@@ -99,7 +102,9 @@ fn platform_random(dest: &mut [u8]) -> std::io::Result<()> {
         )
     };
     if status != 0 {
-        return Err(std::io::Error::other(format!("BCryptGenRandom status {status}")));
+        return Err(std::io::Error::other(format!(
+            "BCryptGenRandom status {status}"
+        )));
     }
     Ok(())
 }
@@ -131,7 +136,10 @@ pub fn decode_base64(text: &str) -> Result<Vec<u8>> {
         return Ok(Vec::new());
     }
     if bytes.len() % 4 != 0 {
-        return Err(invalid("base64", "Base64 input must be padded groups of four."));
+        return Err(invalid(
+            "base64",
+            "Base64 input must be padded groups of four.",
+        ));
     }
     fn value(byte: u8) -> Result<u8> {
         match byte {
@@ -140,7 +148,10 @@ pub fn decode_base64(text: &str) -> Result<Vec<u8>> {
             b'0'..=b'9' => Ok(byte - b'0' + 52),
             b'+' => Ok(62),
             b'/' => Ok(63),
-            _ => Err(invalid("base64", "Base64 input contains a non-alphabet byte.")),
+            _ => Err(invalid(
+                "base64",
+                "Base64 input contains a non-alphabet byte.",
+            )),
         }
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
@@ -155,8 +166,16 @@ pub fn decode_base64(text: &str) -> Result<Vec<u8>> {
         }
         let first = value(bytes[index])?;
         let second = value(bytes[index + 1])?;
-        let third = if bytes[index + 2] == b'=' { 0 } else { value(bytes[index + 2])? };
-        let fourth = if bytes[index + 3] == b'=' { 0 } else { value(bytes[index + 3])? };
+        let third = if bytes[index + 2] == b'=' {
+            0
+        } else {
+            value(bytes[index + 2])?
+        };
+        let fourth = if bytes[index + 3] == b'=' {
+            0
+        } else {
+            value(bytes[index + 3])?
+        };
         out.push((first << 2) | (second >> 4));
         if pad < 2 {
             out.push((second << 4) | (third >> 2));
@@ -174,7 +193,9 @@ pub fn encode_base64(bytes: &[u8]) -> String {
     let mut out = String::new();
     let mut index = 0;
     while index + 3 <= bytes.len() {
-        let value = ((bytes[index] as u32) << 16) | ((bytes[index + 1] as u32) << 8) | bytes[index + 2] as u32;
+        let value = ((bytes[index] as u32) << 16)
+            | ((bytes[index + 1] as u32) << 8)
+            | bytes[index + 2] as u32;
         out.push(ALPHABET[((value >> 18) & 63) as usize] as char);
         out.push(ALPHABET[((value >> 12) & 63) as usize] as char);
         out.push(ALPHABET[((value >> 6) & 63) as usize] as char);
@@ -229,7 +250,7 @@ fn has_token(text: &str, prefix: &str, minimum: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_base64, encode_base64, sha256, hex_encode};
+    use super::{decode_base64, encode_base64, hex_encode, sha256};
 
     #[test]
     fn sha256_matches_empty_and_abc() {
