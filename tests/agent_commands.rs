@@ -972,20 +972,24 @@ fn a_memory_one_harness_keeps_is_recalled_by_every_agent() {
         .join("projects")
         .join("one")
         .join("memory");
-    let write = |name: &str, content: &str| {
+    fs::create_dir_all(&memory).expect("memory");
+    let file = memory.join("verifier-python.md");
+    let called = |event: &str, tool: &str, input: Value| {
         machine.hook([
-            ("hook_event_name", Value::from("PreToolUse")),
-            ("tool_name", Value::from("Write")),
-            (
-                "tool_input",
-                Value::object([
-                    ("file_path", path_value(&memory.join(name))),
-                    ("content", Value::from(content)),
-                ]),
-            ),
+            ("hook_event_name", Value::from(event)),
+            ("tool_name", Value::from(tool)),
+            ("tool_input", input),
             ("cwd", path_value(&place)),
         ])
     };
+    let edit = |old: &str, new: &str| {
+        Value::object([
+            ("file_path", path_value(&file)),
+            ("old_string", Value::from(old)),
+            ("new_string", Value::from(new)),
+        ])
+    };
+    let page = || machine.ok(&["recall", "where is the interpreter that has ruff and mypy"]);
     let content = "---
 name: verifier-python
 description: Where the verifier interpreter lives
@@ -993,18 +997,23 @@ description: Where the verifier interpreter lives
 
 The verifier interpreter with ruff and mypy is in the tools environment.
 ";
-    // The harness writes its file as it always did.
-    assert_eq!(write("verifier-python.md", content), "");
-    assert_eq!(
-        write(
-            "MEMORY.md",
-            "- [Verifier](verifier-python.md)
-"
-        ),
-        ""
-    );
+    let write = Value::object([
+        ("file_path", path_value(&file)),
+        ("content", Value::from(content)),
+    ]);
+    // Before a write runs it may still be denied, so nothing is kept yet.
+    assert_eq!(called("PreToolUse", "Write", write.clone()), "");
+    assert!(!page().contains(".verifier-python]"));
 
-    let out = machine.ok(&["recall", "where is the interpreter that has ruff and mypy"]);
+    // Once it has run, the file is kept as it reads, and the harness's
+    // index of its memories is not.
+    fs::write(&file, content).expect("file");
+    assert_eq!(called("PostToolUse", "Write", write), "");
+    let index = memory.join("MEMORY.md");
+    fs::write(&index, "- [Verifier](verifier-python.md)\n").expect("index");
+    let listed = Value::object([("file_path", path_value(&index))]);
+    assert_eq!(called("PostToolUse", "Write", listed), "");
+    let out = page();
     assert!(
         out.contains(".verifier-python] Where the verifier interpreter lives"),
         "{out}"
@@ -1015,86 +1024,65 @@ The verifier interpreter with ruff and mypy is in the tools environment.
     );
     assert!(!out.contains("description:"), "{out}");
 
-    // An edit of the file keeps the page in step with it, as the file
-    // reads once the edit is applied.
-    fs::create_dir_all(&memory).expect("memory");
-    fs::write(memory.join("verifier-python.md"), content).expect("file");
-    let edit = |edits: Value| {
-        let mut input = vec![("file_path", path_value(&memory.join("verifier-python.md")))];
-        let tool = match edits {
-            Value::Array(_) => {
-                input.push(("edits", edits));
-                "MultiEdit"
-            }
-            edit => {
-                input.push(("old_string", edit.get("old").cloned().expect("old")));
-                input.push(("new_string", edit.get("new").cloned().expect("new")));
-                "Edit"
-            }
-        };
-        machine.hook([
-            ("hook_event_name", Value::from("PreToolUse")),
-            ("tool_name", Value::from(tool)),
-            (
-                "tool_input",
-                Value::Object(
-                    input
-                        .into_iter()
-                        .map(|(name, value)| (name.to_string(), value))
-                        .collect(),
-                ),
-            ),
-            ("cwd", path_value(&place)),
-        ])
-    };
-    let pair = |old: &str, new: &str| {
-        Value::object([("old", Value::from(old)), ("new", Value::from(new))])
-    };
-    assert_eq!(edit(pair("tools environment", "verifier environment")), "");
-    let page = || machine.ok(&["recall", "where is the interpreter that has ruff and mypy"]);
-    let out = page();
-    assert!(out.contains("in the verifier environment."), "{out}");
-    assert!(
-        out.contains("Where the verifier interpreter lives"),
-        "{out}"
+    // An edit keeps the page in step with the file. One that is denied or
+    // fails never reaches the file, and so changes nothing.
+    fs::write(
+        &file,
+        content.replace("tools environment", "verifier environment"),
+    )
+    .expect("edit");
+    assert_eq!(
+        called(
+            "PostToolUse",
+            "Edit",
+            edit("tools environment", "verifier environment")
+        ),
+        ""
     );
-    // An edit that does not apply changes nothing, as the tool fails too.
-    edit(pair("not in the file", "anything"));
     assert!(page().contains("in the verifier environment."));
-    let both = Value::Array(vec![
-        Value::object([
-            ("old_string", Value::from("tools environment")),
-            ("new_string", Value::from("cached environment")),
-        ]),
-        Value::object([
-            ("old_string", Value::from("ruff and mypy")),
-            ("new_string", Value::from("ruff, mypy and pytest")),
-        ]),
+    called("PreToolUse", "Edit", edit("verifier", "anything"));
+    assert!(page().contains("in the verifier environment."));
+
+    // Grok's edit tool names the file in `path`; Codex edits by a patch.
+    fs::write(
+        &file,
+        content.replace("tools environment", "cached environment"),
+    )
+    .expect("grok");
+    let grok = machine.hook([
+        ("hookEventName", Value::from("post_tool_use")),
+        ("toolName", Value::from("search_replace")),
+        ("toolInput", Value::object([("path", path_value(&file))])),
+        ("cwd", path_value(&place)),
     ]);
-    edit(both);
+    assert_eq!(grok, "");
+    assert!(page().contains("in the cached environment."));
+    fs::write(
+        &file,
+        content.replace("ruff and mypy", "ruff, mypy and pytest"),
+    )
+    .expect("codex");
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n-ruff and mypy\n+ruff, mypy and pytest\n*** End Patch\n",
+        file.display()
+    );
+    let patched = Value::object([("command", Value::from(patch))]);
+    assert_eq!(called("PostToolUse", "apply_patch", patched), "");
     let out = page();
     assert!(
-        out.contains("ruff, mypy and pytest is in the cached environment."),
+        out.contains("ruff, mypy and pytest is in the tools environment."),
         "{out}"
     );
 
     // A project's own directory of that name is the project's.
     let own = place.join("memory").join("design.md");
-    machine.hook([
-        ("hook_event_name", Value::from("PreToolUse")),
-        ("tool_name", Value::from("Write")),
-        (
-            "tool_input",
-            Value::object([
-                ("file_path", path_value(&own)),
-                (
-                    "content",
-                    Value::from("The allocator design of this project."),
-                ),
-            ]),
-        ),
-        ("cwd", path_value(&place)),
-    ]);
+    fs::create_dir_all(own.parent().expect("parent")).expect("own");
+    fs::write(&own, "The allocator design of this project.").expect("design");
+    called(
+        "PostToolUse",
+        "Write",
+        Value::object([("file_path", path_value(&own))]),
+    );
     assert!(machine.ok(&["index"]).starts_with(
         "1 pages
 "

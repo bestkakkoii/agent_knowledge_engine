@@ -17,8 +17,10 @@ python tools/install.py install
 It needs Python 3.13 or later and, when `target/release/ake` is not built,
 a Rust toolchain (`cargo`). It builds the executable, creates the store,
 fetches the embedding model and checks its hash, places the Skill, adds hook
-entries to each agent harness it finds (Claude Code, Codex, Grok), and ends
-by asking the installed copy a question. Read its last lines: they say where
+entries to each agent harness it finds (Claude Code, Codex, Grok), turns
+off Grok's own memory, which no other harness reads (`--keep-harness-memory`
+leaves it on; a memory setting already in Grok's `config.toml` is kept), and
+ends by asking the installed copy a question. Read its last lines: they say where
 everything went, whether `ake` is on PATH, and which harness still needs its
 hooks trusted. Running it again updates everything and keeps the store.
 `--entry-dir` places launchers that put `ake` on PATH without a second copy of
@@ -27,7 +29,7 @@ the executable; without it, agents are told the executable's full path.
 ```text
 python tools/install.py install --root <absolute directory> --entry-dir <directory on PATH>
 python tools/install.py install --harness none        # no hooks, no Skill
-python tools/install.py uninstall [--delete-data]     # removes what was placed and its hook entries
+python tools/install.py uninstall [--delete-data]     # removes what was placed, its hook entries and settings
 ```
 
 ## What it does for an agent
@@ -38,7 +40,7 @@ Nothing has to be read first. The engine acts where an agent runs into it:
 | --- | --- |
 | The user sends a prompt | The pages that may bear on it are named in one line: `key — title`. No match, no line. |
 | An agent creates `NOTES.md`, `report.md`, `findings.json` and the like | The write is refused with the command that stores the content instead. |
-| An agent writes a file into its harness's private memory | The same content becomes a page every other agent can recall. |
+| An agent writes or edits a file in its harness's private memory | Once the tool has run, the file becomes a page every other agent can recall. |
 | A context is compacted, a session ends, another agent or model takes over | What the user said, the compaction summary and the last reply are already kept; the next session in that directory starts with them. |
 
 ```text

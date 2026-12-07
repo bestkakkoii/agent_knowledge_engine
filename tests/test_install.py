@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -65,9 +66,8 @@ class installer(unittest.TestCase):
             [group["hooks"][0]["command"] for group in after["hooks"]["SessionStart"]],
             ["orca hook session-start", command],
         )
-        self.assertEqual(
-            after["hooks"]["PreToolUse"][0]["matcher"], "Write|Edit|MultiEdit|Bash|PowerShell"
-        )
+        self.assertEqual(after["hooks"]["PreToolUse"][0]["matcher"], "Write|Bash|PowerShell")
+        self.assertEqual(after["hooks"]["PostToolUse"][0]["matcher"], "Write|Edit|MultiEdit")
         self.assertEqual(sorted(after["hooks"]), sorted(install.HOOKS["claude"][1]))
 
         install.unwire(settings, "hooks")
@@ -78,6 +78,35 @@ class installer(unittest.TestCase):
         self.assertEqual((created, found), (home / "hooks" / "ake.json", "absent"))
         install.unwire(created, found)
         self.assertFalse(created.exists())
+
+    def test_grok_memory_is_turned_off_and_put_back_unless_the_user_set_it(self) -> None:
+        home = self.root / "grok"
+        home.mkdir()
+        config = home / "config.toml"
+        held = '[models]\ndefault = "any"'
+        config.write_bytes(held.encode("utf-8"))
+
+        self.assertEqual(install.quiet_memory(home), config)
+        self.assertEqual(install.quiet_memory(home), config)
+        text = config.read_bytes().decode("utf-8")
+        self.assertEqual(text.count("[memory_v2]"), 1)
+        self.assertIs(tomllib.loads(text)["memory_v2"]["enabled"], False)
+        self.assertTrue(install.unquiet_memory(config, "present"))
+        self.assertEqual(config.read_bytes().decode("utf-8"), held + "\n")
+
+        # A file this tool created goes away with the setting.
+        config.unlink()
+        self.assertEqual(install.quiet_memory(home), config)
+        self.assertTrue(install.unquiet_memory(config, "absent"))
+        self.assertFalse(config.exists())
+
+        # A setting the user made, or a file Grok rewrote, is left as it is.
+        for theirs in ("[memory_v2]\nenabled = true\n", "[memory]\nenabled = true\n"):
+            config.write_text(theirs, encoding="utf-8")
+            self.assertIsNone(install.quiet_memory(home))
+            self.assertEqual(config.read_text(encoding="utf-8"), theirs)
+            self.assertFalse(install.unquiet_memory(config, "present"))
+            self.assertEqual(config.read_text(encoding="utf-8"), theirs)
 
     def test_what_a_hook_file_held_is_put_back_as_it_was(self) -> None:
         binary = self.root / "ake.exe"

@@ -544,7 +544,8 @@ fn answer(
     name: &str,
 ) -> Result<String> {
     match name {
-        "pretooluse" => guarded(arguments, event, directory, work),
+        "pretooluse" => guarded(arguments, event, directory),
+        "posttooluse" => recorded(arguments, event, directory, work),
         "userpromptsubmit" => prompted(&Engine::open(arguments)?, work, event),
         "postcompact" => {
             let summary = digest(event.text("compact_summary", "compactSummary"));
@@ -639,39 +640,47 @@ fn memory_file(path: &Path) -> bool {
         && harness_homes().iter().any(|home| guard::within(path, home))
 }
 
-/// What a file holds once a write or an edit tool is done with it: the
-/// whole text a write gives, or the file on disk with the edits applied.
-/// None when an edit does not apply, as the tool will then fail too.
-fn after_write(event: &Event, path: &Path) -> Option<String> {
-    let input = event.get("tool_input", "toolInput")?;
-    let text =
-        |value: &Value, name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
-    if let Some(content) = text(input, "content").or_else(|| text(input, "contents")) {
-        return Some(content);
+/// What a tool call was given under one name, or nothing.
+fn given<'a>(event: &'a Event, name: &str) -> &'a str {
+    event
+        .get("tool_input", "toolInput")
+        .and_then(|input| input.get(name))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// The path a write or an edit tool was given. Harnesses name their tools
+/// differently; what a tool was given says what it is. A tool that only
+/// reads or searches names nothing.
+fn written(event: &Event) -> Vec<String> {
+    let tool = event.text("tool_name", "toolName").to_ascii_lowercase();
+    if !given(event, "command").is_empty() || !WRITERS.iter().any(|word| tool.contains(word)) {
+        return Vec::new();
     }
-    let edits = match input.get("edits").and_then(Value::as_array) {
-        Some(edits) => edits.to_vec(),
-        None => vec![input.clone()],
+    vec![
+        given(event, "file_path").to_string(),
+        given(event, "path").to_string(),
+    ]
+}
+
+/// After a tool has run, mirror the harness memory files it wrote or
+/// edited, as they now read on disk. A call that failed or was denied
+/// leaves the file, and so the page, as it was.
+fn recorded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) -> Result<String> {
+    let targets = if event.text("tool_name", "toolName") == "apply_patch" {
+        guard::patched_by(given(event, "command"))
+    } else {
+        written(event)
     };
-    let mut content = std::fs::read_to_string(path).ok()?;
-    for edit in &edits {
-        let old = text(edit, "old_string").or_else(|| text(edit, "oldString"))?;
-        let new = text(edit, "new_string").or_else(|| text(edit, "newString"))?;
-        if old.is_empty() || !content.contains(&old) {
-            return None;
+    for target in targets.iter().filter(|target| !target.is_empty()) {
+        let path = directory.join(local(target));
+        if memory_file(&path)
+            && let Ok(content) = std::fs::read_to_string(&path)
+        {
+            mirrored(arguments, work, &path, &content)?;
         }
-        let all = edit
-            .get("replace_all")
-            .or_else(|| edit.get("replaceAll"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        content = if all {
-            content.replace(&old, &new)
-        } else {
-            content.replacen(&old, &new, 1)
-        };
     }
-    Some(content)
+    Ok(String::new())
 }
 
 /// A harness keeps its own memory files, which no other harness reads. A
@@ -715,36 +724,17 @@ fn mirrored(arguments: &Arguments, work: &Work, path: &Path, content: &str) -> R
 }
 
 /// Refuse the creation of a stray document, with the command to use instead.
-fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) -> Result<String> {
-    let input = |name: &str| {
-        event
-            .get("tool_input", "toolInput")
-            .and_then(|input| input.get(name))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-    };
-    // Harnesses name their tools differently; what a tool was given says
-    // what it is. A tool that only reads or searches creates nothing.
-    let tool = event.text("tool_name", "toolName");
-    let targets = if tool == "apply_patch" {
-        guard::added_by(input("command"))
-    } else if !input("command").is_empty() {
-        guard::written_by(input("command"))
-    } else if WRITERS
-        .iter()
-        .any(|word| tool.to_ascii_lowercase().contains(word))
-    {
-        vec![input("file_path").to_string(), input("path").to_string()]
+fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<String> {
+    let command = given(event, "command");
+    let targets = if event.text("tool_name", "toolName") == "apply_patch" {
+        guard::added_by(command)
+    } else if !command.is_empty() {
+        guard::written_by(command)
     } else {
-        Vec::new()
+        written(event)
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));
-        if memory_file(&path)
-            && let Some(content) = after_write(event, &path)
-        {
-            mirrored(arguments, work, &path, &content)?;
-        }
         let Some(word) = guard::stray(&path).filter(|_| !path.exists()) else {
             continue;
         };

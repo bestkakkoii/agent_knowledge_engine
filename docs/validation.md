@@ -33,8 +33,8 @@ user's prompts, a compaction summary and a last reply given to the next
 session of the same place, and kept out of recall; a summary kept without
 the draft before it, the messages before it still shown, and what was typed
 shown whole while long messages are cut and the oldest of them dropped; a
-harness memory file, and an edit or several edits of one,
-recalled as a page; earlier work and page hints given to a Grok session at
+harness memory file recalled as a page once a write, an edit, a Grok
+edit or a Codex patch has run, and not before; earlier work and page hints given to a Grok session at
 its next tool call, once, and to no other session; an allowance refused for
 a whole place of work; a prompt answered with the page that bears on it and an
 unrelated one with nothing; with a model, a prompt on one subject given its
@@ -48,7 +48,8 @@ through; the store tests leaving no directory behind.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command
-form each harness's shell runs.
+form each harness's shell runs; Grok's own memory turned off and put back,
+and a memory setting the user made left alone.
 
 ## Measured
 
@@ -148,6 +149,7 @@ back exactly what it held before.
 | Event | Process alone, p50 | Through Git Bash, as Claude Code runs it, p50 |
 | --- | --- | --- |
 | a tool call that creates no file | 17 ms | 76 ms |
+| after an edit of a file outside a harness memory | 18 to 20 ms | not measured |
 | a prompt: kept, and answered with page titles | 22 ms | 74 ms |
 | the end of a turn: last reply kept | 19 ms | 80 ms |
 | a session start | 20 ms | 75 ms |
@@ -236,7 +238,7 @@ as it stands, and the row above is the run after that change.
 | Agents other than the owner credential cannot use a space until a grant is written by hand. | `src/app/agent.rs` `create_space` |
 | Stray documents already on disk are not collected. A page dumped into a temporary folder with a shell redirection is let through and stays there. | not built |
 | The stray-document rule goes by file name and extension only, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. That an existing file is left alone is not covered by a test. | `src/guard.rs`, `src/session.rs` `guarded` |
-| A harness memory file is mirrored when a write or edit tool changes it, not when a shell command does, and the page stays when the file is deleted. Only a `memory` directory under a harness home counts; the notes Grok's own memory writes without a tool call are not seen. A mirrored page's key holds the place's name and hash. | `src/session.rs` `mirrored` |
+| A harness memory file is mirrored after a write or edit tool changes it, not when a shell command does, and the page stays when the file is deleted. Only a `memory` directory under a harness home counts. Grok's own memory writes without a tool call; the installer turns it off, and the notes it held before stay in Grok's home, outside the store. A mirrored page's key holds the place's name and hash. | `src/session.rs` `mirrored` |
 | A relative link in a page body is reported when the page is written, not changed or refused. 35 of the 62 pages on this host on 2026-12-07, copied from project wikis, held such links. | `src/app/agent.rs` `relative_links` |
 | Each prompt of the user is a page in the `work` space and none is ever removed, also when the directory of the place is gone. Text an orchestrator injects as a prompt is kept like a prompt. | `src/session.rs` `prompted` |
 | Work is keyed by place: two agents working in one directory at once share one record of it. | `src/session.rs` |

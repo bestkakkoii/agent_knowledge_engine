@@ -208,6 +208,20 @@ pub fn added_by(patch: &str) -> Vec<String> {
         .collect()
 }
 
+/// The files a patch in that form adds, updates or moves a file to.
+pub fn patched_by(patch: &str) -> Vec<String> {
+    patch
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            ["*** Add File: ", "*** Update File: ", "*** Move to: "]
+                .iter()
+                .find_map(|head| line.strip_prefix(head))
+        })
+        .map(|path| path.trim().to_string())
+        .collect()
+}
+
 /// The place a directory belongs to: the nearest directory at or above it
 /// that holds a `.git`, or the directory itself. An agent that replaces
 /// another works in the same place, whatever its session or model.
@@ -276,7 +290,7 @@ pub fn slug(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{added_by, stray, work_key, written_by};
+    use super::{added_by, patched_by, stray, work_key, written_by};
     use std::path::Path;
 
     #[test]
@@ -341,6 +355,7 @@ mod tests {
     fn the_files_a_patch_adds_are_found() {
         let patch = "*** Begin Patch\n*** Add File: docs/plan.md\n+text\n*** Update File: a.rs\n";
         assert_eq!(added_by(patch), ["docs/plan.md"]);
+        assert_eq!(patched_by(patch), ["docs/plan.md", "a.rs"]);
     }
 
     #[test]

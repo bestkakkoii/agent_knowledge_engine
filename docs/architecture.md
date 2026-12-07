@@ -57,7 +57,9 @@ event as JSON, and the engine answers where the agent is:
 - **A file written into a harness's private memory**, the `memory`
   directory under the harness home, is let through and also written as a
   page (`memory.<place>.<name>`), because no other harness reads that
-  directory.
+  directory. The page is written after the write or edit tool has run, from
+  the file as it then reads, so a call that was denied or failed leaves the
+  page as it was.
 
 `src/guard.rs` holds the name rules and reads no store, so the check costs a
 process start. A hook that fails lets the agent continue.

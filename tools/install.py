@@ -13,13 +13,17 @@ places, recording each in `<root>/install.json`:
     <root>/owner.token           the owner credential
     <harness home>/skills/agent-knowledge-engine/SKILL.md
     hook entries in each agent harness found on the machine
+    `[memory_v2] enabled = false` in Grok's config.toml
 
 `<root>` defaults to `%LOCALAPPDATA%/ake` on Windows and
 `$XDG_DATA_HOME/ake` or `~/.local/share/ake` elsewhere. The harnesses are
 Claude Code (`settings.json`), Codex (`hooks.json`) and Grok
 (`hooks/ake.json`); each is wired when its home directory exists. The hooks
 call `ake hook`, which refuses stray documents, keeps what the user said and
-gives a new session the state of the work in its directory.
+gives a new session the state of the work in its directory. Grok's own
+memory is turned off, unless its configuration already sets it or
+`--keep-harness-memory` is given: no other harness reads it, and it spends
+a model call after each turn.
 
 It never edits PATH or the environment. `--entry-dir <directory on PATH>`
 places launchers there that run the installed executable, without a second
@@ -40,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -47,13 +52,15 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parent.parent
 SKILL = "agent-knowledge-engine"
 EXECUTABLE = "ake.exe" if sys.platform == "win32" else "ake"
-# harness: (file under its home, {event: matcher of the tools that create or
-# edit files; an edit of a harness memory file is mirrored as a page})
+# harness: (file under its home, {event: matcher}). PreToolUse sees the
+# tools that create files, to refuse a stray document; PostToolUse sees the
+# write and edit tools, to mirror a harness memory file as it then reads.
 HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
     "claude": (
         "settings.json",
         {
-            "PreToolUse": "Write|Edit|MultiEdit|Bash|PowerShell",
+            "PreToolUse": "Write|Bash|PowerShell",
+            "PostToolUse": "Write|Edit|MultiEdit",
             "UserPromptSubmit": None,
             "SessionStart": None,
             "PostCompact": None,
@@ -64,6 +71,7 @@ HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
         "hooks.json",
         {
             "PreToolUse": "Bash|apply_patch|Edit|Write",
+            "PostToolUse": "apply_patch|Edit|Write",
             "UserPromptSubmit": None,
             "SessionStart": None,
             "PostCompact": None,
@@ -76,6 +84,7 @@ HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
         "hooks/ake.json",
         {
             "PreToolUse": None,
+            "PostToolUse": "Edit|Write|search_replace|hashline_edit|write",
             "UserPromptSubmit": None,
             "SessionStart": None,
             "PostCompact": None,
@@ -84,6 +93,12 @@ HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
     ),
 }
 HOOK_SECONDS = 15
+# Appended to Grok's config.toml as it stands, and taken out as it stands.
+GROK_MEMORY_OFF = (
+    "\n# Added by ake install and taken out by its uninstall: Grok's own memory\n"
+    "# is off, so what an agent learns goes to the shared store.\n"
+    "[memory_v2]\nenabled = false\n"
+)
 PIPES = chr(92) * 2 + "." + chr(92) + "pipe" + chr(92)
 MODEL = "https://huggingface.co/hotchpotch/bekko-static-embedding-v1/resolve/c18167b8f244c1bc6de21ce9b710bac8a29c4615/"
 # name in the model directory: (path under MODEL, bytes, SHA-256); see docs/dependencies.md
@@ -292,13 +307,54 @@ def read_hooks(file: Path) -> dict[str, object]:
     return document
 
 
-def write_hooks(file: Path, document: dict[str, object]) -> None:
+def replace_text(file: Path, text: str) -> None:
     """Replace the file in one step, so a harness never reads half of it."""
     file.parent.mkdir(parents=True, exist_ok=True)
     partial = file.with_name(file.name + ".partial")
-    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
-    partial.write_text(text, encoding="utf-8", newline="\n")
+    partial.write_bytes(text.encode("utf-8"))
     partial.replace(file)
+
+
+def write_hooks(file: Path, document: dict[str, object]) -> None:
+    replace_text(file, json.dumps(document, indent=2, ensure_ascii=False) + "\n")
+
+
+def quiet_memory(home: Path) -> Path | None:
+    """Turn Grok's own memory off in its config.toml. A memory setting the
+    file already holds is the user's and stays. Returns the file when this
+    run or an earlier one turned memory off there."""
+    file = home / "config.toml"
+    if is_link(file):
+        return None
+    text = file.read_bytes().decode("utf-8") if file.is_file() else ""
+    if GROK_MEMORY_OFF in text:
+        return file
+    try:
+        settings = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    memory = settings.get("memory")
+    if "memory_v2" in settings or (isinstance(memory, dict) and "enabled" in memory):
+        return None
+    joined = text if not text or text.endswith("\n") else text + "\n"
+    replace_text(file, joined + GROK_MEMORY_OFF)
+    return file
+
+
+def unquiet_memory(file: Path, before: str) -> bool:
+    """Take out what `quiet_memory` added. False when it is no longer there
+    as it was written, such as after Grok rewrote the file."""
+    if not file.is_file() or is_link(file):
+        return False
+    text = file.read_bytes().decode("utf-8")
+    if GROK_MEMORY_OFF not in text:
+        return False
+    rest = text.replace(GROK_MEMORY_OFF, "", 1)
+    if before == "absent" and not rest.strip():
+        file.unlink()
+    else:
+        replace_text(file, rest)
+    return True
 
 
 def wire(harness: str, home: Path, binary: Path) -> tuple[Path, str]:
@@ -414,10 +470,12 @@ def install(arguments: argparse.Namespace) -> int:
     manifest_path = root / "install.json"
     placed: list[str] = []
     wired: dict[str, str] = {}
+    quieted: dict[str, str] = {}
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         placed = manifest["placed"]
         wired = wired_of(manifest)
+        quieted = dict(manifest.get("quieted", {}))
     for directory in (root, bin_dir, root / "model"):
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -475,12 +533,26 @@ def install(arguments: argparse.Namespace) -> int:
         file, before = wire(harness, home, binary)
         # What the first run found is what an uninstall puts back.
         wired.setdefault(str(file), before)
+    memory = "kept on: --keep-harness-memory"
+    if "grok" in homes and not arguments.keep_harness_memory:
+        config_toml = homes["grok"] / "config.toml"
+        before = "present" if config_toml.is_file() else "absent"
+        if quiet_memory(homes["grok"]) is None:
+            memory = f"left as {config_toml} sets it"
+        else:
+            quieted.setdefault(str(config_toml), before)
+            memory = f"off in {config_toml}"
+    elif arguments.keep_harness_memory:
+        for quiet, before in list(quieted.items()):
+            unquiet_memory(Path(quiet), before)
+            del quieted[quiet]
 
     manifest_path.write_text(
         json.dumps(
             {
                 "placed": sorted(set(placed)),
                 "wired": wired,
+                "quieted": quieted,
                 "source_commit": commit_of(),
                 "model": MODEL if arguments.model != "none" else None,
             },
@@ -512,6 +584,7 @@ def install(arguments: argparse.Namespace) -> int:
         print("          Codex runs new hooks only after they are trusted: `/hooks` in Codex")
     if "grok" in homes:
         print("          Grok runs hooks in `grok -p`, and in a session once the folder is trusted")
+        print(f"memory    Grok's own memory: {memory}")
     if on_path:
         print("path      `ake` on PATH is the installed one")
     else:
@@ -541,6 +614,11 @@ def uninstall(arguments: argparse.Namespace) -> int:
     for file, before in wired_of(manifest).items():
         unwire(Path(file), before)
         print(f"unhooked {file}")
+    for file, before in manifest.get("quieted", {}).items():
+        if unquiet_memory(Path(file), before):
+            print(f"restored {file}: Grok's own memory follows its other settings again")
+        else:
+            print(f"left     {file}: the memory setting added there is no longer as written")
     for item in placed:
         # The executable is the one with its configuration beside it; the
         # launchers on PATH share its name.
@@ -587,6 +665,11 @@ def main() -> int:
     add.add_argument("--skill-root", help="one Skill directory in place of each harness's own")
     add.add_argument("--model", choices=[*TABLES, "none"], default="512")
     add.add_argument("--model-source", help="directory holding the model files; no download")
+    add.add_argument(
+        "--keep-harness-memory",
+        action="store_true",
+        help="leave Grok's own memory on; default: turned off in its config.toml",
+    )
     remove = commands.add_parser("uninstall")
     remove.add_argument("--root")
     remove.add_argument("--delete-data", action="store_true")
