@@ -603,8 +603,9 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         )
         .contains("\"deny\"")
     );
+    // Grok names the event in its own spelling and its fields in camelCase.
     let out = machine.hook([
-        ("hookEventName", Value::from("PreToolUse")),
+        ("hookEventName", Value::from("pre_tool_use")),
         ("toolName", Value::from("run_terminal_command")),
         (
             "toolInput",
@@ -614,6 +615,15 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     ]);
     let answer = json::parse(out.trim().as_bytes()).expect("json");
     assert_eq!(answer.get("decision").and_then(Value::as_str), Some("deny"));
+    // Grok cuts a refusal at 256 characters: every way out is before that.
+    let reason = answer
+        .get("reason")
+        .and_then(Value::as_str)
+        .expect("reason");
+    let shown = reason.chars().take(256).collect::<String>();
+    for needed in ["ake remember", "ake handoff", "ake allow", "write it again"] {
+        assert!(shown.contains(needed), "{needed}: {shown}");
+    }
 
     // The user asked for this one, and the agent says so on the record.
     let named = notes.to_str().expect("utf8");
@@ -671,6 +681,13 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
     assert!(!out.contains("2.6 ms"), "{out}");
     assert_eq!(say("Rename the puppy training schedule spreadsheet."), "");
     assert_eq!(say("ok"), "");
+
+    // A harness that reads two hook files runs the hook twice for one
+    // prompt, which is kept once.
+    say("Rename the puppy training schedule spreadsheet.");
+    let out = machine.run_in(&place, &["resume"], "");
+    assert_eq!(out.matches("puppy training").count(), 1, "{out}");
+    assert_eq!(out.matches("durable write").count(), 1, "{out}");
 }
 
 #[test]

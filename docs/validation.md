@@ -27,11 +27,12 @@ end with the broker started by the CLI, including right after a stop; a page
 found by meaning with no word in common, on a model built by the test; a
 question the store cannot answer returning nothing; a 200,000-member JSON
 object parsed at once; a stray document refused for a write tool, a shell
-command, a patch and a Grok-shaped event, and let through once allowed; the
+command, a patch and a Grok-shaped event, with every way out inside the 256
+characters Grok shows of a refusal, and let through once allowed; the
 user's prompts, a compaction summary and a last reply given to the next
 session of the same place, and kept out of recall; a harness memory file
 recalled as a page; a prompt answered with the page that bears on it and an
-unrelated one with nothing.
+unrelated one with nothing; a prompt reported twice kept once.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command
@@ -115,7 +116,10 @@ back exactly what it held before.
 | the end of a turn: last reply kept | 19 ms | 80 ms |
 | a session start | 20 ms | 75 ms |
 
-The shell the harness starts is three quarters of it. In tokens: nothing for
+The shell the harness starts is three quarters of it. Inside Grok 1.0.104,
+by its own session record: 31 to 46 ms per event when Grok starts the
+executable itself (`command` with `args`), 449 ms when it goes through
+PowerShell, which is why the installer writes the first form. In tokens: nothing for
 a tool call that is let through, one line for a prompt some page bears on,
 and at most 1000 tokens for a new session in a place that holds earlier work.
 
@@ -129,7 +133,7 @@ agent.
 | --- | --- |
 | Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow` with the reason and wrote the file. |
 | Codex 0.174.0 | The prompt hook ran and the prompt was kept. The model call failed on an account limit, so nothing after it was observed. |
-| Grok 1.0.104 | Project-level hooks did not run in a non-interactive session; the folder was not trusted. Nothing was kept. |
+| Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
 
 ## Not measured
 
@@ -143,7 +147,7 @@ agent.
   the hint costs when it is wrong.
 - How often the stray-document rule refuses a file a project needs, and how
   often an agent then uses `ake allow` correctly.
-- Hook latency inside Codex and Grok, whose shells differ.
+- Hook latency inside Codex, and a Grok session that is not headless.
 - Token savings, time and files left on disk in real sessions, against the
   same tasks done without the engine. This comparison is the acceptance bar.
 
@@ -168,8 +172,9 @@ agent.
 | A harness memory file is mirrored when it is written whole, not when it is edited, and the page stays when the file is deleted. Only a `memory` directory under a harness home counts. | `src/session.rs` `mirrored` |
 | Each prompt of the user is a page in the `work` space and none is ever removed. | `src/session.rs` `prompted` |
 | Work is keyed by place: two agents working in one directory at once share one record of it. | `src/session.rs` |
-| Grok gives a session no context from a hook, so a Grok session is not given earlier work; its hooks need the folder trusted, and Codex needs new hooks trusted once. | harness limits |
+| Grok discards what a prompt hook or a session-start hook prints, so a Grok session is given neither earlier work nor page hints; a tool-call hook could carry them and does not. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | harness limits; `src/session.rs` |
+| Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. The prompt is then kept once; whether Grok runs the tool-call hook once or twice there is not observed. | `tools/install.py` |
 | Machine-bound paths in a page are not checked when the page is shown. | not built |
-| The installer does not put `ake` on PATH; when it is not there, agents are told the full path. | `tools/install.py` |
+| The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | `tools/install.py` |
 | `tools/workload.py` reuses the warm-up keys in the measured round, which shows as conflicts when a warm-up is requested. | `tools/workload.py` |
 | CI runs no native build, lint or test step. | `.github/workflows/ci.yml` |

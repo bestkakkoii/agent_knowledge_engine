@@ -103,12 +103,20 @@ class installer(unittest.TestCase):
 
     def test_each_harness_gets_the_command_its_shell_can_run(self) -> None:
         spaced = Path("C:/Program Files/ake/ake.exe")
-        self.assertEqual(install.hook_command("claude", spaced), f'"{spaced.as_posix()}" hook')
-        self.assertEqual(install.hook_command("codex", spaced), f'"{spaced}" hook')
-        self.assertEqual(install.hook_command("grok", spaced), f'& "{spaced}" hook')
+        command = {
+            harness: install.handler_of(harness, spaced).get("command") for harness in install.HOOKS
+        }
+        self.assertEqual(command["claude"], f'"{spaced.as_posix()}" hook')
+        self.assertEqual(command["codex"], f'"{spaced}" hook')
+        # Grok is given the program and its argument apart, and starts no shell.
+        self.assertEqual(command["grok"], spaced.as_posix())
+        self.assertEqual(install.handler_of("grok", spaced)["args"], ["hook"])
         for harness in install.HOOKS:
-            handler = {"command": install.hook_command(harness, spaced)}
-            self.assertTrue(install.is_ours(handler), harness)
+            self.assertTrue(install.is_ours(install.handler_of(harness, spaced)), harness)
+        # The forms earlier versions wrote for Grok are still taken out.
+        self.assertTrue(install.is_ours({"command": f'& "{spaced}" hook'}))
+        self.assertTrue(install.is_ours({"command": f"{spaced} hook"}))
+        self.assertFalse(install.is_ours({"command": "orca", "args": ["hook"]}))
         self.assertFalse(install.is_ours({"command": "orca hook"}))
 
     def test_a_relative_root_is_refused(self) -> None:

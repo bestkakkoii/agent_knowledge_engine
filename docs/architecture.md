@@ -45,7 +45,8 @@ event as JSON, and the engine answers where the agent is:
   a prose file whose name holds a word such as `notes`, `report`, `summary`,
   `findings`, `handoff` or `plan`, or a data file named `evidence`,
   `receipt`, `report`, `findings` or `audit`. The refusal names the command
-  that stores the content instead, which is how the agent learns the rule.
+  that stores the content instead, which is how the agent learns the rule;
+  it is short because Grok shows a model 256 characters of a refusal.
   The same holds whichever tool creates the file: a write tool, a patch, a
   shell redirection, `tee`, `Out-File`. Existing files, temporary
   directories and a harness's own directories are left alone. `ake allow

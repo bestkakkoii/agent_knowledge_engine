@@ -31,6 +31,8 @@ const MESSAGE: usize = 400;
 const LONGEST: usize = 20_000;
 /// A prompt shorter than this asks nothing the store could answer.
 const SHORTEST: usize = 8;
+/// Seconds within which the same prompt at the same place is one prompt.
+const REPEATED: u64 = 10;
 /// How far above a file an allowed directory is looked for: the file, its
 /// directory and six more.
 const ALLOWED_ABOVE: usize = 8;
@@ -356,8 +358,8 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
     ))
 }
 
-/// A hook event as either harness family spells it: `tool_name` in Claude
-/// Code and Codex, `toolName` in Grok.
+/// A hook event as any harness spells it: `tool_name` in Claude Code and
+/// Codex; `toolName` in Grok, which repeats some fields the other way.
 struct Event {
     value: Value,
     camel: bool,
@@ -365,11 +367,21 @@ struct Event {
 
 impl Event {
     fn get(&self, snake: &str, camel: &str) -> Option<&Value> {
-        self.value.get(if self.camel { camel } else { snake })
+        self.value.get(snake).or_else(|| self.value.get(camel))
     }
 
     fn text(&self, snake: &str, camel: &str) -> &str {
         self.get(snake, camel).and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// The name of the event in one spelling: `PreToolUse` and Grok's
+    /// `pre_tool_use` are both `pretooluse`.
+    fn name(&self) -> String {
+        self.text("hook_event_name", "hookEventName")
+            .chars()
+            .filter(|ch| *ch != '_')
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect()
     }
 }
 
@@ -386,10 +398,10 @@ fn hook(arguments: &Arguments) -> Result<String> {
         cwd => PathBuf::from(cwd),
     };
     let work = Work::at(&directory, arguments.flag("--work"));
-    match event.text("hook_event_name", "hookEventName") {
-        "PreToolUse" => guarded(arguments, &event, &directory, &work),
-        "UserPromptSubmit" => prompted(&Engine::open(arguments)?, &work, &event),
-        "PostCompact" => {
+    match event.name().as_str() {
+        "pretooluse" => guarded(arguments, &event, &directory, &work),
+        "userpromptsubmit" => prompted(&Engine::open(arguments)?, &work, &event),
+        "postcompact" => {
             let summary = event.text("compact_summary", "compactSummary");
             keep(
                 &Engine::open(arguments)?,
@@ -400,7 +412,7 @@ fn hook(arguments: &Arguments) -> Result<String> {
             )?;
             Ok(String::new())
         }
-        "Stop" => {
+        "stop" => {
             let reply = event.text("last_assistant_message", "lastAssistantMessage");
             keep(
                 &Engine::open(arguments)?,
@@ -411,7 +423,7 @@ fn hook(arguments: &Arguments) -> Result<String> {
             )?;
             Ok(String::new())
         }
-        "SessionStart" => {
+        "sessionstart" => {
             let engine = Engine::open(arguments)?;
             let text = resume(&engine, &work, SESSION)?;
             // A context that was only compacted, resumed or forked still
@@ -532,8 +544,9 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));
-        if !input("content").is_empty() {
-            mirrored(arguments, work, &path, input("content"))?;
+        let content = [input("content"), input("contents")].concat();
+        if !content.is_empty() {
+            mirrored(arguments, work, &path, &content)?;
         }
         let Some(word) = guard::stray(&path).filter(|_| !path.exists()) else {
             continue;
@@ -556,19 +569,19 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) 
         if !allowed.is_some_and(|found| items(&found, "pages").is_empty()) {
             continue;
         }
+        // Grok gives the model the first 256 characters of a refusal, so
+        // each way out is named before that and the rest comes last.
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(target);
         let reason = format!(
-            "denied: {name} is a stray document (name contains `{word}`). Store the content \
-             instead: `{ake} remember <key> --kind <kind>` (page on stdin) for a finding, \
-             decision, procedure or failed approach; `{ake} handoff` (state on stdin) for \
-             unfinished work. If the project ships this file or the user asked for it: `{ake} \
-             allow \"{path}\" --reason \"<why>\"` (a directory allows what is created in it), \
-             then write it again.",
-            name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(target),
+            "{name} is a stray document (`{word}`). Knowledge: `{ake} remember <key>`, \
+             unfinished work: `{ake} handoff` (text on stdin). A file the user asked for or \
+             the project ships: `{ake} allow <path> --reason <why>`, then write it again; a \
+             directory covers its files.",
+            name = truncate(name, 40),
             ake = engine.config.command,
-            path = path.display(),
         );
         return Ok(if event.camel {
             Value::object([
@@ -599,20 +612,42 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
         return Ok(String::new());
     }
     let now = time_utc::now();
-    let stamp = now.replace(['-', ':'], "");
-    let key = work.page(&format!("said.{stamp}-{}", &crypto::random_id()?[..4]));
-    let title = prompt.lines().next().unwrap_or(prompt);
-    // A message shaped like a credential is refused, which is right.
-    engine.ask(
-        "remember",
+    let body = truncate(prompt, LONGEST);
+    // A harness that also reads the hook file of another harness runs this
+    // hook twice for one prompt. Pages of one second are in no order, so
+    // the newest few are looked at.
+    let newest = engine.ask(
+        "get",
         &Value::object([
             ("space", Value::from(SPACE)),
-            ("key", Value::from(key)),
-            ("title", Value::from(truncate(title.trim(), 120))),
-            ("kind", Value::from("constraint")),
-            ("body", Value::from(truncate(prompt, LONGEST))),
+            ("keys", Value::Array(Vec::new())),
+            ("under", Value::from(work.page("said."))),
+            ("last", Value::from(4)),
         ]),
     )?;
+    let repeated = newest.is_some_and(|found| {
+        items(&found, "pages").iter().any(|page| {
+            let age = time_utc::parse(field(page, "at"))
+                .and_then(|at| Ok(time_utc::parse(&now)?.saturating_sub(at)));
+            field(page, "text") == body && age.is_ok_and(|age| age <= REPEATED)
+        })
+    });
+    if !repeated {
+        let stamp = now.replace(['-', ':'], "");
+        let key = work.page(&format!("said.{stamp}-{}", &crypto::random_id()?[..4]));
+        let title = prompt.lines().next().unwrap_or(prompt);
+        // A message shaped like a credential is refused, which is right.
+        engine.ask(
+            "remember",
+            &Value::object([
+                ("space", Value::from(SPACE)),
+                ("key", Value::from(key)),
+                ("title", Value::from(truncate(title.trim(), 120))),
+                ("kind", Value::from("constraint")),
+                ("body", Value::from(body)),
+            ]),
+        )?;
+    }
     let Some(found) = engine.ask(
         "recall",
         &Value::object([

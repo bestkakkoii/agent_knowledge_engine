@@ -227,22 +227,26 @@ def harness_homes(arguments: argparse.Namespace) -> dict[str, Path]:
     return homes
 
 
-def hook_command(harness: str, binary: Path) -> str:
-    """`ake hook` as the shell of each harness runs it: Claude Code through
-    Git Bash, Codex through cmd, Grok through PowerShell."""
-    if harness == "claude":
-        program = binary.as_posix()
-        return f'"{program}" hook' if " " in program else f"{program} hook"
-    program = str(binary)
-    if " " not in program:
-        return f"{program} hook"
-    return f'& "{program}" hook' if harness == "grok" else f'"{program}" hook'
+def handler_of(harness: str, binary: Path) -> dict[str, object]:
+    """The hook entry of one harness, as that harness starts it: Claude Code
+    through Git Bash and Codex through cmd. Grok starts a command that has
+    `args` itself; without them it starts a PowerShell first on every
+    event, which takes twenty times as long as the hook."""
+    handler: dict[str, object] = {"type": "command"}
+    if harness == "grok":
+        handler |= {"command": binary.as_posix(), "args": ["hook"]}
+    else:
+        program = str(binary) if harness == "codex" else binary.as_posix()
+        handler["command"] = f'"{program}" hook' if " " in program else f"{program} hook"
+    return handler | {"timeout": HOOK_SECONDS}
 
 
 def is_ours(handler: object) -> bool:
     if not isinstance(handler, dict):
         return False
     command = str(handler.get("command", ""))
+    if handler.get("args") == ["hook"]:
+        return Path(command).stem == "ake"
     program = command.removeprefix("& ").removesuffix(" hook").strip('"')
     return command.endswith(" hook") and Path(program).stem == "ake"
 
@@ -308,7 +312,7 @@ def wire(harness: str, home: Path, binary: Path) -> tuple[Path, str]:
     hooks = document.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise failure(f"`hooks` in {file} is not an object; it was left as it is.")
-    handler = {"type": "command", "command": hook_command(harness, binary), "timeout": HOOK_SECONDS}
+    handler = handler_of(harness, binary)
     for event, matcher in events.items():
         group: dict[str, object] = {"hooks": [handler]}
         if matcher is not None:
@@ -505,7 +509,7 @@ def install(arguments: argparse.Namespace) -> int:
     if "codex" in homes:
         print("          Codex runs new hooks only after they are trusted: `/hooks` in Codex")
     if "grok" in homes:
-        print("          Grok runs hooks only in a trusted folder: `/hooks-trust` in Grok")
+        print("          Grok runs hooks in `grok -p`, and in a session once the folder is trusted")
     if on_path:
         print("path      `ake` on PATH is the installed one")
     else:
