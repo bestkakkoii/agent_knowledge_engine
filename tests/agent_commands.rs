@@ -664,6 +664,17 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(write(&place.join("README.md")), "");
     assert_eq!(write(&inside.join("report.rs")), "");
 
+    // Outside any repository a document is stray whatever its name; in one,
+    // its name decides.
+    let out = write(&place.join("console-layout.md"));
+    assert!(
+        out.contains("\"deny\"") && out.contains("outside any repository"),
+        "{out}"
+    );
+    let ours = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(write(&ours.join("docs").join("console-layout.md")), "");
+    assert!(write(&ours.join("docs").join("package.md")).contains("\"deny\""));
+
     // The same rule whichever tool creates the file.
     assert!(shell("Bash", "cat > findings.md <<'EOF'\ntext\nEOF").contains("\"deny\""));
     assert!(shell("PowerShell", "Get-Date | Out-File status.md").contains("\"deny\""));
@@ -1104,4 +1115,28 @@ The verifier interpreter with ruff and mypy is in the tools environment.
         "1 pages
 "
     ));
+    // The page is named after whose memory it is, not where the agent works.
+    assert!(
+        machine
+            .ok(&["index", "memory.one."])
+            .contains("memory.one.verifier-python")
+    );
+
+    // An Orca bot keeps its MEMORY.md beside its memory directory, outside
+    // any harness home; its notes reach the store too, but not a journal
+    // kept a level below.
+    let bot = machine.root.join("bots").join("Apa");
+    fs::create_dir_all(bot.join("memory").join("journal")).expect("bot");
+    fs::write(bot.join("MEMORY.md"), "- [Owner](memory/owner.md)\n").expect("index");
+    let owner = bot.join("memory").join("owner.md");
+    fs::write(&owner, "The owner reads Traditional Chinese.").expect("owner");
+    let journal = bot.join("memory").join("journal").join("2026-12.md");
+    fs::write(&journal, "Closed item 300.").expect("journal");
+    for written in [&owner, &journal] {
+        let input = Value::object([("file_path", path_value(written))]);
+        called("PostToolUse", "Write", input);
+    }
+    let out = machine.ok(&["index", "memory."]);
+    assert!(out.contains("memory.apa.owner"), "{out}");
+    assert!(!out.contains("2026-12"), "{out}");
 }

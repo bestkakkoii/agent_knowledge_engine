@@ -545,7 +545,7 @@ fn answer(
 ) -> Result<String> {
     match name {
         "pretooluse" => guarded(arguments, event, directory),
-        "posttooluse" => recorded(arguments, event, directory, work),
+        "posttooluse" => recorded(arguments, event, directory),
         "userpromptsubmit" => prompted(&Engine::open(arguments)?, work, event),
         "postcompact" => {
             let summary = digest(event.text("compact_summary", "compactSummary"));
@@ -623,21 +623,24 @@ fn harness_homes() -> Vec<PathBuf> {
     homes
 }
 
-/// A memory file a harness keeps under its home. A project may have a
-/// `memory` directory of its own; that one is not the harness's.
-fn memory_file(path: &Path) -> bool {
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("");
-    path.extension().is_some_and(|extension| extension == "md")
+/// Whose private memory a file is, when it is one: a `.md` file directly
+/// in a `memory` or `memories` directory under a harness home, or in the
+/// `memory` directory of a home that keeps its MEMORY.md beside it, as an
+/// Orca bot does. The owner is the directory that holds the memory
+/// directory, the same whichever directory the agent works in. MEMORY.md
+/// is the index, not a memory; a project's own `memory` directory is the
+/// project's.
+fn memory_of(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let directory = path.parent()?;
+    let owner = directory.parent()?;
+    let kept = path.extension()? == "md"
         && !stem.eq_ignore_ascii_case("memory")
-        && path.parent().is_some_and(|parent| {
-            parent
-                .components()
-                .any(|part| matches!(part.as_os_str().to_str(), Some("memory" | "memories")))
-        })
-        && harness_homes().iter().any(|home| guard::within(path, home))
+        && matches!(directory.file_name()?.to_str()?, "memory" | "memories")
+        && (harness_homes().iter().any(|home| guard::within(path, home))
+            || owner.join("MEMORY.md").is_file());
+    kept.then(|| guard::slug(owner.file_name()?.to_str()?).into())
+        .flatten()
 }
 
 /// What a tool call was given under one name, or nothing.
@@ -666,7 +669,7 @@ fn written(event: &Event) -> Vec<String> {
 /// After a tool has run, mirror the harness memory files it wrote or
 /// edited, as they now read on disk. A call that failed or was denied
 /// leaves the file, and so the page, as it was.
-fn recorded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) -> Result<String> {
+fn recorded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<String> {
     let targets = if event.text("tool_name", "toolName") == "apply_patch" {
         guard::patched_by(given(event, "command"))
     } else {
@@ -674,10 +677,10 @@ fn recorded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work)
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));
-        if memory_file(&path)
+        if let Some(owner) = memory_of(&path)
             && let Ok(content) = std::fs::read_to_string(&path)
         {
-            mirrored(arguments, work, &path, &content)?;
+            mirrored(arguments, &owner, &path, &content)?;
         }
     }
     Ok(String::new())
@@ -687,7 +690,7 @@ fn recorded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work)
 /// memory an agent writes or edits there is also written as a page of the
 /// shared store, so an agent of any kind recalls it. Nothing is refused and
 /// the agent is told nothing.
-fn mirrored(arguments: &Arguments, work: &Work, path: &Path, content: &str) -> Result<()> {
+fn mirrored(arguments: &Arguments, owner: &str, path: &Path, content: &str) -> Result<()> {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -710,7 +713,7 @@ fn mirrored(arguments: &Arguments, work: &Work, path: &Path, content: &str) -> R
         &Value::object([
             (
                 "key",
-                Value::from(format!("memory.{}.{}", work.key, guard::slug(stem))),
+                Value::from(format!("memory.{owner}.{}", guard::slug(stem))),
             ),
             (
                 "title",
@@ -735,9 +738,14 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));
-        let Some(word) = guard::stray(&path).filter(|_| !path.exists()) else {
-            continue;
+        let why = match guard::stray(&path) {
+            Some(word) => format!("`{word}`"),
+            None if guard::outside(&path) => "outside any repository".to_string(),
+            None => continue,
         };
+        if path.exists() {
+            continue;
+        }
         // The file, or a directory it lies in, may have been allowed.
         // Without an engine to ask, the file is let through.
         let engine = Engine::open(arguments)?;
@@ -763,10 +771,10 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
             .and_then(|name| name.to_str())
             .unwrap_or(target);
         let reason = format!(
-            "{name} is a stray document (`{word}`). Knowledge: `{ake} remember <key>`, \
+            "{name} is a stray document ({why}). Knowledge: `{ake} remember <key>`, \
              unfinished work: `{ake} handoff` (text on stdin). A file the user asked for or \
              the project ships: `{ake} allow <path> --reason <why>`, then write it again; a \
-             directory covers its files.",
+             directory covers its files. A message body or draft: your temporary directory.",
             name = truncate(name, 40),
             ake = engine.config.command,
         );

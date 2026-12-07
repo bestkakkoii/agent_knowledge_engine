@@ -1,6 +1,6 @@
 ---
 name: agent-knowledge-engine
-description: Shared memory of every agent on this machine, through the `ake` CLI. Recall before researching, debugging, configuring or deciding something the machine may already know. Remember a finding, decision, procedure or failed approach once it is confirmed and reusable. Write knowledge as pages here instead of creating a notes, report, summary or findings file.
+description: Shared memory of every agent on this machine, through the `ake` CLI. Recall before researching, debugging, configuring or deciding something the machine may already know. Remember a finding, decision, procedure or failed approach once it is confirmed and reusable. Write knowledge as pages here instead of a notes, report, summary, findings, plan or package file, in a project or in an output directory.
 ---
 
 # Agent knowledge engine
@@ -104,14 +104,25 @@ are refused: describe where a secret lives, never its value.
 
 ## Pages instead of files
 
-When you are about to create a file to hold notes, a report, a summary,
-findings, a plan or a handoff, write pages and give the reader their keys. The
-repository holds what the project ships; knowledge lives in the store, where
-the next agent finds it with one recall. Where hooks are installed, creating
-such a file is refused with the command to use instead. A document the user
-asked for by name, or one the project ships, is a deliverable: `ake allow
-<path> --reason "<why>"`, then write it. Allowing a directory covers what is
-created in it.
+Notes, a report, a summary, findings, a review, a plan, a handoff: write
+pages and give the reader their keys. The repository holds what the project
+ships; knowledge lives in the store, where the next agent finds it with one
+recall. Where hooks are installed, creating such a file is refused with the
+command to use instead:
+
+- in a repository, a new file named like what work leaves behind (`notes`,
+  `report`, `summary`, `findings`, `plan`, `handoff`, `draft`, `package` and
+  the like);
+- outside every repository (a build output directory, a home or bot
+  directory), any new prose file (`.md`, `.txt` and the like) but a README-type
+  file or a log.
+
+A message to another agent is the message: give it with `--body`, or write it
+under your temporary directory, which is emptied anyway, and pass that file.
+Build products, deploy artifacts, evidence bundles and archives are outputs,
+not documents. A document the user asked for by name, or one the project
+ships, is a deliverable: `ake allow <path> --reason "<why>"`, then write it.
+Allowing a directory covers what is created in it.
 
 ## Work in progress
 

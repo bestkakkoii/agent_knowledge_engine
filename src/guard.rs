@@ -42,6 +42,24 @@ const STRAY: &[&str] = &[
     "learning",
     "takeaway",
     "brainstorm",
+    "draft",
+    "brief",
+    "package",
+];
+/// Prose a project keeps under these names, in a repository or before one
+/// is made.
+const CONVENTIONAL: &[&str] = &[
+    "readme",
+    "changelog",
+    "license",
+    "licence",
+    "copying",
+    "notice",
+    "authors",
+    "contributing",
+    "security",
+    "agents",
+    "claude",
 ];
 /// Of those, the ones that mark a data file too.
 const STRAY_DATA: &[&str] = &["evidence", "receipt", "report", "finding", "audit"];
@@ -65,7 +83,7 @@ const DISPOSABLE: &[&str] = &["tmp", "temp", "scratch", "scratchpad", "cache", "
 /// Whether the file exists is the caller's question: an existing file is
 /// never stray to edit.
 pub fn stray(path: &Path) -> Option<&'static str> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let extension = extension_of(path)?;
     let names = if PROSE.contains(&extension.as_str()) {
         STRAY
     } else if DATA.contains(&extension.as_str()) {
@@ -73,16 +91,7 @@ pub fn stray(path: &Path) -> Option<&'static str> {
     } else {
         return None;
     };
-    let exempt = path.parent()?.components().any(|part| match part {
-        Component::Normal(name) => name.to_str().is_some_and(|name| {
-            EXEMPT.contains(&name.to_ascii_lowercase().as_str())
-                || words(name)
-                    .iter()
-                    .any(|word| DISPOSABLE.contains(&word.as_str()))
-        }),
-        _ => false,
-    });
-    if exempt || path.starts_with(std::env::temp_dir()) {
+    if exempt(path) {
         return None;
     }
     let stem = path.file_stem()?.to_str()?;
@@ -93,6 +102,46 @@ pub fn stray(path: &Path) -> Option<&'static str> {
             .find(|name| **name == word || **name == singular)
             .copied()
     })
+}
+
+/// Whether a new prose file lies outside every repository, whatever its
+/// name: a document there, such as one in a build output directory or an
+/// agent's home, is found by no one who looks in a project and by no other
+/// agent. A log is what a program writes, and a project's conventional
+/// files may come before its repository.
+pub fn outside(path: &Path) -> bool {
+    outside_of(path, |directory| directory.join(".git").exists())
+}
+
+fn outside_of(path: &Path, repository: impl Fn(&Path) -> bool) -> bool {
+    let prose = extension_of(path)
+        .is_some_and(|extension| PROSE.contains(&extension.as_str()) && extension != "log");
+    let conventional = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| CONVENTIONAL.contains(&stem.to_ascii_lowercase().as_str()));
+    prose && !conventional && !exempt(path) && !path.ancestors().skip(1).any(repository)
+}
+
+fn extension_of(path: &Path) -> Option<String> {
+    Some(path.extension()?.to_str()?.to_ascii_lowercase())
+}
+
+/// A file in a harness's own directory or in one that is emptied anyway.
+fn exempt(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return true;
+    };
+    path.starts_with(std::env::temp_dir())
+        || parent.components().any(|part| match part {
+            Component::Normal(name) => name.to_str().is_some_and(|name| {
+                EXEMPT.contains(&name.to_ascii_lowercase().as_str())
+                    || words(name)
+                        .iter()
+                        .any(|word| DISPOSABLE.contains(&word.as_str()))
+            }),
+            _ => false,
+        })
 }
 
 /// The words of a file name: split at anything that is not a letter or a
@@ -290,7 +339,7 @@ pub fn slug(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{added_by, patched_by, stray, work_key, written_by};
+    use super::{added_by, outside_of, patched_by, stray, work_key, written_by};
     use std::path::Path;
 
     #[test]
@@ -302,6 +351,8 @@ mod tests {
             "/repo/investigation-findings.md",
             "/repo/out/evidence.json",
             "/repo/PLAN.md",
+            "/repo/merge_ready/package_draft.md",
+            "/repo/brief.md",
         ] {
             assert!(stray(Path::new(path)).is_some(), "{path}");
         }
@@ -328,6 +379,31 @@ mod tests {
             stray(&std::env::temp_dir().join("work").join("notes.md")),
             None
         );
+    }
+
+    #[test]
+    fn any_document_outside_a_repository_is_stray_but_a_log() {
+        let repository = |directory: &Path| directory == Path::new("/work/project");
+        for path in [
+            "/output/BlueCgHP/merge_ready/notes-for-review.md",
+            "/home/agent/bot/console-layout.md",
+            "/output/result.txt",
+        ] {
+            assert!(outside_of(Path::new(path), repository), "{path}");
+        }
+        for path in [
+            "/work/project/docs/console-layout.md",
+            "/work/project/sub/dir/anything.txt",
+            "/output/build/compile.log",
+            "/output/newproject/README.md",
+            "/output/newproject/AGENTS.md",
+            "/output/archive.zip",
+            "/output/data.json",
+            "/home/agent/.claude/projects/x/memory/fact.md",
+            "/home/agent/orca/chat-scratch/7230/body.md",
+        ] {
+            assert!(!outside_of(Path::new(path), repository), "{path}");
+        }
     }
 
     #[test]

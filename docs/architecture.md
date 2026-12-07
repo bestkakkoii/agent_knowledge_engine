@@ -44,7 +44,10 @@ event as JSON, and the engine answers where the agent is:
 - **A new file that is a stray document** is refused before it is written:
   a prose file whose name holds a word such as `notes`, `report`, `summary`,
   `findings`, `handoff` or `plan`, or a data file named `evidence`,
-  `receipt`, `report`, `findings` or `audit`. The refusal names the command
+  `receipt`, `report`, `findings` or `audit`. Outside every repository, in a
+  build output directory or an agent's or bot's home, any new prose file is
+  stray but a README-type file or a log: nobody looking in a project finds
+  it there, and no other agent does. The refusal names the command
   that stores the content instead, which is how the agent learns the rule;
   it is short because Grok shows a model 256 characters of a refusal.
   The same holds whichever tool creates the file: a write tool, a patch, a
