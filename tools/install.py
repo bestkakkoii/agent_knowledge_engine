@@ -47,12 +47,13 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parent.parent
 SKILL = "agent-knowledge-engine"
 EXECUTABLE = "ake.exe" if sys.platform == "win32" else "ake"
-# harness: (file under its home, {event: matcher of the tools that create files})
+# harness: (file under its home, {event: matcher of the tools that create or
+# edit files; an edit of a harness memory file is mirrored as a page})
 HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
     "claude": (
         "settings.json",
         {
-            "PreToolUse": "Write|Bash|PowerShell",
+            "PreToolUse": "Write|Edit|MultiEdit|Bash|PowerShell",
             "UserPromptSubmit": None,
             "SessionStart": None,
             "PostCompact": None,

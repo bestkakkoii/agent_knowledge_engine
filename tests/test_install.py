@@ -65,7 +65,9 @@ class installer(unittest.TestCase):
             [group["hooks"][0]["command"] for group in after["hooks"]["SessionStart"]],
             ["orca hook session-start", command],
         )
-        self.assertEqual(after["hooks"]["PreToolUse"][0]["matcher"], "Write|Bash|PowerShell")
+        self.assertEqual(
+            after["hooks"]["PreToolUse"][0]["matcher"], "Write|Edit|MultiEdit|Bash|PowerShell"
+        )
         self.assertEqual(sorted(after["hooks"]), sorted(install.HOOKS["claude"][1]))
 
         install.unwire(settings, "hooks")
