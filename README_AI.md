@@ -4,7 +4,8 @@
 
 `ake` is a local knowledge engine that every agent on one machine shares. An
 agent recalls what the machine already knows before it works and remembers
-what it confirmed afterwards. Agents reach it through a Skill and a CLI.
+what it confirmed afterwards. Agents reach it through a Skill and a CLI,
+and it reaches them through the hooks of their harness.
 
 The owner's goals rank all work, in this order:
 
@@ -15,14 +16,18 @@ The owner's goals rank all work, in this order:
 3. The needed knowledge is found fast, every time, including when a task
    needs several unrelated pages at once.
 4. Many agents use it at once without affecting each other.
+5. Nothing is lost when an agent is compacted, restarted, replaced or
+   switched to another model: the next one continues at the same level.
 
 A change that serves none of these is not worth making.
 
 ## State
 
 The engine runs: a broker, a log-structured store with one group-committing
-writer, the record-level commands and the agent commands `recall`,
-`remember`, `get`, `index` and `forget`. It is not released and
+writer, the record-level commands, the agent commands `recall`,
+`remember`, `get`, `index` and `forget`, the work commands `resume`,
+`handoff` and `allow`, and `hook`, which agent harnesses call. It is not
+released and
 `production_release_allowed` stays false. What was measured, how to measure it
 again and what is still open are in [validation](docs/validation.md). That
 file is the status; nothing else is.
@@ -33,6 +38,8 @@ file is the status; nothing else is.
 | --- | --- |
 | `src/agent_cli.rs` | Agent commands: arguments, plain-text output, broker start |
 | `src/app/agent.rs` | `recall`, `remember`, `get`, `index`, `forget` |
+| `src/session.rs` | `hook`, `resume`, `handoff`, `allow`: harness events and work in progress |
+| `src/guard.rs` | Which new file is a stray document, where a shell command writes, how a place is named |
 | `src/app/work.rs` | Record-level operations: batches, revisions, evidence, bundles, backup |
 | `src/app.rs` | Sessions, authorization, dispatch |
 | `src/store.rs` | Tables and derived indexes over fjall; the writer thread |
@@ -41,7 +48,7 @@ file is the status; nothing else is.
 | `src/service.rs`, `src/platform.rs` | Broker, named pipe, OS specifics |
 | `src/cli.rs` | Record-level and administrative commands |
 | `skills/agent-knowledge-engine/SKILL.md` | What agents are told |
-| `tools/install.py` | Install and uninstall on a machine |
+| `tools/install.py` | Install and uninstall on a machine, harness hooks included |
 | `tools/recall_eval.py` | Retrieval quality on a corpus and a task list |
 | `tools/workload.py` | Write and read throughput through the broker |
 | `contracts/engine_schema.json`, `tools/check_contracts.py` | Record-level wire shapes and their offline check |
@@ -72,7 +79,19 @@ Each subject has one owner document. When two disagree, fix the owner.
   bar is a clear gain over working without the engine, not a perfect score:
   stop tuning when the gain is clear.
 - The callers are models, never people. Design every command and output for a
-  model reading it, and use what the caller already knows.
+  model reading it, and use what the caller already knows. No convention is
+  kept because people expect it.
+- An agent learns a rule by running into it. Enforce at the write or the hook
+  with a message that names the right command; spend no tokens on rules an
+  agent has not met, and prefer capturing by hook over asking an agent to
+  cooperate: text a hook injects is context to the agent, not a request it
+  will act on.
+- An agent given only the repository address installs the engine with one
+  command. Keep `python tools/install.py install` working with no argument.
+- Every document here is in English only, examples included. Test fixtures
+  that exercise other scripts keep their data.
+- Windows is the product today. Unix paths exist and are not yet exercised;
+  keep them compiling and do not claim them tested.
 - Models are used as published. Nothing here trains, tunes or distils one.
 - Results live in the tables of validation.md, which are replaced when
   re-measured. Do not add receipt, evidence or log files, and do not append

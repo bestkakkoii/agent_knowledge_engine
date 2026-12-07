@@ -10,7 +10,9 @@ use crate::service::{self, CallResult};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-const COMMANDS: &[&str] = &["recall", "remember", "get", "index", "forget"];
+const COMMANDS: &[&str] = &[
+    "recall", "remember", "get", "index", "forget", "resume", "handoff", "allow", "hook",
+];
 
 pub const HELP: &str = "\
 Agent commands (plain text out, --json for JSON):
@@ -20,24 +22,29 @@ Agent commands (plain text out, --json for JSON):
   ake get <key>...
   ake index [<key prefix>] [--budget <tokens>]
   ake forget <key> --reason <text>
+  ake resume [--budget <tokens>]        the state of work in this directory's repository
+  ake handoff [--body <text> | --file <path>] [--done]     write that state, or close the work
+  ake allow <path> --reason <text>      let one document be created where the user asked for it
+  ake hook                              answer an agent harness hook read from standard input
   Every command takes [--space <name>] (default: main). The body of `remember`
   is read from standard input when neither --body nor --file is given.
   kinds: fact procedure decision experience failed_approach constraint research concept
   relations: depends_on contradicts supersedes related_to";
 
 #[derive(Default)]
-struct Arguments {
-    command: String,
-    operands: Vec<String>,
-    config: Option<String>,
+pub(crate) struct Arguments {
+    pub command: String,
+    pub operands: Vec<String>,
+    pub config: Option<String>,
     json: bool,
+    pub done: bool,
     single: Vec<(String, String)>,
     aliases: Vec<String>,
     links: Vec<String>,
 }
 
 impl Arguments {
-    fn flag(&self, name: &str) -> Option<&str> {
+    pub fn flag(&self, name: &str) -> Option<&str> {
         self.single
             .iter()
             .find(|(flag, _)| flag == name)
@@ -66,10 +73,11 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
         match arg {
             "--" => literal = true,
             "--json" => parsed.json = true,
+            "--done" => parsed.done = true,
             "--help" => return Ok(None),
             "--config" | "--space" | "--budget" | "--pages" | "--scope" | "--strategy"
             | "--title" | "--kind" | "--body" | "--file" | "--source" | "--reason" | "--alias"
-            | "--link" => {
+            | "--link" | "--work" => {
                 let Some(value) = args.get(index) else {
                     // The general parser reports flags of the other commands.
                     if parsed.command.is_empty() {
@@ -100,15 +108,12 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
     let Some(arguments) = parse(args)? else {
         return Ok(None);
     };
+    if crate::session::COMMANDS.contains(&arguments.command.as_str()) {
+        return crate::session::run(&arguments).map(Some);
+    }
     let payload = payload_of(&arguments)?;
     let (config, config_path) = cli::load_config(arguments.config.as_deref())?;
-    let outcome = match service::call(&config, &arguments.command, &payload) {
-        Err(error) if matches!(error.code, Code::Unavailable) && error.stage == "broker" => {
-            start_broker(&config, &config_path)?;
-            service::call(&config, &arguments.command, &payload)?
-        }
-        other => other?,
-    };
+    let outcome = call(&config, &config_path, &arguments.command, &payload)?;
     let mut out = std::io::stdout().lock();
     let (text, code) = match outcome {
         CallResult::Done(value) if arguments.json => (value.canonical(), 0),
@@ -135,7 +140,40 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
     Ok(Some(code))
 }
 
-fn number(arguments: &Arguments, flag: &str) -> Result<Option<Value>> {
+/// Ask the broker, starting it first when it is not running.
+pub(crate) fn call(
+    config: &Config,
+    config_path: &str,
+    operation: &str,
+    payload: &Value,
+) -> Result<CallResult> {
+    match service::call(config, operation, payload) {
+        Err(error) if matches!(error.code, Code::Unavailable) && error.stage == "broker" => {
+            start_broker(config, config_path)?;
+            service::call(config, operation, payload)
+        }
+        other => other,
+    }
+}
+
+/// The text given with `--body`, in `--file`, or on standard input.
+pub(crate) fn body_of(arguments: &Arguments) -> Result<String> {
+    match (arguments.flag("--body"), arguments.flag("--file")) {
+        (Some(_), Some(_)) => Err(invalid("cli", "Give --body or --file, not both.")),
+        (Some(body), None) => Ok(body.to_string()),
+        (None, Some(path)) => std::fs::read_to_string(path)
+            .map_err(|error| invalid("cli", format!("--file could not be read: {error}"))),
+        (None, None) => {
+            let mut body = String::new();
+            std::io::stdin()
+                .read_to_string(&mut body)
+                .map_err(|error| invalid("cli", error.to_string()))?;
+            Ok(body)
+        }
+    }
+}
+
+pub(crate) fn number(arguments: &Arguments, flag: &str) -> Result<Option<Value>> {
     arguments
         .flag(flag)
         .map(|text| {
@@ -205,22 +243,7 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
         }
         _ => {
             put("key", Some(one_key()?));
-            let body = match (arguments.flag("--body"), arguments.flag("--file")) {
-                (Some(_), Some(_)) => {
-                    return Err(invalid("cli", "Give --body or --file, not both."));
-                }
-                (Some(body), None) => body.to_string(),
-                (None, Some(path)) => std::fs::read_to_string(path).map_err(|error| {
-                    invalid("cli", format!("--file could not be read: {error}"))
-                })?,
-                (None, None) => {
-                    let mut body = String::new();
-                    std::io::stdin()
-                        .read_to_string(&mut body)
-                        .map_err(|error| invalid("cli", error.to_string()))?;
-                    body
-                }
-            };
+            let body = body_of(arguments)?;
             // A leading markdown heading is the title when none is given.
             let heading = body
                 .trim_start()
@@ -325,11 +348,11 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
     ))
 }
 
-fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+pub(crate) fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
-fn items<'a>(value: &'a Value, name: &str) -> &'a [Value] {
+pub(crate) fn items<'a>(value: &'a Value, name: &str) -> &'a [Value] {
     value.get(name).and_then(Value::as_array).unwrap_or(&[])
 }
 
@@ -378,7 +401,7 @@ fn render_card(out: &mut String, page: &Value, command: &str) {
     }
 }
 
-fn render(command: &str, value: &Value) -> String {
+pub(crate) fn render(command: &str, value: &Value) -> String {
     let mut out = String::new();
     match command {
         "recall" => {

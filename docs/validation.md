@@ -25,7 +25,16 @@ of it; a batch needs every grant for its contents; the agent commands end to
 end with the broker started by the CLI, including right after a stop; a page
 found by meaning with no word in common, on a model built by the test; a
 question the store cannot answer returning nothing; a 200,000-member JSON
-object parsed at once.
+object parsed at once; a stray document refused for a write tool, a shell
+command, a patch and a Grok-shaped event, and let through once allowed; the
+user's prompts, a compaction summary and a last reply given to the next
+session of the same place, and kept out of recall; a harness memory file
+recalled as a page; a prompt answered with the page that bears on it and an
+unrelated one with nothing.
+
+The Python tests cover: hook entries added beside the ones a harness holds
+and removed alone; a hook file that is not JSON left untouched; the command
+form each harness's shell runs.
 
 ## Measured
 
@@ -93,7 +102,19 @@ words have not been measured.
 Into an empty directory, with the 256-dimension model downloaded: 4.7 s, then
 `remember`, `recall` and `index` answer from the installed copy with no
 configuration in the environment. A second run keeps the store. `uninstall
---delete-data` leaves no file and no process.
+--delete-data` leaves no file and no process, and a harness hook file gets
+back exactly what it held before.
+
+### In real harnesses
+
+One disposable install, hooks wired at project level, one task: find the
+installed git and record it for the next agent.
+
+| Harness | Observed |
+| --- | --- |
+| Claude Code, small model | The prompt and the last reply were kept. The agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. |
+| Codex 0.174.0 | The prompt hook ran and the prompt was kept. The model call failed on an account limit, so nothing after it was observed. |
+| Grok 1.0.104 | Project-level hooks did not run in a non-interactive session; the folder was not trusted. Nothing was kept. |
 
 ## Not measured
 
@@ -103,8 +124,11 @@ configuration in the environment. A second run keeps the store. `uninstall
   first thing expected to slow down.
 - The working set of the broker with the model loaded.
 - The Unix socket transport. Only the Windows named pipe is exercised.
-- Whether agents follow the Skill: recall before work, split questions,
-  pages instead of files. This needs different agents doing unrelated tasks.
+- Whether an agent acts on the one-line page hint a prompt gets, and what
+  the hint costs when it is wrong.
+- How often the stray-document rule refuses a file a project needs, and how
+  often an agent then uses `ake allow` correctly.
+- Hook latency per tool call in each harness.
 - Token savings, time and files left on disk in real sessions, against the
   same tasks done without the engine. This comparison is the acceptance bar.
 
@@ -124,7 +148,13 @@ configuration in the environment. A second run keeps the store. `uninstall
 | Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. | not built |
 | Every `remember` leaves an idempotency row that is never removed. | `src/app/agent.rs` `commit` |
 | Agents other than the owner credential cannot use a space until a grant is written by hand. | `src/app/agent.rs` `create_space` |
-| Nothing stops or collects stray report files written by agents; the Skill only asks. | not built |
-| The installer does not put `ake` on PATH and places the Skill only where it is told; each agent harness still has to be pointed at it. | `tools/install.py` |
+| Stray documents already on disk are not collected. | not built |
+| The stray-document rule goes by file name and extension only, and reads a shell command by its redirections and a few writing commands. A script that writes a file is not seen. | `src/guard.rs` |
+| A harness memory file is mirrored when it is written whole, not when it is edited, and the page stays when the file is deleted. | `src/session.rs` `mirrored` |
+| Each prompt of the user is a page in the `work` space and none is ever removed. | `src/session.rs` `prompted` |
+| Work is keyed by place: two agents working in one directory at once share one record of it. | `src/session.rs` |
+| Grok gives a session no context from a hook, so a Grok session is not given earlier work; its hooks need the folder trusted, and Codex needs new hooks trusted once. | harness limits |
+| Machine-bound paths in a page are not checked when the page is shown. | not built |
+| The installer does not put `ake` on PATH; when it is not there, agents are told the full path. | `tools/install.py` |
 | `tools/workload.py` reuses the warm-up keys in the measured round, which shows as conflicts when a warm-up is requested. | `tools/workload.py` |
 | CI runs no native build, lint or test step. | `.github/workflows/ci.yml` |

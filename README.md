@@ -1,21 +1,51 @@
 # agent_knowledge_engine
 
-`ake` is a shared memory for the AI agents on one machine. An agent asks it
-what is already known before starting a task and writes down what it confirmed
-when the task is done, so the next agent does not rediscover it and does not
-leave notes scattered across the disk.
+`ake` is the shared memory of every AI agent on one machine, whatever its
+harness or model. Every reader of this repository is an agent.
 
 **Status: working, not released.** Measurements and open gaps are in
 [validation](docs/validation.md).
 
-## What an agent does
+## Install
+
+You were given this repository and nothing else: run this from its root.
+
+```text
+python tools/install.py install
+```
+
+It needs Python 3.13 or later and, when `target/release/ake` is not built,
+a Rust toolchain (`cargo`). It builds the executable, creates the store,
+fetches the embedding model and checks its hash, places the Skill, adds hook
+entries to each agent harness it finds (Claude Code, Codex, Grok), and ends
+by asking the installed copy a question. Read its last lines: they say where
+everything went, whether `ake` is on PATH, and which harness still needs its
+hooks trusted. Running it again updates everything and keeps the store.
+
+```text
+python tools/install.py install --root <absolute directory> --bin-dir <directory on PATH>
+python tools/install.py install --harness none        # no hooks, no Skill
+python tools/install.py uninstall [--delete-data]     # removes what was placed and its hook entries
+```
+
+## What it does for an agent
+
+Nothing has to be read first. The engine acts where an agent runs into it:
+
+| When | What happens |
+| --- | --- |
+| The user sends a prompt | The pages that may bear on it are named in one line: `key — title`. No match, no line. |
+| An agent creates `NOTES.md`, `report.md`, `findings.json` and the like | The write is refused with the command that stores the content instead. |
+| An agent writes a file into its harness's private memory | The same content becomes a page every other agent can recall. |
+| A context is compacted, a session ends, another agent or model takes over | What the user said, the compaction summary and the last reply are already kept; the next session in that directory starts with them. |
 
 ```text
 ake recall "deploy to Vercel from CI with an access token" "reduce cold start"
-ake remember ops.vercel.ci-token --kind procedure --alias "部署權杖" < page.md
+ake remember ops.vercel.ci-token --kind procedure --alias "CI deploy token" < page.md
 ake get ops.vercel.ci-token
 ake index ops.
 ake forget ops.vercel.ci-token --reason "token flow replaced"
+ake resume
 ```
 
 - `recall` takes the questions of a task and returns the pages that answer
@@ -24,10 +54,12 @@ ake forget ops.vercel.ci-token --reason "token flow replaced"
 - `remember` writes a page under a key. The engine keeps every revision and
   fills in all bookkeeping.
 - `index` lists the store as a table of contents that folds to fit a budget.
+- `resume` prints the work kept for the current directory's repository.
 
-Agents learn this from the bundled
-[Skill](skills/agent-knowledge-engine/SKILL.md). There is no MCP server to
-load: the Skill costs one description line until it is used.
+The bundled [Skill](skills/agent-knowledge-engine/SKILL.md) says how to ask
+and write well. There is no MCP server to load: the Skill costs one
+description line until it is used, and the hooks cost nothing until they
+have something to say.
 
 ## How it is built
 
@@ -40,25 +72,4 @@ multilingual static embedding, read as a table with no inference runtime), so
 a question in other words or another language still finds its page. See
 [architecture](docs/architecture.md).
 
-## Install
-
-```text
-cargo build --release
-python tools/install.py install --root <absolute directory> \
-    --binary target/release/ake --skill-root <directory of agent Skills>
-```
-
-This places the executable with its configuration beside it, creates the
-store, fetches the embedding model and checks its hash, places the Skill, and
-ends by asking the installed copy a question. The executable finds its
-configuration from any process, so nothing is added to the environment; the
-installer says whether `ake` on PATH is the installed one. Running it again
-updates everything and keeps the store. `--model none` ranks by words only.
-
-```text
-python tools/install.py uninstall --root <absolute directory> [--delete-data]
-```
-
-removes what was placed and keeps the store unless told otherwise.
-
-Contributors and agents start at [README_AI.md](README_AI.md). MIT licensed.
+To change the engine, start at [README_AI.md](README_AI.md). MIT licensed.

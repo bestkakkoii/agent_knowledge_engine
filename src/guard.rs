@@ -1,0 +1,340 @@
+//! The rules an agent runs into: which new file is a stray document, where a
+//! shell command writes, and how a place of work is named. Nothing here
+//! reads the store, so a hook can ask on every file an agent creates.
+
+use crate::crypto;
+use std::path::{Component, Path, PathBuf};
+
+/// Extensions of files written to be read.
+const PROSE: &[&str] = &["md", "markdown", "mdx", "txt", "rst", "adoc", "org", "log"];
+/// Extensions that hold a by-product only under some of the names below.
+const DATA: &[&str] = &["json", "jsonl", "yaml", "yml", "csv", "html"];
+/// Names of what work leaves behind, as opposed to what a project ships.
+const STRAY: &[&str] = &[
+    "note",
+    "report",
+    "summary",
+    "finding",
+    "handoff",
+    "handover",
+    "plan",
+    "todo",
+    "analysis",
+    "evidence",
+    "receipt",
+    "status",
+    "progress",
+    "review",
+    "audit",
+    "investigation",
+    "diagnosis",
+    "journal",
+    "memo",
+    "scratch",
+    "scratchpad",
+    "wip",
+    "recap",
+    "retrospective",
+    "postmortem",
+    "worklog",
+    "checkpoint",
+    "lesson",
+    "learning",
+    "takeaway",
+    "brainstorm",
+];
+/// Of those, the ones that mark a data file too.
+const STRAY_DATA: &[&str] = &["evidence", "receipt", "report", "finding", "audit"];
+/// Directories that belong to an agent harness or are emptied anyway.
+const EXEMPT: &[&str] = &[
+    "memory",
+    "memories",
+    "skills",
+    "plans",
+    ".claude",
+    ".codex",
+    ".grok",
+    ".git",
+    "node_modules",
+    "tmp",
+    "temp",
+    "scratchpad",
+];
+
+/// The word that makes a new file at `path` a stray document, if one does.
+/// Whether the file exists is the caller's question: an existing file is
+/// never stray to edit.
+pub fn stray(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let names = if PROSE.contains(&extension.as_str()) {
+        STRAY
+    } else if DATA.contains(&extension.as_str()) {
+        STRAY_DATA
+    } else {
+        return None;
+    };
+    let exempt = path.parent()?.components().any(|part| match part {
+        Component::Normal(name) => name
+            .to_str()
+            .is_some_and(|name| EXEMPT.contains(&name.to_ascii_lowercase().as_str())),
+        _ => false,
+    });
+    if exempt || path.starts_with(std::env::temp_dir()) {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    words(stem).iter().find_map(|word| {
+        let singular = word.strip_suffix('s').unwrap_or(word);
+        names
+            .iter()
+            .find(|name| **name == word || **name == singular)
+            .copied()
+    })
+}
+
+/// The words of a file name: split at anything that is not a letter or a
+/// digit and where a lower-case letter meets an upper-case one.
+fn words(stem: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut lower = false;
+    for ch in stem.chars() {
+        if (!ch.is_alphanumeric() || (lower && ch.is_uppercase())) && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        if ch.is_alphanumeric() {
+            word.extend(ch.to_lowercase());
+        }
+        lower = ch.is_lowercase();
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+enum Piece {
+    Word(String),
+    Redirect,
+    Break,
+}
+
+/// Commands whose operands are files they write.
+const WRITERS: &[&str] = &["tee", "out-file", "set-content", "add-content", "new-item"];
+
+/// The files a shell command may write: targets of `>` and `>>`, and the
+/// operands of `tee` and of the PowerShell commands that write a file. Read
+/// up to the first here-document, whose text is not commands.
+pub fn written_by(command: &str) -> Vec<String> {
+    let command = match command.find("<<") {
+        Some(at) => &command[..at],
+        None => command,
+    };
+    let mut pieces = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let close = |word: &mut String, pieces: &mut Vec<Piece>| {
+        if !word.is_empty() {
+            pieces.push(Piece::Word(std::mem::take(word)));
+        }
+    };
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match (quote, ch) {
+            (Some(open), _) if ch == open => quote = None,
+            (Some(_), _) => word.push(ch),
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '>') => {
+                // `2>` and `&>` name a stream, not a file.
+                if word.chars().all(|ch| ch.is_ascii_digit() || ch == '&') {
+                    word.clear();
+                }
+                close(&mut word, &mut pieces);
+                if chars.peek() == Some(&'>') {
+                    chars.next();
+                }
+                pieces.push(Piece::Redirect);
+            }
+            (None, ';' | '|' | '&' | '(' | ')' | '\n') => {
+                // `>&2` copies a stream.
+                if ch == '&' && matches!(pieces.last(), Some(Piece::Redirect)) && word.is_empty() {
+                    pieces.pop();
+                    let _ = chars.next_if(|next| next.is_ascii_digit());
+                    continue;
+                }
+                close(&mut word, &mut pieces);
+                pieces.push(Piece::Break);
+            }
+            (None, _) if ch.is_whitespace() => close(&mut word, &mut pieces),
+            (None, _) => word.push(ch),
+        }
+    }
+    close(&mut word, &mut pieces);
+
+    let mut targets = Vec::new();
+    let mut writing = false;
+    let mut redirected = false;
+    for piece in pieces {
+        match piece {
+            Piece::Redirect => redirected = true,
+            Piece::Break => {
+                writing = false;
+                redirected = false;
+            }
+            Piece::Word(word) => {
+                if redirected {
+                    targets.push(word);
+                    redirected = false;
+                } else if writing && !word.starts_with('-') {
+                    targets.push(word);
+                } else if WRITERS.contains(&word.to_ascii_lowercase().as_str()) {
+                    writing = true;
+                }
+            }
+        }
+    }
+    targets
+}
+
+/// The files a patch in the `*** Add File: <path>` form creates.
+pub fn added_by(patch: &str) -> Vec<String> {
+    patch
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("*** Add File: "))
+        .map(|path| path.trim().to_string())
+        .collect()
+}
+
+/// The place a directory belongs to: the nearest directory at or above it
+/// that holds a `.git`, or the directory itself. An agent that replaces
+/// another works in the same place, whatever its session or model.
+pub fn place_of(directory: &Path) -> PathBuf {
+    directory
+        .ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())
+        .unwrap_or(directory)
+        .to_path_buf()
+}
+
+fn normal(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text.to_string()
+    }
+}
+
+/// A short name for a path that is the same for every process: sixteen
+/// hexadecimal digits.
+pub fn path_id(path: &Path) -> String {
+    crypto::hex_encode(&crypto::sha256(normal(path).as_bytes()))[..16].to_string()
+}
+
+/// The page key prefix of a place: its last two directory names, readable,
+/// and eight digits that tell apart two places named alike.
+pub fn work_key(place: &Path) -> String {
+    let names = place
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let tail = names[names.len().saturating_sub(2)..].join("-");
+    format!("{}-{}", slug(&tail), &path_id(place)[..8])
+}
+
+/// A name an agent gave, as a page key part.
+pub fn slug(name: &str) -> String {
+    let slug = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(60)
+        .collect::<String>();
+    if slug.is_empty() {
+        "work".to_string()
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{added_by, stray, work_key, written_by};
+    use std::path::Path;
+
+    #[test]
+    fn a_by_product_is_stray_and_what_a_project_ships_is_not() {
+        for path in [
+            "/repo/NOTES.md",
+            "/repo/final_report.md",
+            "/repo/docs/HandoffSummary.txt",
+            "/repo/investigation-findings.md",
+            "/repo/out/evidence.json",
+            "/repo/PLAN.md",
+        ] {
+            assert!(stray(Path::new(path)).is_some(), "{path}");
+        }
+        for path in [
+            "/repo/README.md",
+            "/repo/CHANGELOG.md",
+            "/repo/docs/architecture.md",
+            "/repo/src/report.rs",
+            "/repo/package.json",
+            "/repo/status.json",
+            "/repo/planner.md",
+            "/home/agent/.claude/plans/plan.md",
+            "/home/agent/memory/feedback_review_style.md",
+            "/repo/notes",
+        ] {
+            assert_eq!(stray(Path::new(path)), None, "{path}");
+        }
+        assert_eq!(
+            stray(&std::env::temp_dir().join("work").join("notes.md")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_files_a_command_writes_are_found() {
+        assert_eq!(
+            written_by("cat > NOTES.md <<'EOF'\n> quoted\nEOF"),
+            ["NOTES.md"]
+        );
+        assert_eq!(
+            written_by("echo done >> 'my report.md' 2>&1; ls | tee -a out.log other.txt"),
+            ["my report.md", "out.log", "other.txt"],
+        );
+        assert_eq!(
+            written_by("Get-Date | Out-File -FilePath C:\\work\\status.md -Encoding utf8"),
+            ["C:\\work\\status.md", "utf8"],
+        );
+        assert_eq!(
+            written_by("cargo test 2>/dev/null >&2 && echo ok"),
+            ["/dev/null"]
+        );
+        assert!(written_by("grep -n report src/lib.rs").is_empty());
+    }
+
+    #[test]
+    fn the_files_a_patch_adds_are_found() {
+        let patch = "*** Begin Patch\n*** Add File: docs/plan.md\n+text\n*** Update File: a.rs\n";
+        assert_eq!(added_by(patch), ["docs/plan.md"]);
+    }
+
+    #[test]
+    fn a_place_is_named_by_its_last_two_directories() {
+        let key = work_key(Path::new("/work/agent engine/development"));
+        assert!(key.starts_with("agent-engine-development-"), "{key}");
+        assert_eq!(key.len(), "agent-engine-development-".len() + 8);
+        assert_ne!(key, work_key(Path::new("/other/agent engine/development")));
+    }
+}

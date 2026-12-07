@@ -13,6 +13,9 @@ pub struct Config {
     pub semantic_enabled: bool,
     /// The int8 embedding table; its `tokenizer.json` lies beside it.
     pub embedding_model: Option<PathBuf>,
+    /// How an agent on this machine runs the engine: `ake` when that is on
+    /// PATH, else the path of the executable. Messages to agents name it.
+    pub command: String,
     pub max_results: i64,
     pub max_output_bytes: i64,
     pub deadline_ms: i64,
@@ -46,6 +49,7 @@ impl Config {
                 "credential_file",
                 "semantic_enabled",
                 "embedding_model",
+                "command",
                 "max_results",
                 "max_output_bytes",
                 "deadline_ms",
@@ -78,6 +82,14 @@ impl Config {
                 "semantic_enabled needs embedding_model, the path of the embedding table.",
             ));
         }
+        let command = match document.get("command") {
+            None | Some(Value::Null) => "ake".to_string(),
+            Some(value) => value
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| invalid("config", "command must be a non-empty string."))?
+                .to_string(),
+        };
         let max_results = bounded(document, "max_results", 1, 100)?;
         let max_output_bytes = bounded(document, "max_output_bytes", 1024, 262_144)?;
         let deadline_ms = bounded(document, "deadline_ms", 1, 30_000)?;
@@ -87,6 +99,7 @@ impl Config {
             credential_file,
             semantic_enabled,
             embedding_model,
+            command,
             max_results,
             max_output_bytes,
             deadline_ms,

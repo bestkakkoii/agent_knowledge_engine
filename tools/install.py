@@ -1,21 +1,31 @@
 """Install or remove `ake` on one machine.
 
-    python tools/install.py install --root <dir> --binary <built ake>
-    python tools/install.py uninstall --root <dir> [--delete-data]
+    python tools/install.py install
+    python tools/install.py uninstall [--delete-data]
 
-`install` places, and records in `<root>/install.json`:
+`install` with no argument builds the executable when it is not built, and
+places, recording each in `<root>/install.json`:
 
     <bin dir>/ake[.exe]          the executable (default <root>/bin)
     <bin dir>/ake.config.json    the configuration the executable reads
     <root>/model/                the embedding table and its tokenizer.json
     <root>/data/                 the store, created by `ake store init`
     <root>/owner.token           the owner credential
-    <skill root>/agent-knowledge-engine/SKILL.md   when --skill-root is given
+    <harness home>/skills/agent-knowledge-engine/SKILL.md
+    hook entries in each agent harness found on the machine
 
-It never edits PATH or the environment: it reports whether `ake` on PATH is
-the installed one. Running it again updates the executable, the Skill and
-the model and keeps the store. `uninstall` removes what `install` placed and
-keeps the store, the model and the credential unless `--delete-data` is given.
+`<root>` defaults to `%LOCALAPPDATA%/ake` on Windows and
+`$XDG_DATA_HOME/ake` or `~/.local/share/ake` elsewhere. The harnesses are
+Claude Code (`settings.json`), Codex (`hooks.json`) and Grok
+(`hooks/ake.json`); each is wired when its home directory exists. The hooks
+call `ake hook`, which refuses stray documents, keeps what the user said and
+gives a new session the state of the work in its directory.
+
+It never edits PATH or the environment: when `ake` on PATH is not the
+installed one, the configuration and the installed Skill name the executable
+by its path. Running it again updates everything and keeps the store.
+`uninstall` removes what `install` placed and its hook entries, and keeps the
+store, the model and the credential unless `--delete-data` is given.
 """
 
 from __future__ import annotations
@@ -34,6 +44,41 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 SKILL = "agent-knowledge-engine"
+EXECUTABLE = "ake.exe" if sys.platform == "win32" else "ake"
+# harness: (file under its home, {event: matcher of the tools that create files})
+HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
+    "claude": (
+        "settings.json",
+        {
+            "PreToolUse": "Write|Bash|PowerShell",
+            "UserPromptSubmit": None,
+            "SessionStart": None,
+            "PostCompact": None,
+            "Stop": None,
+        },
+    ),
+    "codex": (
+        "hooks.json",
+        {
+            "PreToolUse": "Bash|apply_patch|Edit|Write",
+            "UserPromptSubmit": None,
+            "SessionStart": None,
+            "PostCompact": None,
+            "Stop": None,
+        },
+    ),
+    # Grok gives a session no context from SessionStart; it records and guards.
+    "grok": (
+        "hooks/ake.json",
+        {
+            "PreToolUse": "Write|Edit|MultiEdit|Bash|run_terminal_command",
+            "UserPromptSubmit": None,
+            "PostCompact": None,
+            "Stop": None,
+        },
+    ),
+}
+HOOK_SECONDS = 15
 PIPES = chr(92) * 2 + "." + chr(92) + "pipe" + chr(92)
 MODEL = "https://huggingface.co/hotchpotch/bekko-static-embedding-v1/resolve/c18167b8f244c1bc6de21ce9b710bac8a29c4615/"
 # name in the model directory: (path under MODEL, bytes, SHA-256); see docs/dependencies.md
@@ -131,23 +176,186 @@ def patiently(action: Callable[[], object], path: Path) -> None:
             time.sleep(0.1)
 
 
+def default_root() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "ake"
+
+
+def built() -> Path:
+    """The release executable of this checkout, built now when it is missing."""
+    binary = REPOSITORY / "target" / "release" / EXECUTABLE
+    if binary.is_file():
+        return binary
+    if shutil.which("cargo") is None:
+        raise failure(
+            "No built executable and no cargo. Install Rust from https://rustup.rs "
+            "and run this again, or pass --binary <built ake>."
+        )
+    print("building: cargo build --release", flush=True)
+    done = subprocess.run(["cargo", "build", "--release"], cwd=REPOSITORY, check=False)
+    if done.returncode != 0 or not binary.is_file():
+        raise failure("cargo build --release failed; its output is above.")
+    return binary
+
+
+def harness_homes(arguments: argparse.Namespace) -> dict[str, Path]:
+    """The home directory of each agent harness to wire."""
+    if arguments.harness == "none":
+        return {}
+    known = {
+        "claude": arguments.claude_home
+        or os.environ.get("CLAUDE_CONFIG_DIR")
+        or Path.home() / ".claude",
+        "codex": arguments.codex_home or os.environ.get("CODEX_HOME") or Path.home() / ".codex",
+        "grok": arguments.grok_home or Path.home() / ".grok",
+    }
+    names = list(known) if arguments.harness == "auto" else arguments.harness.split(",")
+    homes = {}
+    for name in names:
+        if name not in known:
+            raise failure(f"--harness takes auto, none or a list of: {', '.join(known)}.")
+        home = Path(known[name]).resolve()
+        if home.is_dir():
+            homes[name] = home
+        elif arguments.harness != "auto":
+            raise failure(f"{home} does not exist: {name} is not set up on this machine.")
+    return homes
+
+
+def hook_command(harness: str, binary: Path) -> str:
+    """`ake hook` as the shell of each harness runs it: Claude Code through
+    Git Bash, Codex through cmd, Grok through PowerShell."""
+    if harness == "claude":
+        program = binary.as_posix()
+        return f'"{program}" hook' if " " in program else f"{program} hook"
+    program = str(binary)
+    if " " not in program:
+        return f"{program} hook"
+    return f'& "{program}" hook' if harness == "grok" else f'"{program}" hook'
+
+
+def is_ours(handler: object) -> bool:
+    if not isinstance(handler, dict):
+        return False
+    command = str(handler.get("command", ""))
+    program = command.removeprefix("& ").removesuffix(" hook").strip('"')
+    return command.endswith(" hook") and Path(program).stem == "ake"
+
+
+def without_ours(document: dict[str, object]) -> None:
+    """Take this tool's hook entries out of a harness hook document."""
+    hooks = document.get("hooks")
+    if not isinstance(hooks, dict):
+        return
+    for event in list(hooks):
+        groups = hooks[event]
+        if not isinstance(groups, list):
+            continue
+        kept = []
+        for group in groups:
+            handlers = group.get("hooks") if isinstance(group, dict) else None
+            if not isinstance(handlers, list):
+                kept.append(group)
+                continue
+            others = [handler for handler in handlers if not is_ours(handler)]
+            if others:
+                kept.append({**group, "hooks": others})
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
+    if not hooks:
+        del document["hooks"]
+
+
+def read_hooks(file: Path) -> dict[str, object]:
+    if not file.is_file():
+        return {}
+    try:
+        document = json.loads(file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise failure(f"{file} is not valid JSON ({error}); it was left as it is.") from None
+    if not isinstance(document, dict):
+        raise failure(f"{file} does not hold a JSON object; it was left as it is.")
+    return document
+
+
+def write_hooks(file: Path, document: dict[str, object]) -> None:
+    """Replace the file in one step, so a harness never reads half of it."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    partial = file.with_name(file.name + ".partial")
+    partial.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    partial.replace(file)
+
+
+def wire(harness: str, home: Path, binary: Path) -> Path:
+    """Add the hook entries of one harness, replacing those of an earlier run."""
+    name, events = HOOKS[harness]
+    file = home / name
+    if is_link(file):
+        raise failure(f"{file} is a link; its hooks were not changed.")
+    document = read_hooks(file)
+    without_ours(document)
+    hooks = document.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise failure(f"`hooks` in {file} is not an object; it was left as it is.")
+    handler = {"type": "command", "command": hook_command(harness, binary), "timeout": HOOK_SECONDS}
+    for event, matcher in events.items():
+        group: dict[str, object] = {"hooks": [handler]}
+        if matcher is not None:
+            group = {"matcher": matcher, **group}
+        hooks.setdefault(event, []).append(group)
+    write_hooks(file, document)
+    return file
+
+
+def unwire(file: Path) -> None:
+    if not file.is_file() or is_link(file):
+        return
+    document = read_hooks(file)
+    without_ours(document)
+    if document:
+        write_hooks(file, document)
+    else:
+        file.unlink()
+
+
+def place_skill(directory: Path, binary: Path, on_path: bool) -> Path:
+    skill = directory / SKILL
+    if is_link(skill):
+        raise failure(f"{skill} is a link; the Skill is installed as a real directory.")
+    skill.mkdir(parents=True, exist_ok=True)
+    text = (REPOSITORY / "skills" / SKILL / "SKILL.md").read_text(encoding="utf-8")
+    if not on_path:
+        text += f"\n`ake` is not on PATH on this machine: run `{binary.as_posix()}` in its place.\n"
+    (skill / "SKILL.md").write_text(text, encoding="utf-8", newline="\n")
+    return skill / "SKILL.md"
+
+
 def endpoint_of(root: Path) -> str:
     pipe = "ake-" + hashlib.sha256(str(root).encode()).hexdigest()[:16]
     return PIPES + pipe if sys.platform == "win32" else str(root / "broker.sock")
 
 
 def install(arguments: argparse.Namespace) -> int:
-    root = checked_root(arguments.root)
-    source = Path(arguments.binary).resolve()
+    root = checked_root(arguments.root) if arguments.root else default_root()
+    homes = harness_homes(arguments)
+    source = Path(arguments.binary).resolve() if arguments.binary else built()
     if not source.is_file():
         raise failure(f"{source} is not a file. Build it with `cargo build --release`.")
     bin_dir = Path(arguments.bin_dir).resolve() if arguments.bin_dir else root / "bin"
-    binary = bin_dir / source.name
+    binary = bin_dir / EXECUTABLE
     config = bin_dir / "ake.config.json"
     manifest_path = root / "install.json"
     placed: list[str] = []
+    wired: list[str] = []
     if manifest_path.is_file():
-        placed = json.loads(manifest_path.read_text(encoding="utf-8"))["placed"]
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        placed = manifest["placed"]
+        wired = manifest.get("wired", [])
     for directory in (root, bin_dir, root / "model"):
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -158,8 +366,11 @@ def install(arguments: argparse.Namespace) -> int:
     patiently(lambda: shutil.copyfile(source, binary), binary)
     shutil.copymode(source, binary)
 
+    found = shutil.which("ake")
+    on_path = found is not None and Path(found).resolve() == binary.resolve()
     document: dict[str, object] = {
         "schema_version": 1,
+        "command": "ake" if on_path else binary.as_posix(),
         "data_root": str(root / "data"),
         "endpoint": endpoint_of(root),
         "credential_file": str(root / "owner.token"),
@@ -183,16 +394,20 @@ def install(arguments: argparse.Namespace) -> int:
             raise failure(f"store init failed: {text}")
     placed += [str(binary), str(config)]
 
-    if arguments.skill_root:
-        skill = Path(arguments.skill_root).resolve() / SKILL
-        if is_link(skill):
-            raise failure(f"{skill} is a link; the Skill is installed as a real directory.")
-        skill.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(REPOSITORY / "skills" / SKILL / "SKILL.md", skill / "SKILL.md")
-        placed.append(str(skill / "SKILL.md"))
+    # One Skill directory when one is named, else one in each harness.
+    skill_roots = (
+        [Path(arguments.skill_root).resolve()]
+        if arguments.skill_root
+        else [home / "skills" for home in homes.values()]
+    )
+    for skill_root in skill_roots:
+        placed.append(str(place_skill(skill_root, binary, on_path)))
+    for harness, home in homes.items():
+        wired.append(str(wire(harness, home, binary)))
 
     manifest_path.write_text(
-        json.dumps({"placed": sorted(set(placed))}, indent=2) + "\n", encoding="utf-8"
+        json.dumps({"placed": sorted(set(placed)), "wired": sorted(set(wired))}, indent=2) + "\n",
+        encoding="utf-8",
     )
 
     # The installed copy must answer with no configuration given to it.
@@ -211,11 +426,16 @@ def install(arguments: argparse.Namespace) -> int:
     print(f"installed {binary}")
     print(f"store     {root / 'data'}: {check.stdout.splitlines()[0]}")
     print(f"meaning   {document.get('embedding_model', 'off: ranking by words only')}")
-    found = shutil.which("ake")
-    if found is None or Path(found).resolve() != binary:
-        print(f"path      `ake` on PATH is {found}; add {bin_dir} to PATH or call {binary}")
-    else:
+    for file in sorted(set(wired)):
+        print(f"hooks     {file}")
+    if "codex" in homes:
+        print("          Codex runs new hooks only after they are trusted: `/hooks` in Codex")
+    if "grok" in homes:
+        print("          Grok runs hooks only in a trusted folder: `/hooks-trust` in Grok")
+    if on_path:
         print("path      `ake` on PATH is the installed one")
+    else:
+        print(f"path      `ake` on PATH is {found}; agents are told to run {binary.as_posix()}")
     return 0
 
 
@@ -232,13 +452,15 @@ def remove_tree(path: Path) -> None:
 
 
 def uninstall(arguments: argparse.Namespace) -> int:
-    root = checked_root(arguments.root)
+    root = checked_root(arguments.root) if arguments.root else default_root()
     manifest_path = root / "install.json"
     if not manifest_path.is_file():
         raise failure(f"{manifest_path} is missing: nothing here was installed by this tool.")
-    placed = [
-        Path(item) for item in json.loads(manifest_path.read_text(encoding="utf-8"))["placed"]
-    ]
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    placed = [Path(item) for item in manifest["placed"]]
+    for file in manifest.get("wired", []):
+        unwire(Path(file))
+        print(f"unhooked {file}")
     configs = [item for item in placed if item.name == "ake.config.json" and item.is_file()]
     for item in placed:
         if item.stem == "ake" and item.is_file() and configs:
@@ -270,14 +492,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("install")
-    add.add_argument("--root", required=True, help="absolute directory for the store and model")
-    add.add_argument("--binary", required=True, help="the built ake executable")
+    add.add_argument("--root", help="absolute directory for the store and model")
+    add.add_argument("--binary", help="the built ake executable; default: build this checkout")
+    add.add_argument("--harness", default="auto", help="auto, none, or of claude,codex,grok")
+    add.add_argument("--claude-home", help="default: CLAUDE_CONFIG_DIR, else ~/.claude")
+    add.add_argument("--codex-home", help="default: CODEX_HOME, else ~/.codex")
+    add.add_argument("--grok-home", help="default: ~/.grok")
     add.add_argument("--bin-dir", help="where the executable goes; default <root>/bin")
-    add.add_argument("--skill-root", help="directory of agent Skills to place the Skill in")
+    add.add_argument("--skill-root", help="one Skill directory in place of each harness's own")
     add.add_argument("--model", choices=[*TABLES, "none"], default="512")
     add.add_argument("--model-source", help="directory holding the model files; no download")
     remove = commands.add_parser("uninstall")
-    remove.add_argument("--root", required=True)
+    remove.add_argument("--root")
     remove.add_argument("--delete-data", action="store_true")
     arguments = parser.parse_args()
     try:

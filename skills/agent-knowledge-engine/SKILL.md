@@ -69,7 +69,7 @@ the next `--help` already says stays there.
 
    ```
    ake remember ake-engine.storage.group-commit --kind decision \
-     --alias "群組提交" --alias "one fsync per batch" \
+     --alias "group commit" --alias "one fsync per batch" \
      --link depends_on:host.io.fsync-cost <<'EOF'
    # Writes go through one thread that commits in groups
    Every mutation is a job on one writer thread. A group of jobs is one journal
@@ -83,8 +83,8 @@ the next `--help` already says stays there.
    Lead with the conclusion, then how to apply it, then how it was verified.
    One subject per page, complete without the conversation it came from.
 4. Make it findable by people who word it differently:
-   - `--alias` for every other name: the term in the user's language, the
-     abbreviation, the error message it explains.
+   - `--alias` for every other name: the term in the language the user
+     writes in, the abbreviation, the error message it explains.
    - `--kind` is one of `fact`, `procedure`, `decision`, `experience`,
      `failed_approach`, `constraint`, `research`, `concept`.
    - `--link <relation>:<key>` with `depends_on` (recall brings that page
@@ -102,8 +102,19 @@ are refused: describe where a secret lives, never its value.
 When you are about to create a file to hold notes, a report, a summary,
 findings, a plan or a handoff, write pages and give the reader their keys. The
 repository holds what the project ships; knowledge lives in the store, where
-the next agent finds it with one recall. A document the user asked for by name
-is a deliverable and is written where they asked.
+the next agent finds it with one recall. Where hooks are installed, creating
+such a file is refused with the command to use instead. A document the user
+asked for by name is a deliverable: `ake allow <path> --reason "<their
+request>"`, then write it where they asked.
+
+## Work in progress
+
+What the user said, the summary of a compaction and your last reply are kept
+for the directory's repository without you doing anything, and the next
+session there starts with them. `ake resume` prints them. For a handoff that
+needs more than that, `ake handoff` takes a state on standard input: the
+goal, the user's standing instructions, decisions with reasons, what is done,
+what is next. `ake handoff --done` closes the work.
 
 ## Commands
 
@@ -114,6 +125,9 @@ ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --file <pat
 ake get <key>...
 ake index [<key prefix>] [--budget <tokens>]
 ake forget <key> --reason <text>
+ake resume [--budget <tokens>]
+ake handoff [--body <text> | --file <path>] [--done]
+ake allow <path> --reason <text>
 ```
 
 Every command takes `--space <name>`; the default space `main` is the shared

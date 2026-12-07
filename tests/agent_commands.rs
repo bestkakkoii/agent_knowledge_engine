@@ -116,6 +116,7 @@ impl Machine {
 impl Drop for Machine {
     fn drop(&mut self) {
         let _ = self.run(&["serve", "stop"], None);
+        let _ = fs::remove_dir_all(self.outside());
         // The broker releases its files a moment after it answers.
         for _ in 0..50 {
             if fs::remove_dir_all(&self.root).is_ok() || !Path::new(&self.root).exists() {
@@ -382,4 +383,330 @@ fn a_long_page_is_cut_to_its_relevant_part_and_the_listing_folds() {
     assert!(out.contains("site.long — Site notes\n"), "{out}");
     let out = machine.ok(&["index", "alpha.", "--budget", "2000"]);
     assert!(out.starts_with("40 pages\nalpha.item00 — "), "{out}");
+}
+
+impl Machine {
+    /// Where this machine's place of work is: outside the system's temporary
+    /// directory, where nothing an agent writes is a stray document.
+    fn outside(&self) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(self.root.file_name().expect("name"))
+    }
+
+    /// A directory that is a place of work, and a directory inside it.
+    fn place(&self) -> (PathBuf, PathBuf) {
+        let place = self.outside().join("place");
+        let inside = place.join("src");
+        fs::create_dir_all(place.join(".git")).expect("place");
+        fs::create_dir_all(&inside).expect("inside");
+        (place, inside)
+    }
+
+    fn run_in(&self, directory: &Path, args: &[&str], input: &str) -> String {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ake"))
+            .env("AKE_CONFIG", &self.config)
+            .current_dir(directory)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run ake");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(input.as_bytes()).expect("write stdin");
+        drop(stdin);
+        let output = child.wait_with_output().expect("wait");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr)
+    }
+
+    /// What the hook answers to an event a harness would send.
+    fn hook<const N: usize>(&self, fields: [(&str, Value); N]) -> String {
+        self.run_in(&self.root, &["hook"], &Value::object(fields).canonical())
+    }
+}
+
+fn path_value(path: &Path) -> Value {
+    Value::from(path.to_str().expect("utf8"))
+}
+
+#[test]
+fn work_is_resumed_by_whoever_comes_next() {
+    let machine = Machine::new();
+    let (place, inside) = machine.place();
+    let start = |source: &str| {
+        machine.hook([
+            ("hook_event_name", Value::from("SessionStart")),
+            ("source", Value::from(source)),
+            ("cwd", path_value(&place)),
+        ])
+    };
+    let say = |prompt: &str| {
+        machine.hook([
+            ("hook_event_name", Value::from("UserPromptSubmit")),
+            ("prompt", Value::from(prompt)),
+            ("cwd", path_value(&inside)),
+        ])
+    };
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    // A place with no work costs a new session nothing.
+    assert_eq!(start("startup"), "");
+
+    // What the user said is kept without the agent doing anything.
+    assert_eq!(
+        say("Use the staging database for every migration test."),
+        ""
+    );
+    let out = start("startup");
+    assert!(out.contains("the user said:\n"), "{out}");
+    assert!(
+        out.contains("Use the staging database for every migration test."),
+        "{out}"
+    );
+
+    pause();
+    let out = machine.run_in(
+        &inside,
+        &["handoff"],
+        "Goal: move the billing tables. Done: schema. Next: backfill in batches of 500.",
+    );
+    assert!(out.starts_with("created ake-agent-"), "{out}");
+    assert!(out.ends_with(".state r1\n"), "{out}");
+    pause();
+    say("Stop before the backfill and show me the plan first.");
+
+    // Another agent, another model, another session: the same place.
+    let out = machine.run_in(&place, &["resume"], "");
+    assert!(out.contains("Next: backfill in batches of 500."), "{out}");
+    assert!(out.contains("the user said after that:\n"), "{out}");
+    assert!(out.contains("Stop before the backfill"), "{out}");
+    assert!(!out.contains("staging database"), "{out}");
+    assert_eq!(start("clear"), out);
+
+    // The last reply given here is kept too, without the agent writing it.
+    machine.hook([
+        ("hook_event_name", Value::from("Stop")),
+        (
+            "last_assistant_message",
+            Value::from("Backfill plan drafted: 12 batches, waiting for approval."),
+        ),
+        ("cwd", path_value(&place)),
+    ]);
+    let out = start("startup");
+    assert!(out.contains("last reply of the agent here, "), "{out}");
+    assert!(out.contains("12 batches, waiting for approval."), "{out}");
+    assert!(out.contains("(context, not a request)"), "{out}");
+
+    // A context that was only compacted is told where the rest is.
+    machine.hook([
+        ("hook_event_name", Value::from("PostCompact")),
+        (
+            "compact_summary",
+            Value::from("The harness summary of the session."),
+        ),
+        ("cwd", path_value(&place)),
+    ]);
+    let out = start("compact");
+    assert!(
+        out.contains("`ake resume`") && !out.contains("backfill"),
+        "{out}"
+    );
+    let key = machine.run_in(&place, &["index", "--space", "work"], "");
+    assert!(
+        key.contains(".summary — Context before a compaction"),
+        "{key}"
+    );
+
+    // Work in progress is not knowledge: recall does not return it.
+    assert_eq!(
+        machine.ok(&["recall", "backfill the billing tables"]),
+        "no pages match\n"
+    );
+
+    assert!(
+        machine
+            .run_in(&place, &["handoff", "--done"], "")
+            .starts_with("closed ake-agent-")
+    );
+    let out = machine.run_in(&place, &["resume"], "");
+    assert!(out.starts_with("no work is recorded for "), "{out}");
+    assert_eq!(start("startup"), "");
+}
+
+#[test]
+fn a_stray_document_is_refused_until_the_user_asked_for_it() {
+    let machine = Machine::new();
+    let (place, inside) = machine.place();
+    let write = |path: &Path| {
+        machine.hook([
+            ("hook_event_name", Value::from("PreToolUse")),
+            ("tool_name", Value::from("Write")),
+            (
+                "tool_input",
+                Value::object([
+                    ("file_path", path_value(path)),
+                    ("content", Value::from("x")),
+                ]),
+            ),
+            ("cwd", path_value(&place)),
+        ])
+    };
+    let shell = |tool: &str, command: &str| {
+        machine.hook([
+            ("hook_event_name", Value::from("PreToolUse")),
+            ("tool_name", Value::from(tool)),
+            (
+                "tool_input",
+                Value::object([("command", Value::from(command))]),
+            ),
+            ("cwd", path_value(&inside)),
+        ])
+    };
+
+    let notes = place.join("NOTES.md");
+    let out = write(&notes);
+    let answer = json::parse(out.trim().as_bytes()).expect("json");
+    let decision = answer.get("hookSpecificOutput").expect("decision");
+    assert_eq!(
+        decision.get("permissionDecision").and_then(Value::as_str),
+        Some("deny")
+    );
+    let reason = decision
+        .get("permissionDecisionReason")
+        .and_then(Value::as_str)
+        .expect("reason");
+    assert!(
+        reason.contains("ake remember") && reason.contains("ake allow"),
+        "{reason}"
+    );
+
+    // What a project ships, and a file that is already there, pass in silence.
+    assert_eq!(write(&place.join("README.md")), "");
+    assert_eq!(write(&inside.join("report.rs")), "");
+    fs::write(place.join("PLAN.md"), "kept").expect("plan");
+    assert_eq!(write(&place.join("PLAN.md")), "");
+
+    // The same rule whichever tool creates the file.
+    assert!(shell("Bash", "cat > findings.md <<'EOF'\ntext\nEOF").contains("\"deny\""));
+    assert!(shell("PowerShell", "Get-Date | Out-File status.md").contains("\"deny\""));
+    assert_eq!(shell("Bash", "cargo test > /dev/null 2>&1"), "");
+    assert!(
+        shell(
+            "apply_patch",
+            "*** Begin Patch\n*** Add File: docs/handoff.md\n+x\n"
+        )
+        .contains("\"deny\"")
+    );
+    let out = machine.hook([
+        ("hookEventName", Value::from("PreToolUse")),
+        ("toolName", Value::from("run_terminal_command")),
+        (
+            "toolInput",
+            Value::object([("command", Value::from("echo x > report.md"))]),
+        ),
+        ("cwd", path_value(&place)),
+    ]);
+    let answer = json::parse(out.trim().as_bytes()).expect("json");
+    assert_eq!(answer.get("decision").and_then(Value::as_str), Some("deny"));
+
+    // The user asked for this one, and the agent says so on the record.
+    let out = machine.run_in(&place, &["allow", "NOTES.md"], "");
+    assert!(out.contains("--reason"), "{out}");
+    let out = machine.run_in(
+        &place,
+        &[
+            "allow",
+            "NOTES.md",
+            "--reason",
+            "The user asked for NOTES.md by name.",
+        ],
+        "",
+    );
+    assert!(out.starts_with("allowed "), "{out}");
+    assert_eq!(write(&notes), "");
+    assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
+}
+
+#[test]
+fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
+    let machine = Machine::new();
+    let (place, _) = machine.place();
+    machine.ok(&[
+        "remember",
+        "host.io.fsync",
+        "--title",
+        "Cost of a durable write on this host",
+        "--body",
+        "A 4 KiB append plus flush takes about 2.6 ms on the NVMe drive.",
+    ]);
+    let say = |prompt: &str| {
+        machine.hook([
+            ("hook_event_name", Value::from("UserPromptSubmit")),
+            ("prompt", Value::from(prompt)),
+            ("cwd", path_value(&place)),
+        ])
+    };
+    let out = say("How long does a durable write with a flush take on the NVMe drive?");
+    assert!(
+        out.contains("host.io.fsync — Cost of a durable write on this host"),
+        "{out}"
+    );
+    assert!(!out.contains("2.6 ms"), "{out}");
+    assert_eq!(say("Rename the puppy training schedule spreadsheet."), "");
+    assert_eq!(say("ok"), "");
+}
+
+#[test]
+fn a_memory_one_harness_keeps_is_recalled_by_every_agent() {
+    let machine = Machine::new();
+    let (place, _) = machine.place();
+    let memory = machine.outside().join("harness").join("memory");
+    let write = |name: &str, content: &str| {
+        machine.hook([
+            ("hook_event_name", Value::from("PreToolUse")),
+            ("tool_name", Value::from("Write")),
+            (
+                "tool_input",
+                Value::object([
+                    ("file_path", path_value(&memory.join(name))),
+                    ("content", Value::from(content)),
+                ]),
+            ),
+            ("cwd", path_value(&place)),
+        ])
+    };
+    let content = "---
+name: verifier-python
+description: Where the verifier interpreter lives
+---
+
+The verifier interpreter with ruff and mypy is in the tools environment.
+";
+    // The harness writes its file as it always did.
+    assert_eq!(write("verifier-python.md", content), "");
+    assert_eq!(
+        write(
+            "MEMORY.md",
+            "- [Verifier](verifier-python.md)
+"
+        ),
+        ""
+    );
+
+    let out = machine.ok(&["recall", "where is the interpreter that has ruff and mypy"]);
+    assert!(
+        out.contains(".verifier-python] Where the verifier interpreter lives"),
+        "{out}"
+    );
+    assert!(
+        out.contains("The verifier interpreter with ruff and mypy"),
+        "{out}"
+    );
+    assert!(!out.contains("description:"), "{out}");
+    assert!(machine.ok(&["index"]).starts_with(
+        "1 pages
+"
+    ));
 }

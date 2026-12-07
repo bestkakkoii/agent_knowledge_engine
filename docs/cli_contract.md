@@ -18,7 +18,8 @@ There are no automatic cwd/parent-directory/project-marker or home fallbacks.
 
 Configuration includes instance identity, absolute data root, local endpoint,
 authentication source, policy location, size/deadline limits and explicitly
-enabled optional capabilities. Secrets are loaded from a protected credential
+enabled optional capabilities. Optional `command` is how agents on this
+machine run the engine, `ake` by default; messages to agents name it. Secrets are loaded from a protected credential
 file or OS facility; no bearer token/body is required in command arguments.
 Do not echo secret-bearing configuration. `--namespace` selects scope but grants
 nothing. Unknown, duplicate, malformed and incompatible flags are rejected.

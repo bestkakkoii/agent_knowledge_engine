@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,6 +46,53 @@ class installer(unittest.TestCase):
         (data / "link").unlink()
         install.remove_tree(data)
         self.assertFalse(data.exists())
+
+    def test_hooks_are_added_beside_what_a_harness_holds_and_taken_out_alone(self) -> None:
+        home = self.root / "claude"
+        home.mkdir()
+        settings = home / "settings.json"
+        theirs = {"type": "command", "command": "orca hook session-start"}
+        before = {"model": "any", "hooks": {"SessionStart": [{"hooks": [theirs]}]}}
+        settings.write_text(json.dumps(before), encoding="utf-8")
+        binary = self.root / "bin" / "ake.exe"
+
+        install.wire("claude", home, binary)
+        install.wire("claude", home, binary)
+        after = json.loads(settings.read_text(encoding="utf-8"))
+        command = f"{binary.as_posix()} hook"
+        self.assertEqual(after["model"], "any")
+        self.assertEqual(
+            [group["hooks"][0]["command"] for group in after["hooks"]["SessionStart"]],
+            ["orca hook session-start", command],
+        )
+        self.assertEqual(after["hooks"]["PreToolUse"][0]["matcher"], "Write|Bash|PowerShell")
+        self.assertEqual(sorted(after["hooks"]), sorted(install.HOOKS["claude"][1]))
+
+        install.unwire(settings)
+        self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), before)
+
+        # A file this tool created alone goes away with its entries.
+        created = install.wire("grok", home, binary)
+        self.assertEqual(created, home / "hooks" / "ake.json")
+        install.unwire(created)
+        self.assertFalse(created.exists())
+
+    def test_a_hook_file_that_is_not_json_is_left_as_it_is(self) -> None:
+        settings = self.root / "settings.json"
+        settings.write_text("{ // comment", encoding="utf-8")
+        with self.assertRaises(install.failure):
+            install.wire("claude", self.root, self.root / "ake.exe")
+        self.assertEqual(settings.read_text(encoding="utf-8"), "{ // comment")
+
+    def test_each_harness_gets_the_command_its_shell_can_run(self) -> None:
+        spaced = Path("C:/Program Files/ake/ake.exe")
+        self.assertEqual(install.hook_command("claude", spaced), f'"{spaced.as_posix()}" hook')
+        self.assertEqual(install.hook_command("codex", spaced), f'"{spaced}" hook')
+        self.assertEqual(install.hook_command("grok", spaced), f'& "{spaced}" hook')
+        for harness in install.HOOKS:
+            handler = {"command": install.hook_command(harness, spaced)}
+            self.assertTrue(install.is_ours(handler), harness)
+        self.assertFalse(install.is_ours({"command": "orca hook"}))
 
     def test_a_relative_root_is_refused(self) -> None:
         with self.assertRaises(install.failure):

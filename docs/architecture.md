@@ -6,6 +6,8 @@ How `ake` works and why. Numbers quoted here come from
 ## Shape
 
 ```text
+harness ── hooks ── ake hook  what the agent is about to write, what the user
+  │                           said, what a compaction or a turn left behind
 agent ── Skill (when to recall, how to remember)
   │
   └─ ake <command>            one short-lived process per call
@@ -29,6 +31,62 @@ server loaded into each session would add its tool definitions to every turn
 of every agent. A Skill costs its description line until it is needed, and a
 CLI costs nothing until it is run. Output is plain text, not JSON, because the
 reader is a model paying per token; `--json` exists for programs.
+
+## Rules an agent runs into
+
+An agent reads no rule in advance. A harness hook calls `ake hook` with the
+event as JSON, and the engine answers where the agent is:
+
+- **A prompt** is answered with the keys and titles of the pages that may
+  bear on it, one line, and nothing when no page matches. The agent reads a
+  page with `ake get` when a title fits. The store reaches the agent; the
+  agent does not have to remember to ask.
+- **A new file that is a stray document** is refused before it is written:
+  a prose file whose name holds a word such as `notes`, `report`, `summary`,
+  `findings`, `handoff` or `plan`, or a data file named `evidence`,
+  `receipt`, `report`, `findings` or `audit`. The refusal names the command
+  that stores the content instead, which is how the agent learns the rule.
+  The same holds whichever tool creates the file: a write tool, a patch, a
+  shell redirection, `tee`, `Out-File`. Existing files, temporary
+  directories and a harness's own directories are left alone. `ake allow
+  <path> --reason <text>` lets one file through and leaves the reason on
+  record, for a document the user asked for by name.
+- **A file written into a harness's private memory** is let through and also
+  written as a page (`memory.<place>.<name>`), because no other harness
+  reads that directory.
+
+`src/guard.rs` holds the name rules and reads no store, so the check costs a
+process start. A hook that fails lets the agent continue.
+
+## Work that outlives its agent
+
+Agents are compacted, restarted, replaced and switched to other models. What
+is lost then is the work in progress, which is not knowledge and lives in its
+own space, `work`, keyed by the **place**: the nearest directory with a
+`.git` at or above the working directory, whatever the session, harness or
+model. Recall of the shared space never returns it.
+
+Everything is captured by hooks, at no cost to the agent and without its
+cooperation: each prompt of the user word for word (`<place>.said.<time>`),
+the summary a compaction made (`<place>.summary`) and the last reply of each
+turn (`<place>.last`). An agent may also write a state itself with `ake
+handoff`. A session that starts in the place is given what is newer than the
+last thing it would already hold, within a budget, marked as context and not
+as a request; a session that was only compacted or resumed is given one line
+that names `ake resume`. `ake handoff --done` closes the work.
+
+Measured on a real session: an agent told by injected text to update the
+state declined, because the text did not come from the user. Capture that
+depends on the agent obeying a hook does not work; capture by the hook does.
+
+## Machine-bound knowledge
+
+A page may name what exists only on this machine: an absolute path, a drive,
+a port. Such a page is worth keeping, goes stale silently, and means nothing
+elsewhere. The design, not built: the CLI, which runs on the machine the
+page describes, checks the paths of a page it is about to show and marks the
+ones that are gone; pages with machine-bound content stay out of anything
+exported or shared across machines.
 
 ## Storage
 
@@ -157,11 +215,11 @@ meaning alone finds the page for 35% of questions and words for 100%.
 The bar is a clear gain over working without the engine in quality, time,
 tokens and files left on disk, not a perfect match rate. In order:
 
-1. Hooks in each agent harness that redirect stray report files into pages,
-   and a sweep that ingests the ones already on disk. The engine cannot stop
-   another process from writing a file; the Skill only asks.
-2. The same tasks run by different agents with and without the engine,
-   compared on those four measures.
+1. The same tasks run by different agents with and without the engine,
+   compared on those four measures, on a store that already holds a body of
+   knowledge: an empty store shows no difference.
+2. A sweep that turns the stray documents already on disk into pages and
+   removes them, and the check of machine-bound paths described above.
 3. Three layers of knowledge searched in one recall: the caller's role, the
    project, everything. The caller names the layer, branch and kind it wants,
    which it knows before it asks; the engine widens when that holds nothing.

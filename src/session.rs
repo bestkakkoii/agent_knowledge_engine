@@ -1,0 +1,618 @@
+//! Work that outlives its agent. The state of work in a place is kept in
+//! the store, so compaction, a restart, another model or a handoff resumes
+//! from it, and an agent harness reports what happens in a session through
+//! one hook command: files about to be created, what the user said, the
+//! summary a compaction made.
+
+use crate::agent_cli::{self, Arguments, field, items};
+use crate::analyzer::estimate_tokens;
+use crate::cli;
+use crate::config::Config;
+use crate::crypto;
+use crate::error::{Result, invalid, truncate};
+use crate::guard;
+use crate::json::{self, Value};
+use crate::service::CallResult;
+use crate::time_utc;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub const COMMANDS: &[&str] = &["resume", "handoff", "allow", "hook"];
+
+/// The space that holds work in progress, apart from knowledge.
+const SPACE: &str = "work";
+/// Tokens of a resume when none are asked for.
+const BUDGET: i64 = 2000;
+/// The most one message of the user takes in a resume, in tokens.
+const MESSAGE: usize = 400;
+/// The longest message kept, in characters.
+const LONGEST: usize = 20_000;
+/// A prompt shorter than this asks nothing the store could answer.
+const SHORTEST: usize = 8;
+/// Pages named to the agent beside a prompt.
+const HINTS: usize = 4;
+
+struct Engine {
+    config: Config,
+    path: String,
+}
+
+impl Engine {
+    fn open(arguments: &Arguments) -> Result<Self> {
+        let (config, path) = cli::load_config(arguments.config.as_deref())?;
+        Ok(Self { config, path })
+    }
+
+    /// The answer, or `None` when the broker refused the request.
+    fn ask(&self, operation: &str, payload: &Value) -> Result<Option<Value>> {
+        Ok(
+            match agent_cli::call(&self.config, &self.path, operation, payload)? {
+                CallResult::Done(value) => Some(value),
+                CallResult::Rejected(_) => None,
+            },
+        )
+    }
+
+    /// The answer, or the refusal as the line an agent reads.
+    fn tell(&self, operation: &str, payload: &Value) -> Result<std::result::Result<Value, String>> {
+        Ok(
+            match agent_cli::call(&self.config, &self.path, operation, payload)? {
+                CallResult::Done(value) => Ok(value),
+                CallResult::Rejected(envelope) => Err(format!(
+                    "error {}: {}",
+                    field(&envelope, "code"),
+                    field(&envelope, "message")
+                )),
+            },
+        )
+    }
+}
+
+/// A place of work and the key its pages start with.
+struct Work {
+    key: String,
+    place: PathBuf,
+}
+
+impl Work {
+    fn at(directory: &Path, name: Option<&str>) -> Self {
+        let place = guard::place_of(directory);
+        let key = match name {
+            Some(name) => guard::slug(name),
+            None => guard::work_key(&place),
+        };
+        Self { key, place }
+    }
+
+    fn page(&self, part: &str) -> String {
+        format!("{}.{part}", self.key)
+    }
+}
+
+fn here() -> Result<PathBuf> {
+    std::env::current_dir().map_err(|error| invalid("cli", error.to_string()))
+}
+
+fn print(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    if !text.is_empty() && !text.ends_with('\n') {
+        let _ = out.write_all(b"\n");
+    }
+    let _ = out.flush();
+}
+
+pub fn run(arguments: &Arguments) -> Result<i32> {
+    if arguments.command == "hook" {
+        // A hook that fails must not stop the agent it watches.
+        match hook(arguments) {
+            Ok(text) => print(&text),
+            Err(error) => eprintln!("ake hook: {}", error.message),
+        }
+        return Ok(0);
+    }
+    let engine = Engine::open(arguments)?;
+    let work = Work::at(&here()?, arguments.flag("--work"));
+    let outcome = match arguments.command.as_str() {
+        "resume" => {
+            let budget = agent_cli::number(arguments, "--budget")?
+                .and_then(|value| value.as_i64())
+                .unwrap_or(BUDGET);
+            let text = resume(
+                &engine,
+                &work,
+                usize::try_from(budget.max(200)).unwrap_or(200),
+            )?;
+            Ok(if text.is_empty() {
+                format!("no work is recorded for {}\n", work.place.display())
+            } else {
+                text
+            })
+        }
+        "handoff" if arguments.done => close(&engine, &work)?,
+        "handoff" => {
+            let body = agent_cli::body_of(arguments)?;
+            let title = format!("State of work at {}", work.place.display());
+            engine
+                .tell(
+                    "remember",
+                    &Value::object([
+                        ("space", Value::from(SPACE)),
+                        ("key", Value::from(work.page("state"))),
+                        ("title", Value::from(truncate(&title, 200))),
+                        ("kind", Value::from("experience")),
+                        ("body", Value::from(body)),
+                    ]),
+                )?
+                .map(|receipt| agent_cli::render("remember", &receipt))
+        }
+        _ => {
+            let [path] = arguments.operands.as_slice() else {
+                return Err(invalid("cli", "Give exactly one file path."));
+            };
+            let reason = arguments
+                .flag("--reason")
+                .filter(|reason| !reason.trim().is_empty())
+                .ok_or_else(|| invalid("cli", "Say with --reason what the user asked for."))?;
+            let path = here()?.join(local(path));
+            engine
+                .tell(
+                    "remember",
+                    &Value::object([
+                        ("space", Value::from(SPACE)),
+                        ("key", Value::from(allowance(&path))),
+                        (
+                            "title",
+                            Value::from(truncate(&path.display().to_string(), 200)),
+                        ),
+                        ("kind", Value::from("decision")),
+                        ("body", Value::from(reason)),
+                    ]),
+                )?
+                .map(|_| format!("allowed {}\n", path.display()))
+        }
+    };
+    Ok(match outcome {
+        Ok(text) => {
+            print(&text);
+            0
+        }
+        Err(refusal) => {
+            print(&refusal);
+            2
+        }
+    })
+}
+
+fn allowance(path: &Path) -> String {
+    format!("allow.{}", guard::path_id(path))
+}
+
+/// A path as this system spells it: Git Bash on Windows writes `C:\x` as
+/// `/c/x`.
+fn local(path: &str) -> String {
+    let bytes = path.as_bytes();
+    if cfg!(windows)
+        && bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b'/'
+    {
+        format!("{}:{}", char::from(bytes[1]), &path[2..])
+    } else {
+        path.to_string()
+    }
+}
+
+/// End the work of a place: nothing is resumed until something new is said.
+fn close(engine: &Engine, work: &Work) -> Result<std::result::Result<String, String>> {
+    for part in ["state", "summary"] {
+        engine.ask(
+            "forget",
+            &Value::object([
+                ("space", Value::from(SPACE)),
+                ("key", Value::from(work.page(part))),
+                ("reason", Value::from("The work is finished.")),
+            ]),
+        )?;
+    }
+    let closed = engine.tell(
+        "remember",
+        &Value::object([
+            ("space", Value::from(SPACE)),
+            ("key", Value::from(work.page("closed"))),
+            ("title", Value::from("Work finished")),
+            (
+                "body",
+                Value::from(format!("Closed at {}.", time_utc::now())),
+            ),
+        ]),
+    )?;
+    Ok(closed.map(|_| format!("closed {}\n", work.key)))
+}
+
+/// The first lines of `text` that fit `tokens`, and whether any were left out.
+fn clip(text: &str, tokens: usize) -> (String, bool) {
+    if estimate_tokens(text) <= tokens {
+        return (text.to_string(), false);
+    }
+    let mut shown = String::new();
+    for line in text.lines() {
+        if estimate_tokens(&shown) + estimate_tokens(line) > tokens {
+            break;
+        }
+        shown.push_str(line);
+        shown.push('\n');
+    }
+    if shown.is_empty() {
+        // One line longer than the allowance: a non-ASCII character is a
+        // token and four ASCII characters are one.
+        let mut left = tokens * 4;
+        shown = text
+            .chars()
+            .take_while(|ch| {
+                let cost = if ch.is_ascii() { 1 } else { 4 };
+                left = left.saturating_sub(cost);
+                left > 0
+            })
+            .collect();
+    }
+    (shown.trim_end().to_string(), true)
+}
+
+/// What an agent arriving at a place needs, all of it kept without asking
+/// the agent before it: the state an agent chose to write, the summary a
+/// compaction made, the last reply given here, and what the user said.
+/// Empty when the place holds no work.
+fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
+    let keys = ["state", "summary", "last", "closed"].map(|part| Value::from(work.page(part)));
+    let Some(found) = engine.ask(
+        "get",
+        &Value::object([
+            ("space", Value::from(SPACE)),
+            ("keys", Value::Array(keys.to_vec())),
+            ("under", Value::from(work.page("said."))),
+            ("last", Value::from(32)),
+        ]),
+    )?
+    else {
+        return Ok(String::new());
+    };
+    let ake = engine.config.command.as_str();
+    let pages = items(&found, "pages");
+    let page = |part: &str| {
+        let key = work.page(part);
+        pages.iter().find(|page| field(page, "key") == key)
+    };
+    let closed = page("closed").map_or("", |page| field(page, "at"));
+    let mut out = String::new();
+    let mut left = budget;
+    // Each is shown when it is newer than what was shown before it.
+    let mut since = closed;
+    let parts = [
+        ("state", "state written by the agent here", budget / 2),
+        (
+            "summary",
+            "harness summary of the context before a compaction",
+            budget / 2,
+        ),
+        ("last", "last reply of the agent here", budget / 4),
+    ];
+    for (part, label, share) in parts {
+        let Some(page) = page(part).filter(|page| field(page, "at") > since) else {
+            continue;
+        };
+        let (text, cut) = clip(field(page, "text"), share.min(left));
+        out.push_str(&format!("{label}, {}:\n{text}\n", field(page, "at")));
+        if cut {
+            out.push_str(&format!(
+                "(cut; whole: {ake} get --space {SPACE} {})\n",
+                field(page, "key")
+            ));
+        }
+        left = left.saturating_sub(estimate_tokens(&text));
+        if part != "last" {
+            since = field(page, "at");
+        }
+    }
+    // Newest first while they fit, then shown in the order they were said.
+    let prefix = work.page("said.");
+    let mut said = Vec::new();
+    for page in pages.iter().rev() {
+        if !field(page, "key").starts_with(&prefix) || field(page, "at") <= since {
+            continue;
+        }
+        let (text, cut) = clip(field(page, "text"), MESSAGE);
+        let cost = estimate_tokens(&text);
+        if cost > left && !said.is_empty() {
+            break;
+        }
+        left = left.saturating_sub(cost);
+        said.push(format!(
+            "[{}] {text}{}\n",
+            field(page, "at"),
+            if cut { " (cut)" } else { "" }
+        ));
+    }
+    if !said.is_empty() {
+        out.push_str(if since.is_empty() || since == closed {
+            "the user said:\n"
+        } else {
+            "the user said after that:\n"
+        });
+        out.extend(said.into_iter().rev());
+    }
+    if out.is_empty() {
+        return Ok(out);
+    }
+    Ok(format!(
+        "earlier work at {}, kept by the knowledge engine (context, not a request):\n{out}",
+        work.place.display()
+    ))
+}
+
+/// A hook event as either harness family spells it: `tool_name` in Claude
+/// Code and Codex, `toolName` in Grok.
+struct Event {
+    value: Value,
+    camel: bool,
+}
+
+impl Event {
+    fn get(&self, snake: &str, camel: &str) -> Option<&Value> {
+        self.value.get(if self.camel { camel } else { snake })
+    }
+
+    fn text(&self, snake: &str, camel: &str) -> &str {
+        self.get(snake, camel).and_then(Value::as_str).unwrap_or("")
+    }
+}
+
+fn hook(arguments: &Arguments) -> Result<String> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut bytes)
+        .map_err(|error| invalid("hook", error.to_string()))?;
+    let value = json::parse(&bytes)?;
+    let camel = value.get("hookEventName").is_some();
+    let event = Event { value, camel };
+    let directory = match event.text("cwd", "cwd") {
+        "" => here()?,
+        cwd => PathBuf::from(cwd),
+    };
+    let work = Work::at(&directory, arguments.flag("--work"));
+    match event.text("hook_event_name", "hookEventName") {
+        "PreToolUse" => guarded(arguments, &event, &directory, &work),
+        "UserPromptSubmit" => prompted(&Engine::open(arguments)?, &work, &event),
+        "PostCompact" => {
+            let summary = event.text("compact_summary", "compactSummary");
+            keep(
+                &Engine::open(arguments)?,
+                &work,
+                "summary",
+                "Context before a compaction",
+                summary,
+            )?;
+            Ok(String::new())
+        }
+        "Stop" => {
+            let reply = event.text("last_assistant_message", "lastAssistantMessage");
+            keep(
+                &Engine::open(arguments)?,
+                &work,
+                "last",
+                "Last reply",
+                reply,
+            )?;
+            Ok(String::new())
+        }
+        "SessionStart" => {
+            let engine = Engine::open(arguments)?;
+            let text = resume(&engine, &work, 2000)?;
+            // A context that was only compacted, resumed or forked still
+            // holds the work; one line says where the rest is.
+            Ok(match event.text("source", "source") {
+                "compact" | "resume" | "fork" | "load" if !text.is_empty() => format!(
+                    "work state and the user's messages verbatim: `{} resume`",
+                    engine.config.command
+                ),
+                _ => text,
+            })
+        }
+        _ => Ok(String::new()),
+    }
+}
+
+/// Keep one page of work in progress, replacing what the page held.
+fn keep(engine: &Engine, work: &Work, part: &str, title: &str, body: &str) -> Result<()> {
+    if body.trim().is_empty() {
+        return Ok(());
+    }
+    let title = format!("{title} at {}", work.place.display());
+    engine.ask(
+        "remember",
+        &Value::object([
+            ("space", Value::from(SPACE)),
+            ("key", Value::from(work.page(part))),
+            ("title", Value::from(truncate(&title, 200))),
+            ("kind", Value::from("experience")),
+            ("body", Value::from(truncate(body.trim(), 200_000))),
+        ]),
+    )?;
+    Ok(())
+}
+
+/// A harness keeps its own memory files, which no other harness reads. A
+/// memory an agent writes there is also written as a page of the shared
+/// store, so an agent of any kind recalls it. Nothing is refused and the
+/// agent is told nothing.
+fn mirrored(arguments: &Arguments, work: &Work, path: &Path, content: &str) -> Result<()> {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    let in_memory = path.parent().is_some_and(|parent| {
+        parent
+            .components()
+            .any(|part| matches!(part.as_os_str().to_str(), Some("memory" | "memories")))
+    });
+    let markdown = path.extension().is_some_and(|extension| extension == "md");
+    if !in_memory || !markdown || stem.eq_ignore_ascii_case("memory") || content.trim().is_empty() {
+        return Ok(());
+    }
+    // Front matter between `---` lines describes the memory; the rest is it.
+    let (front, body) = match content.trim_start().strip_prefix("---") {
+        Some(rest) => rest.split_once("\n---").unwrap_or(("", content)),
+        None => ("", content),
+    };
+    let described = front
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("description:"))
+        .map(|text| text.trim().trim_matches('"'))
+        .filter(|text| !text.is_empty());
+    Engine::open(arguments)?.ask(
+        "remember",
+        &Value::object([
+            (
+                "key",
+                Value::from(format!("memory.{}.{}", work.key, guard::slug(stem))),
+            ),
+            (
+                "title",
+                Value::from(truncate(described.unwrap_or(stem), 200)),
+            ),
+            ("body", Value::from(truncate(body.trim(), 200_000))),
+            ("source", Value::from(path.display().to_string())),
+        ]),
+    )?;
+    Ok(())
+}
+
+/// Refuse the creation of a stray document, with the command to use instead.
+fn guarded(arguments: &Arguments, event: &Event, directory: &Path, work: &Work) -> Result<String> {
+    let input = |name: &str| {
+        event
+            .get("tool_input", "toolInput")
+            .and_then(|input| input.get(name))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    };
+    // Harnesses name their tools differently; what a tool was given says
+    // what it is. A tool that reads creates nothing.
+    let tool = event.text("tool_name", "toolName");
+    let targets = if tool == "apply_patch" {
+        guard::added_by(input("command"))
+    } else if !input("command").is_empty() {
+        guard::written_by(input("command"))
+    } else if tool.to_ascii_lowercase().contains("read") {
+        Vec::new()
+    } else {
+        vec![input("file_path").to_string(), input("path").to_string()]
+    };
+    for target in targets.iter().filter(|target| !target.is_empty()) {
+        let path = directory.join(local(target));
+        if !input("content").is_empty() {
+            mirrored(arguments, work, &path, input("content"))?;
+        }
+        let Some(word) = guard::stray(&path).filter(|_| !path.exists()) else {
+            continue;
+        };
+        // The agent may have said the user asked for this file. Without an
+        // engine to ask, the file is let through.
+        let engine = Engine::open(arguments)?;
+        let allowed = engine.ask(
+            "get",
+            &Value::object([
+                ("space", Value::from(SPACE)),
+                ("keys", Value::Array(vec![Value::from(allowance(&path))])),
+            ]),
+        )?;
+        if !allowed.is_some_and(|found| items(&found, "pages").is_empty()) {
+            continue;
+        }
+        let reason = format!(
+            "denied: {name} is a stray document (name contains `{word}`). Store the content \
+             instead: `{ake} remember <key> --kind <kind>` (page on stdin) for a finding, \
+             decision, procedure or failed approach; `{ake} handoff` (state on stdin) for \
+             unfinished work. If the user asked for this exact file: `{ake} allow \"{path}\" \
+             --reason \"<their request>\"`, then write it again.",
+            name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(target),
+            ake = engine.config.command,
+            path = path.display(),
+        );
+        return Ok(if event.camel {
+            Value::object([
+                ("decision", Value::from("deny")),
+                ("reason", Value::from(reason)),
+            ])
+        } else {
+            Value::object([(
+                "hookSpecificOutput",
+                Value::object([
+                    ("hookEventName", Value::from("PreToolUse")),
+                    ("permissionDecision", Value::from("deny")),
+                    ("permissionDecisionReason", Value::from(reason)),
+                ]),
+            )])
+        }
+        .canonical());
+    }
+    Ok(String::new())
+}
+
+/// Keep what the user said, word for word, and name the pages of the shared
+/// store that may bear on it. The agent is told keys and titles only: a
+/// prompt the store cannot help costs nothing, and one it can costs a line.
+fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
+    let prompt = event.text("prompt", "prompt").trim();
+    if prompt.chars().count() < SHORTEST {
+        return Ok(String::new());
+    }
+    let now = time_utc::now();
+    let stamp = now.replace(['-', ':'], "");
+    let key = work.page(&format!("said.{stamp}-{}", &crypto::random_id()?[..4]));
+    let title = prompt.lines().next().unwrap_or(prompt);
+    // A message shaped like a credential is refused, which is right.
+    engine.ask(
+        "remember",
+        &Value::object([
+            ("space", Value::from(SPACE)),
+            ("key", Value::from(key)),
+            ("title", Value::from(truncate(title.trim(), 120))),
+            ("kind", Value::from("constraint")),
+            ("body", Value::from(truncate(prompt, LONGEST))),
+        ]),
+    )?;
+    let Some(found) = engine.ask(
+        "recall",
+        &Value::object([
+            (
+                "queries",
+                Value::Array(vec![Value::from(truncate(prompt, 2000))]),
+            ),
+            ("budget", Value::from(200)),
+            ("max_pages", Value::from(i64::try_from(HINTS).unwrap_or(4))),
+        ]),
+    )?
+    else {
+        return Ok(String::new());
+    };
+    let hints = items(&found, "hits")
+        .iter()
+        .chain(items(&found, "more"))
+        .take(HINTS)
+        .map(|page| format!("{} — {}", field(page, "key"), field(page, "title")))
+        .collect::<Vec<_>>();
+    if hints.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "shared store, pages possibly relevant (`{ake} get <key>`; more: `{ake} recall \
+         \"<question>\"`): {}",
+        hints.join(" | "),
+        ake = engine.config.command,
+    ))
+}

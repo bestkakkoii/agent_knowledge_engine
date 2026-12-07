@@ -623,6 +623,7 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
             "updated",
             Value::from(page.field("created_at").get(..10).unwrap_or("")),
         ),
+        ("at", Value::from(page.field("created_at"))),
         ("text", Value::from(text)),
         ("truncated", Value::Bool(shown < body_tokens)),
         (
@@ -634,45 +635,55 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
     ]))
 }
 
-/// Full pages by key.
+/// Full pages by key, and the last pages in key order under a prefix: a
+/// log whose keys end in the time is read from its newest end.
 pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
-    json::reject_unknown(payload, &["space", "keys"], "get")?;
+    json::reject_unknown(payload, &["space", "keys", "under", "last"], "get")?;
     let space = space_of(payload)?;
     let keys = text_list(payload, "keys", "get")?;
-    if keys.is_empty() || keys.len() > 32 {
+    let under = payload.get("under").and_then(Value::as_str);
+    if (keys.is_empty() && under.is_none()) || keys.len() > 32 {
         return Err(invalid("get", "Give 1 to 32 page keys."));
     }
+    let last = count_field(payload, "last", 10, 1, 32)?;
     let view = service.store.snapshot();
     let mut pages = Vec::new();
     let mut absent = Vec::new();
     if let Some(namespace_id) = namespace_of(&view, &space)? {
         authorize(&view, session, &namespace_id, "read")?;
-        for key in &keys {
-            let found = match view.catalog_entry(&namespace_id, key)? {
-                Some(entry) => match entry.get("id").and_then(Value::as_str) {
-                    Some(record_id) => load_page(&view, &namespace_id, record_id)?,
-                    None => None,
-                },
+        let whole = |entry: Option<Value>| -> Result<Option<Value>> {
+            let found = match entry.as_ref().and_then(|entry| entry.get("id")?.as_str()) {
+                Some(record_id) => load_page(&view, &namespace_id, record_id)?,
                 None => None,
             };
-            match found {
-                Some(page) => {
-                    let body = page.field("body").to_string();
-                    let mut shown = card(&view, &namespace_id, &page, body)?;
-                    if let Value::Object(fields) = &mut shown {
-                        fields.push((
-                            "aliases".to_string(),
-                            Value::Array(
-                                aliases_of(&page.document)
-                                    .into_iter()
-                                    .map(Value::from)
-                                    .collect(),
-                            ),
-                        ));
-                    }
-                    pages.push(shown);
-                }
+            let Some(page) = found else {
+                return Ok(None);
+            };
+            let body = page.field("body").to_string();
+            let mut shown = card(&view, &namespace_id, &page, body)?;
+            if let Value::Object(fields) = &mut shown {
+                fields.push((
+                    "aliases".to_string(),
+                    Value::Array(
+                        aliases_of(&page.document)
+                            .into_iter()
+                            .map(Value::from)
+                            .collect(),
+                    ),
+                ));
+            }
+            Ok(Some(shown))
+        };
+        for key in &keys {
+            match whole(view.catalog_entry(&namespace_id, key)?)? {
+                Some(shown) => pages.push(shown),
                 None => absent.push(Value::from(key.as_str())),
+            }
+        }
+        if let Some(under) = under {
+            let mut entries = view.catalog(&namespace_id, under, usize::MAX)?;
+            for (_, entry) in entries.split_off(entries.len().saturating_sub(last)) {
+                pages.extend(whole(Some(entry))?);
             }
         }
     } else {
