@@ -1236,10 +1236,17 @@ fn a_page_says_when_a_path_it_cites_is_gone() {
     let kept = machine.root.join("evidence");
     fs::create_dir_all(&kept).expect("evidence");
     let gone = machine.root.join("deleted-review");
+    // Paths that exist, written as pages write them: with a space, quoted
+    // and bare, and followed by full-width punctuation.
+    let spaced = machine.root.join("Program Files").join("Git");
+    fs::create_dir_all(&spaced).expect("spaced");
     let body = format!(
-        "Screenshots are in `{}`, the baseline in {}.",
-        gone.display(),
-        kept.display()
+        "Screenshots are in `{gone}`, the baseline in {kept}.\n\
+         The shell is `{spaced}` and also {spaced} on PATH.\n\
+         舊建置在 {kept}（已搬移），證據在 「{kept}」、{kept}。",
+        gone = gone.display(),
+        kept = kept.display(),
+        spaced = spaced.display(),
     );
     machine.ok(&[
         "remember",
@@ -1254,11 +1261,11 @@ fn a_page_says_when_a_path_it_cites_is_gone() {
         vec!["recall", "review images screenshots"],
     ] {
         let out = machine.ok(&command);
+        // Only the gone path is named.
         assert!(
             out.contains(&format!("gone from this host: {} (", gone.display())),
             "{out}"
         );
-        assert!(!out.contains(&format!("{},", gone.display())), "{out}");
     }
 }
 

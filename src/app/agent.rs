@@ -1626,37 +1626,113 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
 /// The paths of this host that shown text names and that are gone: a page
 /// that cites a folder someone deleted says so where it is read. Only
 /// drive paths (`C:/x`, `C:\x`) are looked at, on Windows, and a few per
-/// page.
+/// page. A path may hold spaces, so a path is gone only when no reading of
+/// it exists: its first word, or it with each of the words that follow up
+/// to a quote, a bracket or punctuation that ends it. The first word is
+/// named.
 fn missing_paths(text: &str) -> Vec<String> {
     const MOST: usize = 8;
+    const WORDS: usize = 6;
     if !cfg!(windows) {
         return Vec::new();
     }
-    let mut checked = Vec::new();
+    // What ends a path, in ASCII and full-width text.
+    let ends = |ch: char| {
+        matches!(
+            ch,
+            '\n' | '\r'
+                | '\t'
+                | '`'
+                | '"'
+                | '\''
+                | '('
+                | ')'
+                | '<'
+                | '>'
+                | '['
+                | ']'
+                | ','
+                | ';'
+                | '|'
+                | '*'
+                | '?'
+        ) || matches!(
+            ch,
+            '（' | '）'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | '〈'
+                | '〉'
+                | '、'
+                | '，'
+                | '。'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+        )
+    };
+    // What a sentence may put after a path.
+    let trim = |path: &str| path.trim_end_matches(['.', ':', '!', ' ']).to_string();
+    let chars = text.char_indices().collect::<Vec<_>>();
+    let mut checked: Vec<String> = Vec::new();
     let mut missing = Vec::new();
-    for word in text.split(|ch: char| {
-        ch.is_whitespace()
-            || matches!(
-                ch,
-                '`' | '"' | '\'' | '(' | ')' | '<' | '>' | '[' | ']' | ',' | ';'
-            )
-    }) {
-        let path = word.trim_end_matches(['.', ':', '!', '?', '。', '，']);
-        let bytes = path.as_bytes();
-        let drive = bytes.len() > 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'/' | b'\\');
-        if !drive || path.contains(['*', '?', '{', '|']) || checked.iter().any(|seen| seen == path)
-        {
+    for (position, &(at, ch)) in chars.iter().enumerate() {
+        let starts = ch.is_ascii_alphabetic()
+            && chars
+                .get(position + 1)
+                .is_some_and(|(_, next)| *next == ':')
+            && chars
+                .get(position + 2)
+                .is_some_and(|(_, next)| matches!(next, '/' | '\\'))
+            && chars
+                .get(position + 3)
+                .is_some_and(|(_, next)| !next.is_whitespace() && !ends(*next))
+            && (position == 0 || !chars[position - 1].1.is_alphanumeric());
+        if !starts {
+            continue;
+        }
+        let rest = &text[at..];
+        let span = rest.find(ends).map_or(rest, |end| &rest[..end]);
+        // Each reading: up to the end of its first word, its second, ...
+        let mut readings = Vec::new();
+        let mut words = 0;
+        for (index, piece) in span.char_indices() {
+            if piece == ' ' && index > 0 && !span[..index].ends_with(' ') {
+                readings.push(trim(&span[..index]));
+                words += 1;
+                if words == WORDS {
+                    break;
+                }
+            }
+        }
+        if words < WORDS {
+            readings.push(trim(span));
+        }
+        readings.retain(|reading| reading.len() > 3);
+        readings.dedup();
+        let Some(first) = readings.first().cloned() else {
+            continue;
+        };
+        if checked.contains(&first) {
             continue;
         }
         if checked.len() == MOST {
             break;
         }
-        checked.push(path.to_string());
-        if !Path::new(path).exists() {
-            missing.push(path.to_string());
+        checked.push(first.clone());
+        if !readings.iter().any(|reading| Path::new(reading).exists()) {
+            missing.push(first);
         }
     }
     missing

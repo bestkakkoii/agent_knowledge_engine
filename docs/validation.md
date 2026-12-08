@@ -62,7 +62,9 @@ ends stored as LF; a session pointed to a page once, never to a page of
 another repository agents work in, and not pointed anywhere by the envelope
 of agent mail; an identifier found by its words with a model configured; a
 state written before a compaction marked older than its summary; a path a
-page cites that is gone named under the page by `get` and `recall`.
+page cites that is gone named under the page by `get` and `recall`, and one
+that is there not named when it holds a space, quoted or bare, or is
+followed by full-width punctuation.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command
@@ -280,5 +282,5 @@ fixed and leaves this table.
 | Work is keyed by place: two agents working in one directory at once share one record of it. | Orca gives each agent a worktree of its own. | `src/session.rs` |
 | Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | Harness limits. | `src/session.rs` `hook` |
 | Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. | The prompt is then kept once; whether Grok runs the tool-call hook twice there is not observed. | `tools/install.py` |
-| A page is checked for the paths it cites only on Windows, for drive paths, eight per page, and only in the text shown. | The pages in use cite Windows drive paths; checking more costs a file lookup each. | `src/app/agent.rs` `missing_paths` |
+| A page is checked for the paths it cites only on Windows, for drive paths, eight per page, and only in the text shown. A path is read up to a quote, a bracket or punctuation, ASCII or full-width, and counts as there when any reading of it up to six words exists. A gone path that holds a space is named by its first word. UNC paths, relative paths and paths written with `~` or a variable are not checked. | The pages in use cite Windows drive paths. Each reading checked costs a file lookup, and a path is reported only when no reading exists, so a path that is there is never named. | `src/app/agent.rs` `missing_paths` |
 | The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | The installer never edits PATH; a host that wants `ake` there names the directory. | `tools/install.py` |
