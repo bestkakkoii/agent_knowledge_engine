@@ -738,6 +738,14 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(write(&ours.join("docs").join("console-layout.md")), "");
     assert!(write(&ours.join("docs").join("package.md")).contains("\"deny\""));
 
+    // A file that is there already is left alone: the rule is for new ones.
+    let kept = ours.join("findings.md");
+    fs::write(&kept, "kept").expect("existing file");
+    let edited = write(&kept);
+    fs::remove_file(&kept).expect("remove");
+    assert_eq!(edited, "");
+    assert!(write(&kept).contains("\"deny\""));
+
     // The same rule whichever tool creates the file.
     assert!(shell("Bash", "cat > findings.md <<'EOF'\ntext\nEOF").contains("\"deny\""));
     assert!(shell("PowerShell", "Get-Date | Out-File status.md").contains("\"deny\""));
