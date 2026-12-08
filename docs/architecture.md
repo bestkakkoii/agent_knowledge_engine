@@ -89,8 +89,8 @@ model. Recall of the shared space never returns it.
 
 Everything is captured by hooks, at no cost to the agent and without its
 cooperation: each prompt of the user word for word (`<place>.said.<time>`),
-the summary a compaction made (`<place>.summary`) and the last reply of each
-turn (`<place>.last`). An agent may also write a state itself with `ake
+the summary a compaction made (`<place>.summary`) and the reply that ends each
+turn (`<place>.reply.<time>`; a place written before keeps one `<place>.last`). An agent may also write a state itself with `ake
 handoff`. A session that starts in the place is given these within a budget,
 marked as context and not as a request; a session that was only compacted or
 resumed is given one line that names `ake resume`. `ake handoff --done`

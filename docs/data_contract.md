@@ -288,7 +288,8 @@ format requires a future validated streaming/container version, not partial succ
 
 Import validates the complete document in staging, authenticates destination
 rights, maps into an explicitly chosen fresh namespace, checks every digest and
-graph edge, and commits one visible transaction. Source namespace IDs are data,
+graph edge, and commits one visible transaction. Revisions are written parent
+first, whatever order the bundle lists them in. Source namespace IDs are data,
 not authority. Reusing an ID with different bytes is corruption/conflict. Existing
 namespace merges require a separate reviewed conflict policy; the first runtime
 supports fresh-destination import only. Do not import prototype JSONL as v1.

@@ -342,9 +342,28 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
     };
     let ake = engine.config.command.as_str();
     let pages = items(&found, "pages");
+    let replies = engine.ask(
+        "get",
+        &Value::object([
+            ("space", Value::from(SPACE)),
+            ("under", Value::from(work.page("reply."))),
+            ("last", Value::from(1)),
+        ]),
+    )?;
+    let reply = replies
+        .as_ref()
+        .and_then(|found| items(found, "pages").last());
     let page = |part: &str| {
         let key = work.page(part);
-        pages.iter().find(|page| field(page, "key") == key)
+        let kept = pages.iter().find(|page| field(page, "key") == key);
+        if part != "last" {
+            return kept;
+        }
+        // The newest reply, or the page replies were all written to before.
+        [kept, reply]
+            .into_iter()
+            .flatten()
+            .max_by(|left, right| field(left, "at").cmp(field(right, "at")))
     };
     let closed = page("closed").map_or("", |page| field(page, "at"));
     let summarized = page("summary").map_or("", |page| field(page, "at"));
@@ -595,8 +614,12 @@ fn answer(
             Ok(String::new())
         }
         "stop" => {
+            // Each reply is a page of its own, so it expires whole with
+            // the rest of the work, as a page revised at every reply cannot.
             let reply = event.text("last_assistant_message", "lastAssistantMessage");
-            keep(&Engine::open(arguments)?, work, "last", "Last reply", reply)?;
+            let stamp = time_utc::now().replace(['-', ':'], "");
+            let part = format!("reply.{stamp}-{}", &crypto::random_id()?[..4]);
+            keep(&Engine::open(arguments)?, work, &part, "Last reply", reply)?;
             Ok(String::new())
         }
         "sessionstart" => {

@@ -1972,9 +1972,8 @@ pub fn lint(service: &Service, session: &Session, payload: &Value) -> Result<Val
 /// the 32 least-visited jobs.
 ///
 /// With `expire_days`, the run also removes what a space of work state no
-/// longer needs: a page not changed for that many days, with its history,
-/// unless it is a decision, and the revisions of other pages older than
-/// that. Space `main`, which
+/// longer needs: a page not changed for that many days, with its whole
+/// history, unless it is a decision. Space `main`, which
 /// holds knowledge, is refused.
 pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
     json::reject_unknown(
@@ -2104,14 +2103,15 @@ type Cited = Vec<(String, Vec<String>)>;
 
 /// What an expiry removes from one namespace, chosen on a snapshot so the
 /// write that removes it is short: every record whose head changed before
-/// the cutoff, with its revisions and their evidence, except a decision; the
-/// older revisions of the records kept; the receipts older than the cutoff.
-/// At most `MOST` records are chosen; `more` says another run has work.
+/// the cutoff, except a decision, with all its revisions, so each chain left
+/// is whole; the evidence no remaining revision cites; the receipts older
+/// than the cutoff. At most `MOST` records; `more` says another run has work.
 struct Expiry {
     /// (record, head seen, revisions with the evidence each cites)
     gone: Vec<(String, String, Cited)>,
-    /// (record, head seen, older revisions, evidence they alone cite)
-    pruned: Vec<(String, String, Vec<String>, BTreeSet<String>)>,
+    /// For each evidence a gone record cites, every record citing it in any
+    /// revision: the index holds only what heads cite.
+    citers: HashMap<String, BTreeSet<String>>,
     receipts: Vec<[String; 3]>,
     more: bool,
 }
@@ -2125,10 +2125,11 @@ fn choose(view: &dyn Reader, namespace_id: &str, cutoff: &str) -> Result<Expiry>
             .unwrap_or("")
             .to_string()
     };
-    // Every revision of the namespace by record: (id, time, evidence).
-    let mut revisions: HashMap<String, Vec<(String, String, Vec<String>)>> = HashMap::new();
+    let mut revisions: HashMap<String, Cited> = HashMap::new();
+    let mut citers: HashMap<String, BTreeSet<String>> = HashMap::new();
     for row in view.scan(&REVISIONS, &[namespace_id])? {
         let document = json::parse(row.str("document_json")?.as_bytes())?;
+        let record_id = row.text("record_id")?;
         let cited = document
             .get("citations")
             .and_then(Value::as_array)
@@ -2136,53 +2137,48 @@ fn choose(view: &dyn Reader, namespace_id: &str, cutoff: &str) -> Result<Expiry>
             .iter()
             .filter_map(|item| item.get("evidence_id").and_then(Value::as_str))
             .map(str::to_string)
-            .collect();
-        revisions.entry(row.text("record_id")?).or_default().push((
-            row.text("revision_id")?,
-            at(&document),
-            cited,
-        ));
+            .collect::<Vec<_>>();
+        for evidence_id in &cited {
+            citers
+                .entry(evidence_id.clone())
+                .or_default()
+                .insert(record_id.clone());
+        }
+        revisions
+            .entry(record_id)
+            .or_default()
+            .push((row.text("revision_id")?, cited));
     }
     let mut expiry = Expiry {
         gone: Vec::new(),
-        pruned: Vec::new(),
+        citers: HashMap::new(),
         receipts: Vec::new(),
         more: false,
     };
     for row in view.scan(&RECORDS, &[namespace_id])? {
-        let record_id = row.text("record_id")?;
-        let head = row.text("head_revision_id")?;
         let document = json::parse(row.str("document_json")?.as_bytes())?;
-        let history = revisions.remove(&record_id).unwrap_or_default();
         // A decision, such as an allowance the guard reads, holds until an
-        // agent takes it back; only its older revisions go.
+        // agent takes it back.
         let decided = document.get("kind").and_then(Value::as_str) == Some("decision");
-        if !decided && at(&document).as_str() < cutoff {
-            if expiry.gone.len() == MOST {
-                expiry.more = true;
-                break;
+        if decided || at(&document).as_str() >= cutoff {
+            continue;
+        }
+        if expiry.gone.len() == MOST {
+            expiry.more = true;
+            break;
+        }
+        let record_id = row.text("record_id")?;
+        let history = revisions.remove(&record_id).unwrap_or_default();
+        for (_, ids) in &history {
+            for evidence_id in ids {
+                if let Some(records) = citers.get(evidence_id) {
+                    expiry.citers.insert(evidence_id.clone(), records.clone());
+                }
             }
-            let history = history.into_iter().map(|(id, _, ids)| (id, ids)).collect();
-            expiry.gone.push((record_id, head, history));
-            continue;
         }
-        // A kept record keeps its head and what the newer revisions cite.
-        let (old, kept): (Vec<_>, Vec<_>) = history
-            .into_iter()
-            .partition(|(revision_id, time, _)| *revision_id != head && time.as_str() < cutoff);
-        if old.is_empty() {
-            continue;
-        }
-        let needed = kept
-            .iter()
-            .flat_map(|(_, _, ids)| ids.iter().cloned())
-            .collect::<BTreeSet<_>>();
-        let sources = old
-            .iter()
-            .flat_map(|(_, _, ids)| ids.iter().filter(|id| !needed.contains(*id)).cloned())
-            .collect();
-        let old = old.into_iter().map(|(id, _, _)| id).collect();
-        expiry.pruned.push((record_id, head, old, sources));
+        expiry
+            .gone
+            .push((record_id, row.text("head_revision_id")?, history));
     }
     for row in view.scan(&IDEMPOTENCY, &[namespace_id])? {
         if row.str("created_at")? < cutoff {
@@ -2196,32 +2192,14 @@ fn choose(view: &dyn Reader, namespace_id: &str, cutoff: &str) -> Result<Expiry>
 }
 
 /// Remove what `choose` found. A record whose head changed since is left
-/// for the next run, since what it cites may have changed with it.
+/// for the next run, and evidence goes only when every record that cited it
+/// went and nothing has cited it since.
 fn expire(
     txn: &mut WriteTxn<'_>,
     namespace_id: &str,
     cutoff: &str,
     expiry: &Expiry,
 ) -> Result<Value> {
-    let (mut records, mut pruned, mut evidence, mut receipts) = (0_i64, 0_i64, 0_i64, 0_i64);
-    // Drop the citation of `evidence_id` by `record_id`, and the evidence
-    // once nothing cites it.
-    let uncite = |txn: &mut WriteTxn<'_>, evidence_id: &str, record_id: &str| -> Result<bool> {
-        txn.delete(&CITATIONS, &[namespace_id, evidence_id, record_id])?;
-        if txn
-            .scan_limit(&CITATIONS, &[namespace_id, evidence_id], 1)?
-            .is_empty()
-        {
-            txn.delete(&EVIDENCE, &[namespace_id, evidence_id])?;
-            return Ok(true);
-        }
-        Ok(false)
-    };
-    let unchanged = |txn: &WriteTxn<'_>, record_id: &str, head: &str| -> Result<Option<Row>> {
-        Ok(txn
-            .get(&RECORDS, &[namespace_id, record_id])?
-            .filter(|row| row.str("head_revision_id").ok() == Some(head)))
-    };
     let mut jobs: HashMap<String, Vec<String>> = HashMap::new();
     if !expiry.gone.is_empty() {
         for job in txn.scan(&JOBS, &[namespace_id])? {
@@ -2233,8 +2211,13 @@ fn expire(
             }
         }
     }
+    let mut removed = HashSet::new();
+    let mut sources = BTreeSet::new();
     for (record_id, head, history) in &expiry.gone {
-        let Some(row) = unchanged(txn, record_id, head)? else {
+        let Some(row) = txn
+            .get(&RECORDS, &[namespace_id, record_id])?
+            .filter(|row| row.str("head_revision_id").ok() == Some(head.as_str()))
+        else {
             continue;
         };
         if row.integer("eligible")? == 1 {
@@ -2242,42 +2225,43 @@ fn expire(
             index_record(txn, namespace_id, record_id, &document, false, None)?;
             adjust_active(txn, namespace_id, true, false)?;
         }
-        let mut sources = BTreeSet::new();
         for (revision_id, ids) in history {
             txn.delete(&REVISIONS, &[namespace_id, revision_id])?;
-            sources.extend(ids.iter().cloned());
-        }
-        for evidence_id in &sources {
-            evidence += i64::from(uncite(txn, evidence_id, record_id)?);
+            for evidence_id in ids {
+                txn.delete(&CITATIONS, &[namespace_id, evidence_id, record_id])?;
+                sources.insert(evidence_id.clone());
+            }
         }
         for job_id in jobs.remove(record_id).unwrap_or_default() {
             txn.delete(&JOBS, &[namespace_id, &job_id])?;
         }
         txn.delete(&RECORDS, &[namespace_id, record_id])?;
-        records += 1;
+        removed.insert(record_id.as_str());
     }
-    for (record_id, head, old, sources) in &expiry.pruned {
-        if unchanged(txn, record_id, head)?.is_none() {
-            continue;
-        }
-        for revision_id in old {
-            txn.delete(&REVISIONS, &[namespace_id, revision_id])?;
-            pruned += 1;
-        }
-        for evidence_id in sources {
-            evidence += i64::from(uncite(txn, evidence_id, record_id)?);
+    let mut evidence = 0_i64;
+    for evidence_id in &sources {
+        let unneeded = expiry
+            .citers
+            .get(evidence_id)
+            .is_none_or(|records| records.iter().all(|id| removed.contains(id.as_str())));
+        if unneeded
+            && txn
+                .scan_limit(&CITATIONS, &[namespace_id, evidence_id], 1)?
+                .is_empty()
+        {
+            txn.delete(&EVIDENCE, &[namespace_id, evidence_id])?;
+            evidence += 1;
         }
     }
     for [principal_id, operation, key] in &expiry.receipts {
         txn.delete(&IDEMPOTENCY, &[namespace_id, principal_id, operation, key])?;
-        receipts += 1;
     }
+    let count = |n: usize| Value::from(i64::try_from(n).unwrap_or(i64::MAX));
     Ok(Value::object([
         ("before", Value::from(cutoff)),
-        ("records", Value::from(records)),
-        ("revisions_pruned", Value::from(pruned)),
+        ("records", count(removed.len())),
         ("evidence", Value::from(evidence)),
-        ("receipts", Value::from(receipts)),
+        ("receipts", count(expiry.receipts.len())),
         ("more", Value::Bool(expiry.more)),
     ]))
 }
@@ -2401,14 +2385,17 @@ pub fn bundle_import(
         );
         evidence.push(cloned);
     }
+    // Every identifier is mapped before any is rewritten: a revision may be
+    // listed before the parent it names.
+    for item in array_field(&bundle, "revisions", "import")? {
+        for field in ["record_id", "revision_id"] {
+            let old = json::string_field(item, field, "import")?.to_string();
+            map.entry(old)
+                .or_insert_with(|| random_id().unwrap_or_default());
+        }
+    }
     let mut revisions = Vec::new();
     for item in array_field(&bundle, "revisions", "import")? {
-        let old_record = json::string_field(item, "record_id", "import")?.to_string();
-        let old_revision = json::string_field(item, "revision_id", "import")?.to_string();
-        map.entry(old_record)
-            .or_insert_with(|| random_id().unwrap_or_default());
-        map.entry(old_revision)
-            .or_insert_with(|| random_id().unwrap_or_default());
         let mut cloned = rewrite_ids(item, &map);
         set_field(
             &mut cloned,
@@ -2417,6 +2404,14 @@ pub fn bundle_import(
         );
         revisions.push(cloned);
     }
+    // A revision is written on its parent: lower numbers first, whatever
+    // order the bundle lists them in.
+    revisions.sort_by_key(|revision| {
+        revision
+            .get("revision_number")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    });
     let batch = Value::object([
         ("namespace_id", Value::from(namespace_id.as_str())),
         (

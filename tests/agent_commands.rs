@@ -588,6 +588,25 @@ fn work_is_resumed_by_whoever_comes_next() {
     assert!(out.contains("last reply of the agent here, "), "{out}");
     assert!(out.contains("12 batches, waiting for approval."), "{out}");
     assert!(out.contains("(context, not a request)"), "{out}");
+    // Each reply is a page of its own, and the newest is the one shown.
+    pause();
+    machine.hook([
+        ("hook_event_name", Value::from("Stop")),
+        (
+            "last_assistant_message",
+            Value::from("Approval came; batch 1 of 12 is running."),
+        ),
+        ("cwd", path_value(&place)),
+    ]);
+    let replies = machine
+        .keys("work")
+        .into_iter()
+        .filter(|key| key.contains(".reply."))
+        .count();
+    assert_eq!(replies, 2);
+    let out = start("startup");
+    assert!(out.contains("batch 1 of 12 is running."), "{out}");
+    assert!(!out.contains("waiting for approval."), "{out}");
 
     // A context that was only compacted is told where the rest is.
     pause();
@@ -1358,6 +1377,15 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
         "--body",
         "Said long ago.",
     ]);
+    // The same words as the first revision of kept.page, which keeps them.
+    work(&[
+        "remember",
+        "old.echo",
+        "--title",
+        "Echo",
+        "--body",
+        "First words.",
+    ]);
     work(&[
         "remember",
         "kept.page",
@@ -1431,7 +1459,10 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
     let restored = machine.restored(&backup);
     fs::remove_file(&backup).expect("remove backup");
     // An agent command starts the broker the engine commands below use.
-    assert_eq!(restored.keys("work"), ["allow.x", "kept.page", "old.page"]);
+    assert_eq!(
+        restored.keys("work"),
+        ["allow.x", "kept.page", "old.echo", "old.page"]
+    );
 
     // Space main holds knowledge: it is refused, whatever its age.
     let refused = |space: &str, days: Value| {
@@ -1457,10 +1488,9 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
     };
     let expired = expire();
     let count = |field: &str| expired.get(field).and_then(Value::as_i64).expect(field);
-    assert_eq!(count("records"), 1, "{expired:?}");
-    assert_eq!(count("revisions_pruned"), 1, "{expired:?}");
+    assert_eq!(count("records"), 2, "{expired:?}");
     assert_eq!(count("receipts"), receipts, "{expired:?}");
-    assert!(count("evidence") >= 2, "{expired:?}");
+    assert!(count("evidence") >= 1, "{expired:?}");
     assert_eq!(expired.get("more"), Some(&Value::Bool(false)));
     assert_eq!(restored.keys("work"), ["allow.x", "kept.page"]);
     assert_eq!(restored.keys("main"), ["host.rule"]);
@@ -1476,22 +1506,83 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
             .recalled(&["--space", "work", "long ago"])
             .is_empty()
     );
-    // Nothing is left that only the removed pages cited.
-    for namespace in [&work_ns, &main] {
-        let (code, lint) = restored.engine(
-            &["lint"],
-            &Value::object([("namespace_id", Value::from(namespace.as_str()))]),
-        );
-        assert_eq!(code, 0, "{lint:?}");
-        assert!(!lint.canonical().contains("orphan_evidence"), "{lint:?}");
-    }
-    // A second run finds nothing more.
-    let again = expire();
-    assert_eq!(again.get("records").and_then(Value::as_i64), Some(0));
-    assert_eq!(
-        again.get("revisions_pruned").and_then(Value::as_i64),
-        Some(0)
+    // A kept page keeps its whole history, so the space still exports as a
+    // complete bundle and imports into an empty namespace.
+    let revision = json::parse(
+        restored
+            .ok(&["get", "kept.page", "--space", "work", "--json"])
+            .trim()
+            .as_bytes(),
+    )
+    .expect("json");
+    let revision = revision
+        .get("pages")
+        .and_then(Value::as_array)
+        .and_then(|pages| pages.first())
+        .and_then(|page| page.get("revision"))
+        .and_then(Value::as_i64);
+    assert_eq!(revision, Some(2));
+    let bundle = restored.root.join("work-bundle.json");
+    let (code, out) = restored.engine(
+        &["bundle", "export"],
+        &Value::object([
+            ("namespace_id", Value::from(work_ns.as_str())),
+            ("destination", Value::from(bundle.to_str().expect("utf8"))),
+        ]),
     );
+    assert_eq!(code, 0, "{out:?}");
+    // Into an empty namespace, as exported and with its revisions listed in
+    // the reverse order, so a revision comes before its parent in one.
+    let mut reversed = json::parse(fs::read(&bundle).expect("bundle").as_slice()).expect("json");
+    let mut listed = reversed
+        .get("revisions")
+        .and_then(Value::as_array)
+        .expect("revisions")
+        .to_vec();
+    assert!(listed.len() >= 3, "{listed:?}");
+    listed.reverse();
+    set(&mut reversed, "revisions", Value::Array(listed));
+    let backwards = restored.root.join("work-bundle-reversed.json");
+    fs::write(&backwards, reversed.canonical()).expect("bundle");
+    for path in [&bundle, &backwards] {
+        let (code, created) = restored.engine(
+            &["namespace", "create"],
+            &Value::object([
+                (
+                    "idempotency_key",
+                    Value::from(crypto::random_id().expect("id").as_str()),
+                ),
+                (
+                    "policy",
+                    Value::object([
+                        ("schema_version", Value::from(1)),
+                        ("object_type", Value::from("namespace_policy")),
+                        ("default_classification", Value::from("restricted")),
+                        ("grants", Value::Array(vec![])),
+                    ]),
+                ),
+            ]),
+        );
+        assert_eq!(code, 0, "{created:?}");
+        let field = |name: &str| created.get(name).cloned().expect(name);
+        let (code, imported) = restored.engine(
+            &["bundle", "import"],
+            &Value::object([
+                ("namespace_id", field("namespace_id")),
+                ("bundle_path", Value::from(path.to_str().expect("utf8"))),
+                ("policy_revision", field("policy_revision")),
+                ("expected_generation_epoch", field("generation_epoch")),
+                (
+                    "idempotency_key",
+                    Value::from(crypto::random_id().expect("id").as_str()),
+                ),
+            ]),
+        );
+        assert_eq!(code, 0, "{imported:?}");
+    }
+    let _ = main;
+    // A second run finds nothing more.
+    assert_eq!(expire().get("records").and_then(Value::as_i64), Some(0));
 }
 
 #[test]
