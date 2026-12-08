@@ -1087,6 +1087,16 @@ impl Store {
         Self::start(path)
     }
 
+    /// Move what the journal holds into table files, so the next open has
+    /// little to replay. For a store just filled at once, as a restore does.
+    pub fn settle(&self) -> Result<()> {
+        let spaces = &self.inner.spaces;
+        for space in [&spaces.rows, &spaces.index, &spaces.log] {
+            space.rotate_memtable_and_wait().map_err(storage)?;
+        }
+        self.inner.db.persist(PersistMode::SyncAll).map_err(storage)
+    }
+
     /// Open an initialized store. Never creates one.
     pub fn open(path: &Path) -> Result<Self> {
         let store = Self::open_any(path)?;

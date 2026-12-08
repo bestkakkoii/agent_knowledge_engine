@@ -2124,8 +2124,9 @@ pub fn bundle_import(
     authorize(&view, session, &namespace_id, "import")?;
     let path = Path::new(json::string_field(payload, "bundle_path", "import")?).to_path_buf();
     platform::reject_reparse(&path)?;
-    let bundle =
-        json::parse(&std::fs::read(&path).map_err(|error| invalid("import", error.to_string()))?)?;
+    let bundle = json::parse_file(
+        &std::fs::read(&path).map_err(|error| invalid("import", error.to_string()))?,
+    )?;
     if json::string_field(&bundle, "object_type", "import")? != "knowledge_bundle" {
         return Err(invalid("import", "Import input is not a knowledge bundle."));
     }
@@ -2257,7 +2258,7 @@ pub fn backup_create(service: &Service, session: &Session, payload: &Value) -> R
 pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) -> Result<Value> {
     platform::reject_reparse(backup_path)?;
     let token_hash = crypto::token_hash(token)?;
-    let document = json::parse(
+    let document = json::parse_file(
         &std::fs::read(backup_path).map_err(|error| invalid("restore", error.to_string()))?,
     )?;
     if json::string_field(&document, "object_type", "restore")? != "admin_backup" {
@@ -2314,7 +2315,8 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
                 }
             }
             rebuild_indexes(txn, model.as_deref())
-        })
+        })?;
+        store.settle()
     });
     let placed = filled.and_then(|()| {
         std::fs::rename(&staging, &database)
@@ -2345,7 +2347,7 @@ pub fn schema_migrate(service: &Service, session: &Session, payload: &Value) -> 
         return Err(invalid("migrate", "Only schema version 1 is implemented."));
     }
     let backup = Path::new(json::string_field(payload, "backup_path", "migrate")?);
-    let document = json::parse(
+    let document = json::parse_file(
         &std::fs::read(backup).map_err(|error| invalid("migrate", error.to_string()))?,
     )?;
     let content = json::require(&document, "content", "migrate")?;
@@ -2395,11 +2397,11 @@ pub fn rag_context(
 
 /// Give a vector to every page that has none, such as one written before a
 /// model was configured. Returns how many were given one.
-pub fn embed_missing(service: &Service) -> Result<usize> {
-    let Some(model) = service.model.clone() else {
+pub fn embed_missing(store: &Store, model: Option<Arc<Model>>, deadline_ms: i64) -> Result<usize> {
+    let Some(model) = model else {
         return Ok(0);
     };
-    let view = service.store.snapshot();
+    let view = store.snapshot();
     let mut missing = Vec::new();
     let mut embedded: HashMap<String, HashSet<String>> = HashMap::new();
     for row in view.scan(&RECORDS, &[])? {
@@ -2424,27 +2426,25 @@ pub fn embed_missing(service: &Service) -> Result<usize> {
     for chunk in missing.chunks(256) {
         let chunk = chunk.to_vec();
         let model = Arc::clone(&model);
-        service
-            .store
-            .write(store::request_deadline(service.deadline_ms), move |txn| {
-                for (namespace_id, record_id) in chunk {
-                    // Read again inside the write: the page may have changed.
-                    let Some(row) = txn.get(&RECORDS, &[&namespace_id, &record_id])? else {
-                        continue;
-                    };
-                    if row.integer("eligible")? != 1 {
-                        continue;
-                    }
-                    let document = json::parse(row.str("document_json")?.as_bytes())?;
-                    let key = json::string_field(&document, "key", "revision")?;
-                    let title = json::string_field(&document, "title", "revision")?;
-                    let body = json::string_field(&document, "body", "revision")?;
-                    let names = [key, title].into_iter().chain(aliases_of(&document));
-                    let vector = model.page(names, body);
-                    txn.put_vector(&namespace_id, &record_id, vector);
+        store.write(store::request_deadline(deadline_ms), move |txn| {
+            for (namespace_id, record_id) in chunk {
+                // Read again inside the write: the page may have changed.
+                let Some(row) = txn.get(&RECORDS, &[&namespace_id, &record_id])? else {
+                    continue;
+                };
+                if row.integer("eligible")? != 1 {
+                    continue;
                 }
-                Ok(())
-            })?;
+                let document = json::parse(row.str("document_json")?.as_bytes())?;
+                let key = json::string_field(&document, "key", "revision")?;
+                let title = json::string_field(&document, "title", "revision")?;
+                let body = json::string_field(&document, "body", "revision")?;
+                let names = [key, title].into_iter().chain(aliases_of(&document));
+                let vector = model.page(names, body);
+                txn.put_vector(&namespace_id, &record_id, vector);
+            }
+            Ok(())
+        })?;
     }
     Ok(count)
 }

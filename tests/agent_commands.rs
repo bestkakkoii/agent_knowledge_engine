@@ -383,7 +383,17 @@ fn a_page_written_before_the_model_is_found_by_meaning_once_there_is_one() {
     ]);
     machine.ok(&["serve", "stop"]);
     fs::write(&machine.config, configured).expect("config");
-    assert_eq!(machine.recalled(&["部署"]), ["ops.release"]);
+    // The broker gives the page its vector beside answering, a moment
+    // after it starts.
+    let mut found = machine.recalled(&["部署"]);
+    for _ in 0..50 {
+        if !found.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        found = machine.recalled(&["部署"]);
+    }
+    assert_eq!(found, ["ops.release"]);
 }
 
 #[test]

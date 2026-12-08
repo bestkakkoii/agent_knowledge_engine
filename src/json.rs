@@ -92,10 +92,21 @@ impl From<String> for Value {
     }
 }
 
+/// Parse a request or a configuration: at most 8 MiB.
 pub fn parse(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > 8 * 1024 * 1024 {
         return Err(invalid("json", "JSON input exceeds 8 MiB."));
     }
+    parse_any(bytes)
+}
+
+/// Parse a file the engine wrote for itself, such as a backup of a whole
+/// store, which holds far more than any request.
+pub fn parse_file(bytes: &[u8]) -> Result<Value> {
+    parse_any(bytes)
+}
+
+fn parse_any(bytes: &[u8]) -> Result<Value> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Err(invalid("json", "JSON must not start with a BOM."));
     }

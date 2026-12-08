@@ -256,9 +256,19 @@ pub fn serve(config: &Config) -> Result<i32> {
         }
     }
     // A page written before a model was configured is found by meaning
-    // from the first start with one.
-    if let Err(error) = app::embed_missing(&service) {
-        eprintln!("pages without a vector stay so: {error}");
+    // from the first start with one. It runs beside the broker, so a
+    // large store does not keep the broker from answering meanwhile.
+    {
+        let (store, model, deadline_ms) = (
+            service.store.clone(),
+            service.model.clone(),
+            service.deadline_ms,
+        );
+        std::thread::spawn(move || {
+            if let Err(error) = app::embed_missing(&store, model, deadline_ms) {
+                eprintln!("pages without a vector stay so: {error}");
+            }
+        });
     }
     let interrupted = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&service.stop);

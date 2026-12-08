@@ -700,6 +700,16 @@ fn broker_persists_and_retrieves_without_semantic() {
         &owner_token,
         false,
     );
+    // A backup of a real store is far larger than a request may be. Space
+    // after the document leaves its content and digest as they were.
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&backup)
+            .expect("backup");
+        file.write_all(&vec![b' '; 9 * 1024 * 1024]).expect("grow");
+    }
     let (code, restore) = invoke(
         &restored_config,
         &["backup", "restore"],
