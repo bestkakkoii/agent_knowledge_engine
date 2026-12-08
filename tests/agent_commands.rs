@@ -1243,7 +1243,9 @@ fn a_page_says_when_a_path_it_cites_is_gone() {
     let body = format!(
         "Screenshots are in `{gone}`, the baseline in {kept}.\n\
          The shell is `{spaced}` and also {spaced} on PATH.\n\
-         舊建置在 {kept}（已搬移），證據在 「{kept}」、{kept}。",
+         舊建置在 {kept}（已搬移），證據在 「{kept}」、{kept}。\n\
+         Patterns name no one path: {pattern}-* and {pattern}/<id>/x and {pattern}{{n}}.",
+        pattern = machine.root.join("logs").join("build").display(),
         gone = gone.display(),
         kept = kept.display(),
         spaced = spaced.display(),

@@ -1656,6 +1656,9 @@ fn missing_paths(text: &str) -> Vec<String> {
                 | '|'
                 | '*'
                 | '?'
+                | '{'
+                | '$'
+                | '%'
         ) || matches!(
             ch,
             '（' | '）'
@@ -1704,6 +1707,15 @@ fn missing_paths(text: &str) -> Vec<String> {
         }
         let rest = &text[at..];
         let span = rest.find(ends).map_or(rest, |end| &rest[..end]);
+        // A pattern or a placeholder (`orz-*`, `<id>`, `{name}`, `$HOME`)
+        // names no one path.
+        if rest[span.len()..]
+            .chars()
+            .next()
+            .is_some_and(|next| matches!(next, '*' | '?' | '<' | '{' | '$' | '%'))
+        {
+            continue;
+        }
         // Each reading: up to the end of its first word, its second, ...
         let mut readings = Vec::new();
         let mut words = 0;
