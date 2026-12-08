@@ -530,9 +530,9 @@ pub fn remember(
                             && aliases_of(document) == aliases
                             && edge_pairs(document) == edges
                             && source_of(&*txn, &namespace_id, document)? == source
-                            && checked.as_deref().is_none_or(|method| {
-                                checked_of(document).is_some_and(|(_, said)| said == method)
-                            });
+                            // A check, even one repeated word for word, is
+                            // news: its date says when the page was confirmed.
+                            && checked.is_none();
                         if unchanged {
                             return Ok((
                                 receipt(&space, &key, row.integer("head_number")?, "unchanged"),

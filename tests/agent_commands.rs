@@ -1919,6 +1919,36 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
             .ok(&["get", "build.release-tests"])
             .contains(": cargo test and cargo test --release: all passed\n")
     );
+    // The same check run again, word for word, is recorded with its own date.
+    let at = |machine: &Machine| {
+        let card = json::parse(
+            machine
+                .ok(&["get", "build.release-tests", "--json"])
+                .trim()
+                .as_bytes(),
+        )
+        .expect("json");
+        card.get("pages")
+            .and_then(Value::as_array)
+            .and_then(|pages| pages.first())
+            .and_then(|page| page.get("checked"))
+            .and_then(|checked| checked.get("at"))
+            .and_then(Value::as_str)
+            .expect("checked at")
+            .to_string()
+    };
+    let first = at(&machine);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let out = machine.ok(&[
+        "remember",
+        "build.release-tests",
+        "--body",
+        "The release suite passes.\n\nIt also passes in debug.",
+        "--checked",
+        "cargo test and cargo test --release: all passed",
+    ]);
+    assert!(out.contains("r4"), "{out}");
+    assert!(at(&machine) > first);
     let (code, out) = machine.run(
         &[
             "remember",
