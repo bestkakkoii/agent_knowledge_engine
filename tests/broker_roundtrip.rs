@@ -1307,23 +1307,24 @@ fn gate_withdrawal_and_compile() {
         .and_then(Value::as_str)
         .expect("record")
         .to_string();
-    let (code, plan) = invoke(
-        &worker,
-        &["compile", "prepare"],
-        Some(&Value::object([
-            ("namespace_id", Value::from(namespace_id.as_str())),
-            ("rules_sha256", Value::from(rules.as_str())),
-            (
-                "source_evidence_ids",
-                Value::Array(vec![Value::from(source_id.as_str())]),
-            ),
-            (
-                "affected_record_ids",
-                Value::Array(vec![Value::from(record_id.as_str())]),
-            ),
-        ])),
-    );
+    let prepare = Value::object([
+        ("namespace_id", Value::from(namespace_id.as_str())),
+        ("rules_sha256", Value::from(rules.as_str())),
+        (
+            "source_evidence_ids",
+            Value::Array(vec![Value::from(source_id.as_str())]),
+        ),
+        (
+            "affected_record_ids",
+            Value::Array(vec![Value::from(record_id.as_str())]),
+        ),
+    ]);
+    let (code, plan) = invoke(&worker, &["compile", "prepare"], Some(&prepare));
     assert_eq!(code, 0, "{plan:?}");
+    // Preparing the same plan again returns it instead of a second one.
+    let (code, again) = invoke(&worker, &["compile", "prepare"], Some(&prepare));
+    assert_eq!(code, 0, "{again:?}");
+    assert_eq!(again, plan);
     assert_eq!(
         plan.get("object_type").and_then(Value::as_str),
         Some("compile_plan")

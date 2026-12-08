@@ -573,7 +573,24 @@ pub fn compile_prepare(service: &Service, session: &Session, payload: &Value) ->
         ]));
     }
     let namespace = namespace_row(&view, &namespace_id)?;
-    let plan_id = random_id()?;
+    // The plan is named by what it was prepared from, so preparing the same
+    // plan again returns it instead of storing a second one.
+    let plan_id = json::canonical_hash(&Value::object([
+        ("namespace_id", Value::from(namespace_id.as_str())),
+        ("principal_id", Value::from(session.principal_id.as_str())),
+        ("rules_sha256", Value::from(rules.as_str())),
+        (
+            "source_evidence_ids",
+            json::require(payload, "source_evidence_ids", "compile")?.clone(),
+        ),
+        ("expected_heads", Value::Array(expected_heads.clone())),
+        ("generation_epoch", Value::from(namespace.text("epoch")?)),
+        (
+            "policy_revision",
+            Value::from(namespace.integer("policy_revision")?),
+        ),
+    ]))[..32]
+        .to_ascii_lowercase();
     let manifest = Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("compile_plan")),
@@ -602,7 +619,11 @@ pub fn compile_prepare(service: &Service, session: &Session, payload: &Value) ->
     service
         .store
         .write(store::request_deadline(service.deadline_ms), move |txn| {
-            txn.insert(&plan)
+            let kept = txn.get(&PLANS, &[plan.str("namespace_id")?, plan.str("plan_id")?])?;
+            if kept.is_none() {
+                txn.insert(&plan)?;
+            }
+            Ok(())
         })?;
     Ok(manifest)
 }
