@@ -61,7 +61,8 @@ not at all refused, a revision without a title keeping it, and Windows line
 ends stored as LF; a session pointed to a page once, never to a page of
 another repository agents work in, and not pointed anywhere by the envelope
 of agent mail; an identifier found by its words with a model configured; a
-state written before a compaction marked older than its summary.
+state written before a compaction marked older than its summary; a path a
+page cites that is gone named under the page by `get` and `recall`.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command
@@ -279,5 +280,5 @@ fixed and leaves this table.
 | Work is keyed by place: two agents working in one directory at once share one record of it. | Orca gives each agent a worktree of its own. | `src/session.rs` |
 | Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | Harness limits. | `src/session.rs` `hook` |
 | Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. | The prompt is then kept once; whether Grok runs the tool-call hook twice there is not observed. | `tools/install.py` |
-| Machine-bound paths in a page are not checked when the page is shown. | A store belongs to one host, and its pages are written for that host. | not built |
+| A page is checked for the paths it cites only on Windows, for drive paths, eight per page, and only in the text shown. | The pages in use cite Windows drive paths; checking more costs a file lookup each. | `src/app/agent.rs` `missing_paths` |
 | The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | The installer never edits PATH; a host that wants `ake` there names the directory. | `tools/install.py` |

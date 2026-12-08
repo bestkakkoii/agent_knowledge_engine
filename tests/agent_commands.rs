@@ -1230,6 +1230,39 @@ fn part_of_a_page_is_changed_in_place() {
 }
 
 #[test]
+#[cfg(windows)]
+fn a_page_says_when_a_path_it_cites_is_gone() {
+    let machine = Machine::new();
+    let kept = machine.root.join("evidence");
+    fs::create_dir_all(&kept).expect("evidence");
+    let gone = machine.root.join("deleted-review");
+    let body = format!(
+        "Screenshots are in `{}`, the baseline in {}.",
+        gone.display(),
+        kept.display()
+    );
+    machine.ok(&[
+        "remember",
+        "art.review",
+        "--title",
+        "Review images",
+        "--body",
+        &body,
+    ]);
+    for command in [
+        vec!["get", "art.review"],
+        vec!["recall", "review images screenshots"],
+    ] {
+        let out = machine.ok(&command);
+        assert!(
+            out.contains(&format!("gone from this host: {} (", gone.display())),
+            "{out}"
+        );
+        assert!(!out.contains(&format!("{},", gone.display())), "{out}");
+    }
+}
+
+#[test]
 fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
     let machine = Machine::new();
     let (place, _) = machine.place();

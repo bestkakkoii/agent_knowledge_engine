@@ -13,6 +13,7 @@ use crate::json::{self, Value};
 use crate::store::{self, EVIDENCE, NAMESPACES, RECORDS, Reader, Row, SPACES, WriteTxn};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 const DEFAULT_SPACE: &str = "main";
@@ -797,7 +798,12 @@ fn links_of(view: &dyn Reader, namespace_id: &str, page: &Page) -> Result<Vec<Va
 fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Result<Value> {
     let body_tokens = estimate_tokens(page.field("body"));
     let shown = estimate_tokens(&text);
+    let missing = missing_paths(&text);
     Ok(Value::object([
+        (
+            "missing_paths",
+            Value::Array(missing.into_iter().map(Value::from).collect()),
+        ),
         ("key", Value::from(page.key.as_str())),
         ("title", Value::from(page.field("title"))),
         ("kind", Value::from(page.field("kind"))),
@@ -1610,6 +1616,45 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             .add(id, named);
     }
     Ok(result(hits, more, used))
+}
+
+/// The paths of this host that shown text names and that are gone: a page
+/// that cites a folder someone deleted says so where it is read. Only
+/// drive paths (`C:/x`, `C:\x`) are looked at, on Windows, and a few per
+/// page.
+fn missing_paths(text: &str) -> Vec<String> {
+    const MOST: usize = 8;
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut checked = Vec::new();
+    let mut missing = Vec::new();
+    for word in text.split(|ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '`' | '"' | '\'' | '(' | ')' | '<' | '>' | '[' | ']' | ',' | ';'
+            )
+    }) {
+        let path = word.trim_end_matches(['.', ':', '!', '?', '。', '，']);
+        let bytes = path.as_bytes();
+        let drive = bytes.len() > 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\');
+        if !drive || path.contains(['*', '?', '{', '|']) || checked.iter().any(|seen| seen == path)
+        {
+            continue;
+        }
+        if checked.len() == MOST {
+            break;
+        }
+        checked.push(path.to_string());
+        if !Path::new(path).exists() {
+            missing.push(path.to_string());
+        }
+    }
+    missing
 }
 
 /// Whether a query is one identifier: a single word of 6 or more letters,

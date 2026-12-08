@@ -40,6 +40,8 @@ by itself; commands answer in plain text sized for your context.
    - `also: key — title | …` — more pages that matched; `ake get` the ones whose
      title fits.
    - `<- linked from <key>` — this page came along because that one depends on it.
+   - `gone from this host: <path>` — the page cites a path that no longer
+     exists; correct the page once you know where it went.
 
 4. Recall is done when every question has a page that answers it, or when one
    retry with different words and a look at `ake index <key prefix>` found

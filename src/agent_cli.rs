@@ -448,6 +448,16 @@ fn render_card(out: &mut String, page: &Value, command: &str) {
     if let Some(source) = page.get("source").and_then(Value::as_str) {
         out.push_str(&format!("source: {source}\n"));
     }
+    let missing = items(page, "missing_paths")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        out.push_str(&format!(
+            "gone from this host: {} (fix the page when you know where it went)\n",
+            missing.join(", ")
+        ));
+    }
     if command == "recall" && page.get("truncated").and_then(Value::as_bool) == Some(true) {
         out.push_str(&format!(
             "(excerpt; whole page is ~{} tokens: ake get {key})\n",
