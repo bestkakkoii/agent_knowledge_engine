@@ -356,6 +356,37 @@ fn a_page_is_found_by_meaning_when_no_word_is_shared() {
 }
 
 #[test]
+fn a_page_written_before_the_model_is_found_by_meaning_once_there_is_one() {
+    let machine = Machine::with_model(&[&["ship", "rollout", "部", "署"], &["garden", "shed"]]);
+    let configured = fs::read_to_string(&machine.config).expect("config");
+    let Ok(Value::Object(fields)) = json::parse(configured.as_bytes()) else {
+        panic!("config is an object")
+    };
+    let without = Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| match name.as_str() {
+                "semantic_enabled" => (name, Value::Bool(false)),
+                "embedding_model" => (name, Value::Null),
+                _ => (name, value),
+            })
+            .collect(),
+    );
+    fs::write(&machine.config, without.canonical()).expect("config");
+    machine.ok(&[
+        "remember",
+        "ops.release",
+        "--title",
+        "Ship a build",
+        "--body",
+        "Tag it.",
+    ]);
+    machine.ok(&["serve", "stop"]);
+    fs::write(&machine.config, configured).expect("config");
+    assert_eq!(machine.recalled(&["部署"]), ["ops.release"]);
+}
+
+#[test]
 fn an_installed_copy_reads_the_configuration_beside_it() {
     let machine = Machine::new();
     let name = Path::new(env!("CARGO_BIN_EXE_ake"))

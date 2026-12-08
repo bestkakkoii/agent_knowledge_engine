@@ -255,6 +255,11 @@ pub fn serve(config: &Config) -> Result<i32> {
             return Err(error);
         }
     }
+    // A page written before a model was configured is found by meaning
+    // from the first start with one.
+    if let Err(error) = app::embed_missing(&service) {
+        eprintln!("pages without a vector stay so: {error}");
+    }
     let interrupted = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&service.stop);
     let endpoint = config.endpoint.clone();

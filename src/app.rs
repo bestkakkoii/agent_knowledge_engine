@@ -3,7 +3,7 @@
 mod agent;
 mod work;
 
-pub use work::restore_backup;
+pub use work::{embed_missing, restore_backup};
 
 use crate::config::Config;
 use crate::crypto::{self, random_id};

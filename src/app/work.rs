@@ -12,8 +12,9 @@ use crate::store::{
     REVISIONS, Reader, Row, Store, WITHDRAWALS, WriteTxn,
 };
 use crate::time_utc;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 const CAUSAL: &[&str] = &["depends_on", "supersedes"];
 
@@ -2390,6 +2391,62 @@ pub fn rag_context(
         ("query_result", result),
         ("items", hits),
     ]))
+}
+
+/// Give a vector to every page that has none, such as one written before a
+/// model was configured. Returns how many were given one.
+pub fn embed_missing(service: &Service) -> Result<usize> {
+    let Some(model) = service.model.clone() else {
+        return Ok(0);
+    };
+    let view = service.store.snapshot();
+    let mut missing = Vec::new();
+    let mut embedded: HashMap<String, HashSet<String>> = HashMap::new();
+    for row in view.scan(&RECORDS, &[])? {
+        if row.integer("eligible")? != 1 {
+            continue;
+        }
+        let namespace_id = row.text("namespace_id")?;
+        if !embedded.contains_key(&namespace_id) {
+            let ids = view
+                .vectors(&namespace_id)?
+                .into_iter()
+                .map(|(record_id, _)| record_id)
+                .collect();
+            embedded.insert(namespace_id.clone(), ids);
+        }
+        let record_id = row.text("record_id")?;
+        if !embedded[&namespace_id].contains(&record_id) {
+            missing.push((namespace_id, record_id));
+        }
+    }
+    let count = missing.len();
+    for chunk in missing.chunks(256) {
+        let chunk = chunk.to_vec();
+        let model = Arc::clone(&model);
+        service
+            .store
+            .write(store::request_deadline(service.deadline_ms), move |txn| {
+                for (namespace_id, record_id) in chunk {
+                    // Read again inside the write: the page may have changed.
+                    let Some(row) = txn.get(&RECORDS, &[&namespace_id, &record_id])? else {
+                        continue;
+                    };
+                    if row.integer("eligible")? != 1 {
+                        continue;
+                    }
+                    let document = json::parse(row.str("document_json")?.as_bytes())?;
+                    let key = json::string_field(&document, "key", "revision")?;
+                    let title = json::string_field(&document, "title", "revision")?;
+                    let body = json::string_field(&document, "body", "revision")?;
+                    let names = [key, title].into_iter().chain(aliases_of(&document));
+                    let vector = model.page(names, body);
+                    txn.put_vector(&namespace_id, &record_id, vector);
+                }
+                Ok(())
+            })?;
+    }
+    Ok(count)
 }
 
 fn rebuild_indexes(txn: &mut WriteTxn<'_>, model: Option<&Model>) -> Result<()> {
