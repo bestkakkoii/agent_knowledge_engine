@@ -1229,6 +1229,271 @@ fn part_of_a_page_is_changed_in_place() {
     assert_eq!(code, 2);
 }
 
+impl Machine {
+    /// An engine command with a JSON payload on stdin: exit code and output.
+    fn engine(&self, args: &[&str], payload: &Value) -> (i32, Value) {
+        let mut full = args.to_vec();
+        full.extend(["--input", "-"]);
+        let (code, out) = self.run(&full, Some(&payload.canonical()));
+        let value = json::parse(out.trim().as_bytes()).unwrap_or_else(|_| panic!("{out}"));
+        (code, value)
+    }
+
+    /// Keys of a space's pages.
+    fn keys(&self, space: &str) -> Vec<String> {
+        let out = self.ok(&["index", "--space", space, "--json", "--budget", "20000"]);
+        let value = json::parse(out.trim().as_bytes()).expect("json");
+        let mut keys = value
+            .get("pages")
+            .and_then(Value::as_array)
+            .expect("pages")
+            .iter()
+            .map(|page| {
+                page.get("key")
+                    .and_then(Value::as_str)
+                    .expect("key")
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys
+    }
+
+    /// A second machine holding the store of `backup`, with the same owner.
+    fn restored(&self, backup: &Path) -> Machine {
+        let id = crypto::random_id().expect("id");
+        let root = std::env::temp_dir().join(format!("ake-agent-{id}"));
+        fs::create_dir_all(&root).expect("scratch");
+        let config = root.join("config.json");
+        let mut document =
+            json::parse(fs::read(&self.config).expect("config").as_slice()).expect("json");
+        let endpoint = if cfg!(windows) {
+            format!(r"\\.\pipe\ake-agent-{id}")
+        } else {
+            root.join("broker.sock").to_str().expect("utf8").to_string()
+        };
+        let data = root.join("data");
+        set(
+            &mut document,
+            "data_root",
+            Value::from(data.to_str().expect("utf8")),
+        );
+        set(&mut document, "endpoint", Value::from(endpoint));
+        fs::write(&config, document.canonical()).expect("config");
+        let machine = Machine { root, config };
+        let (code, out) = machine.engine(
+            &["backup", "restore"],
+            &Value::object([("backup_path", Value::from(backup.to_str().expect("utf8")))]),
+        );
+        assert_eq!(code, 0, "{out:?}");
+        machine
+    }
+}
+
+fn set(value: &mut Value, key: &str, new: Value) {
+    let Value::Object(fields) = value else {
+        panic!("not an object")
+    };
+    fields
+        .iter_mut()
+        .find(|(name, _)| name == key)
+        .unwrap_or_else(|| panic!("no {key}"))
+        .1 = new;
+}
+
+fn rows<'a>(content: &'a mut Value, table: &str) -> &'a mut Vec<Value> {
+    let Value::Object(tables) = content else {
+        panic!("not an object")
+    };
+    match &mut tables
+        .iter_mut()
+        .find(|(name, _)| name == table)
+        .unwrap_or_else(|| panic!("no {table}"))
+        .1
+    {
+        Value::Array(rows) => rows,
+        _ => panic!("{table} is not a list"),
+    }
+}
+
+fn text(row: &Value, column: &str) -> String {
+    row.get(column)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("no {column}"))
+        .to_string()
+}
+
+/// Date a stored document back, as if it was written long ago.
+fn date_back(row: &mut Value) {
+    let mut document = json::parse(text(row, "document_json").as_bytes()).expect("document");
+    set(
+        &mut document,
+        "created_at",
+        Value::from("2020-01-01T00:00:00Z"),
+    );
+    set(row, "document_json", Value::from(document.canonical()));
+}
+
+#[test]
+fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
+    let machine = Machine::new();
+    let work = |args: &[&str]| {
+        let mut full = args.to_vec();
+        full.extend(["--space", "work"]);
+        machine.ok(&full)
+    };
+    machine.ok(&[
+        "remember",
+        "host.rule",
+        "--title",
+        "A rule",
+        "--body",
+        "Knowledge stays.",
+    ]);
+    work(&[
+        "remember",
+        "old.page",
+        "--title",
+        "Old",
+        "--body",
+        "Said long ago.",
+    ]);
+    work(&[
+        "remember",
+        "kept.page",
+        "--title",
+        "Kept",
+        "--body",
+        "First words.",
+    ]);
+    work(&["remember", "kept.page", "--body", "Words of today."]);
+    work(&[
+        "remember",
+        "allow.x",
+        "--kind",
+        "decision",
+        "--title",
+        "An allowance",
+        "--body",
+        "The owner named this deliverable.",
+    ]);
+    let backup = machine.root.join("backup.json");
+    let (code, out) = machine.engine(
+        &["backup", "create"],
+        &Value::object([("destination", Value::from(backup.to_str().expect("utf8")))]),
+    );
+    assert_eq!(code, 0, "{out:?}");
+
+    // Everything but today's revision of kept.page was written in 2020.
+    let mut document = json::parse(fs::read(&backup).expect("backup").as_slice()).expect("json");
+    let mut content = document.get("content").cloned().expect("content");
+    let spaces = rows(&mut content, "spaces")
+        .iter()
+        .map(|row| (text(row, "name"), text(row, "namespace_id")))
+        .collect::<Vec<_>>();
+    let space = |name: &str| {
+        spaces
+            .iter()
+            .find(|(space, _)| space == name)
+            .expect("space")
+            .1
+            .clone()
+    };
+    let (main, work_ns) = (space("main"), space("work"));
+    let mut kept_record = String::new();
+    for row in rows(&mut content, "records") {
+        if text(row, "key") == "kept.page" {
+            kept_record = text(row, "record_id");
+        } else {
+            date_back(row);
+        }
+    }
+    for row in rows(&mut content, "revisions") {
+        let first = row.get("revision_number").map(Value::canonical);
+        if text(row, "record_id") != kept_record || first.as_deref() == Some("1") {
+            date_back(row);
+        }
+    }
+    let mut receipts = 0;
+    for row in rows(&mut content, "idempotency") {
+        if text(row, "namespace_id") == work_ns {
+            set(row, "created_at", Value::from("2020-01-01T00:00:00Z"));
+            receipts += 1;
+        }
+    }
+    set(&mut document, "content", content.clone());
+    set(
+        &mut document,
+        "content_sha256",
+        Value::from(json::canonical_hash(&content)),
+    );
+    fs::write(&backup, document.canonical()).expect("backup");
+    let restored = machine.restored(&backup);
+    fs::remove_file(&backup).expect("remove backup");
+    // An agent command starts the broker the engine commands below use.
+    assert_eq!(restored.keys("work"), ["allow.x", "kept.page", "old.page"]);
+
+    // Space main holds knowledge: it is refused, whatever its age.
+    let refused = |space: &str, days: Value| {
+        let (code, out) = restored.engine(
+            &["maintain", "run"],
+            &Value::object([("space", Value::from(space)), ("expire_days", days)]),
+        );
+        assert_eq!(code, 2, "{out:?}");
+    };
+    refused("main", Value::from(30));
+    refused("work", Value::from(0));
+    refused("work", Value::from(3651));
+    let expire = || {
+        let (code, out) = restored.engine(
+            &["maintain", "run"],
+            &Value::object([
+                ("space", Value::from("work")),
+                ("expire_days", Value::from(30)),
+            ]),
+        );
+        assert_eq!(code, 0, "{out:?}");
+        out.get("expired").cloned().expect("expired")
+    };
+    let expired = expire();
+    let count = |field: &str| expired.get(field).and_then(Value::as_i64).expect(field);
+    assert_eq!(count("records"), 1, "{expired:?}");
+    assert_eq!(count("revisions_pruned"), 1, "{expired:?}");
+    assert_eq!(count("receipts"), receipts, "{expired:?}");
+    assert!(count("evidence") >= 2, "{expired:?}");
+    assert_eq!(expired.get("more"), Some(&Value::Bool(false)));
+    assert_eq!(restored.keys("work"), ["allow.x", "kept.page"]);
+    assert_eq!(restored.keys("main"), ["host.rule"]);
+    let kept = restored.ok(&["get", "kept.page", "--space", "work"]);
+    assert!(kept.contains("Words of today."), "{kept}");
+    assert!(
+        restored
+            .ok(&["get", "host.rule"])
+            .contains("Knowledge stays.")
+    );
+    assert!(
+        restored
+            .recalled(&["--space", "work", "long ago"])
+            .is_empty()
+    );
+    // Nothing is left that only the removed pages cited.
+    for namespace in [&work_ns, &main] {
+        let (code, lint) = restored.engine(
+            &["lint"],
+            &Value::object([("namespace_id", Value::from(namespace.as_str()))]),
+        );
+        assert_eq!(code, 0, "{lint:?}");
+        assert!(!lint.canonical().contains("orphan_evidence"), "{lint:?}");
+    }
+    // A second run finds nothing more.
+    let again = expire();
+    assert_eq!(again.get("records").and_then(Value::as_i64), Some(0));
+    assert_eq!(
+        again.get("revisions_pruned").and_then(Value::as_i64),
+        Some(0)
+    );
+}
+
 #[test]
 #[cfg(windows)]
 fn a_page_says_when_a_path_it_cites_is_gone() {

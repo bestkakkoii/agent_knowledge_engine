@@ -60,7 +60,7 @@ receipts before exposing the capability. No permissive catch-all request object.
 | `record generalize` | explicit source/target namespaces and sanitized proposal; declassify, source read/export, target write/import grants | New sanitized target evidence and revision plus restricted audit bridge; no leaked source IDs in target bundle |
 | `operation get` | own idempotency key, matching namespace/principal/operation | Durable commit outcome or explicitly unknown/expired; never fabricate a success after timeout |
 | `lint` | namespace, read+maintain grants | Bounded integrity/freshness/contradiction/duplicate/orphan report; no implicit changes |
-| `maintain run` | namespace, maintain plus affected action grants | Bounded explicit job processing, lease/retry diagnostics; semantic judgment remains evidence-backed |
+| `maintain run` | namespace or `space`, maintain plus affected action grants; optional `expire_days` 1 to 3650 | Bounded explicit job processing, lease/retry diagnostics; semantic judgment remains evidence-backed. With `expire_days`, removes records not changed for that many days (decisions kept), older revisions and receipts, at most 2,000 records a run (`more`); space `main` is refused |
 | `bundle export` | namespace, explicit destination, export+read grants | Complete authorized knowledge_bundle from a snapshot; exclusive new output file by default |
 | `bundle import` | knowledge_bundle, explicit fresh destination namespace, import grant | Validate/stage/remap/commit atomically; no privilege import |
 | `backup create` | owner administration, explicit destination | Consistent full administrative backup and integrity manifest; distinct from content export |

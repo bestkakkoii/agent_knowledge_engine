@@ -9,7 +9,7 @@ use crate::platform;
 use crate::stage;
 use crate::store::{
     self, BRIDGES, CITATIONS, CREDENTIALS, EVIDENCE, IDEMPOTENCY, JOBS, NAMESPACES, PLANS, RECORDS,
-    REVISIONS, Reader, Row, Store, WITHDRAWALS, WriteTxn,
+    REVISIONS, Reader, Row, SPACES, Store, WITHDRAWALS, WriteTxn,
 };
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1970,15 +1970,78 @@ pub fn lint(service: &Service, session: &Session, payload: &Value) -> Result<Val
 /// stays queued and is returned as a repair obligation for an authorized
 /// agent. Nothing is marked done on the engine's own word. One run visits
 /// the 32 least-visited jobs.
+///
+/// With `expire_days`, the run also removes what a space of work state no
+/// longer needs: a page not changed for that many days, with its history,
+/// unless it is a decision, and the revisions of other pages older than
+/// that. Space `main`, which
+/// holds knowledge, is refused.
 pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
-    let namespace_id = json::string_field(payload, "namespace_id", "maintain")?.to_string();
+    json::reject_unknown(
+        payload,
+        &["namespace_id", "space", "expire_days"],
+        "maintain",
+    )?;
+    // A namespace is named by its id, or by the name agents give its space.
+    let namespace_id = match payload.get("space").and_then(Value::as_str) {
+        Some(space) => service
+            .store
+            .snapshot()
+            .get(&SPACES, &[space])?
+            .ok_or_else(|| missing("space"))?
+            .text("namespace_id")?,
+        None => json::string_field(payload, "namespace_id", "maintain")?.to_string(),
+    };
     domain::id(&namespace_id, "maintain")?;
+    let expire_days = match payload.get("expire_days") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|days| (1..=3650).contains(days))
+                .ok_or_else(|| invalid("maintain", "expire_days is 1 to 3650."))?,
+        ),
+    };
+    let cutoff = expire_days
+        .map(|days| time_utc::plus_days(&time_utc::now(), -days))
+        .transpose()?;
+    // What to remove is read outside the write, which only removes it.
+    let expiry = match &cutoff {
+        Some(cutoff) => {
+            let view = service.store.snapshot();
+            authorize(&view, session, &namespace_id, "maintain")?;
+            if view
+                .get(&SPACES, &["main"])?
+                .is_some_and(|row| row.str("namespace_id").ok() == Some(&namespace_id))
+            {
+                return Err(invalid(
+                    "maintain",
+                    "Space main holds knowledge and is never expired.",
+                ));
+            }
+            Some((cutoff.clone(), choose(&view, &namespace_id, cutoff)?))
+        }
+        None => None,
+    };
     let actor = session.clone();
     service
         .store
         .write(store::request_deadline(service.deadline_ms), move |txn| {
             credential_live(&*txn, &actor)?;
             authorize(&*txn, &actor, &namespace_id, "maintain")?;
+            let expired = match &expiry {
+                Some((cutoff, expiry)) => {
+                    let expired = expire(txn, &namespace_id, cutoff, expiry)?;
+                    txn.audit(
+                        Some(&namespace_id),
+                        &actor.principal_id,
+                        "maintain_expire",
+                        &expired.canonical(),
+                    )?;
+                    Some(expired)
+                }
+                None => None,
+            };
             let mut jobs = Vec::new();
             for job in txn.scan(&JOBS, &[&namespace_id])? {
                 if job.str("state")? == "queued" && job.str("kind")? == "recompile" {
@@ -2021,6 +2084,7 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
             Ok(Value::object([
                 ("schema_version", Value::from(1)),
                 ("object_type", Value::from("maintain_receipt")),
+                ("expired", expired.unwrap_or(Value::Null)),
                 ("processed", Value::from(closed)),
                 (
                     "pending",
@@ -2033,6 +2097,189 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
                 ("rewritten_records", Value::from(0)),
             ]))
         })
+}
+
+/// Revisions, each with the evidence it cites.
+type Cited = Vec<(String, Vec<String>)>;
+
+/// What an expiry removes from one namespace, chosen on a snapshot so the
+/// write that removes it is short: every record whose head changed before
+/// the cutoff, with its revisions and their evidence, except a decision; the
+/// older revisions of the records kept; the receipts older than the cutoff.
+/// At most `MOST` records are chosen; `more` says another run has work.
+struct Expiry {
+    /// (record, head seen, revisions with the evidence each cites)
+    gone: Vec<(String, String, Cited)>,
+    /// (record, head seen, older revisions, evidence they alone cite)
+    pruned: Vec<(String, String, Vec<String>, BTreeSet<String>)>,
+    receipts: Vec<[String; 3]>,
+    more: bool,
+}
+
+fn choose(view: &dyn Reader, namespace_id: &str, cutoff: &str) -> Result<Expiry> {
+    const MOST: usize = 2000;
+    let at = |document: &Value| {
+        document
+            .get("created_at")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    // Every revision of the namespace by record: (id, time, evidence).
+    let mut revisions: HashMap<String, Vec<(String, String, Vec<String>)>> = HashMap::new();
+    for row in view.scan(&REVISIONS, &[namespace_id])? {
+        let document = json::parse(row.str("document_json")?.as_bytes())?;
+        let cited = document
+            .get("citations")
+            .and_then(Value::as_array)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|item| item.get("evidence_id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        revisions.entry(row.text("record_id")?).or_default().push((
+            row.text("revision_id")?,
+            at(&document),
+            cited,
+        ));
+    }
+    let mut expiry = Expiry {
+        gone: Vec::new(),
+        pruned: Vec::new(),
+        receipts: Vec::new(),
+        more: false,
+    };
+    for row in view.scan(&RECORDS, &[namespace_id])? {
+        let record_id = row.text("record_id")?;
+        let head = row.text("head_revision_id")?;
+        let document = json::parse(row.str("document_json")?.as_bytes())?;
+        let history = revisions.remove(&record_id).unwrap_or_default();
+        // A decision, such as an allowance the guard reads, holds until an
+        // agent takes it back; only its older revisions go.
+        let decided = document.get("kind").and_then(Value::as_str) == Some("decision");
+        if !decided && at(&document).as_str() < cutoff {
+            if expiry.gone.len() == MOST {
+                expiry.more = true;
+                break;
+            }
+            let history = history.into_iter().map(|(id, _, ids)| (id, ids)).collect();
+            expiry.gone.push((record_id, head, history));
+            continue;
+        }
+        // A kept record keeps its head and what the newer revisions cite.
+        let (old, kept): (Vec<_>, Vec<_>) = history
+            .into_iter()
+            .partition(|(revision_id, time, _)| *revision_id != head && time.as_str() < cutoff);
+        if old.is_empty() {
+            continue;
+        }
+        let needed = kept
+            .iter()
+            .flat_map(|(_, _, ids)| ids.iter().cloned())
+            .collect::<BTreeSet<_>>();
+        let sources = old
+            .iter()
+            .flat_map(|(_, _, ids)| ids.iter().filter(|id| !needed.contains(*id)).cloned())
+            .collect();
+        let old = old.into_iter().map(|(id, _, _)| id).collect();
+        expiry.pruned.push((record_id, head, old, sources));
+    }
+    for row in view.scan(&IDEMPOTENCY, &[namespace_id])? {
+        if row.str("created_at")? < cutoff {
+            expiry.receipts.push(
+                ["principal_id", "operation", "idempotency_key"]
+                    .map(|column| row.text(column).unwrap_or_default()),
+            );
+        }
+    }
+    Ok(expiry)
+}
+
+/// Remove what `choose` found. A record whose head changed since is left
+/// for the next run, since what it cites may have changed with it.
+fn expire(
+    txn: &mut WriteTxn<'_>,
+    namespace_id: &str,
+    cutoff: &str,
+    expiry: &Expiry,
+) -> Result<Value> {
+    let (mut records, mut pruned, mut evidence, mut receipts) = (0_i64, 0_i64, 0_i64, 0_i64);
+    // Drop the citation of `evidence_id` by `record_id`, and the evidence
+    // once nothing cites it.
+    let uncite = |txn: &mut WriteTxn<'_>, evidence_id: &str, record_id: &str| -> Result<bool> {
+        txn.delete(&CITATIONS, &[namespace_id, evidence_id, record_id])?;
+        if txn
+            .scan_limit(&CITATIONS, &[namespace_id, evidence_id], 1)?
+            .is_empty()
+        {
+            txn.delete(&EVIDENCE, &[namespace_id, evidence_id])?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
+    let unchanged = |txn: &WriteTxn<'_>, record_id: &str, head: &str| -> Result<Option<Row>> {
+        Ok(txn
+            .get(&RECORDS, &[namespace_id, record_id])?
+            .filter(|row| row.str("head_revision_id").ok() == Some(head)))
+    };
+    let mut jobs: HashMap<String, Vec<String>> = HashMap::new();
+    if !expiry.gone.is_empty() {
+        for job in txn.scan(&JOBS, &[namespace_id])? {
+            let detail = json::parse(job.str("detail_json")?.as_bytes())?;
+            if let Some(record_id) = detail.get("record_id").and_then(Value::as_str) {
+                jobs.entry(record_id.to_string())
+                    .or_default()
+                    .push(job.text("job_id")?);
+            }
+        }
+    }
+    for (record_id, head, history) in &expiry.gone {
+        let Some(row) = unchanged(txn, record_id, head)? else {
+            continue;
+        };
+        if row.integer("eligible")? == 1 {
+            let document = json::parse(row.str("document_json")?.as_bytes())?;
+            index_record(txn, namespace_id, record_id, &document, false, None)?;
+            adjust_active(txn, namespace_id, true, false)?;
+        }
+        let mut sources = BTreeSet::new();
+        for (revision_id, ids) in history {
+            txn.delete(&REVISIONS, &[namespace_id, revision_id])?;
+            sources.extend(ids.iter().cloned());
+        }
+        for evidence_id in &sources {
+            evidence += i64::from(uncite(txn, evidence_id, record_id)?);
+        }
+        for job_id in jobs.remove(record_id).unwrap_or_default() {
+            txn.delete(&JOBS, &[namespace_id, &job_id])?;
+        }
+        txn.delete(&RECORDS, &[namespace_id, record_id])?;
+        records += 1;
+    }
+    for (record_id, head, old, sources) in &expiry.pruned {
+        if unchanged(txn, record_id, head)?.is_none() {
+            continue;
+        }
+        for revision_id in old {
+            txn.delete(&REVISIONS, &[namespace_id, revision_id])?;
+            pruned += 1;
+        }
+        for evidence_id in sources {
+            evidence += i64::from(uncite(txn, evidence_id, record_id)?);
+        }
+    }
+    for [principal_id, operation, key] in &expiry.receipts {
+        txn.delete(&IDEMPOTENCY, &[namespace_id, principal_id, operation, key])?;
+        receipts += 1;
+    }
+    Ok(Value::object([
+        ("before", Value::from(cutoff)),
+        ("records", Value::from(records)),
+        ("revisions_pruned", Value::from(pruned)),
+        ("evidence", Value::from(evidence)),
+        ("receipts", Value::from(receipts)),
+        ("more", Value::Bool(expiry.more)),
+    ]))
 }
 
 pub fn bundle_export(service: &Service, session: &Session, payload: &Value) -> Result<Value> {

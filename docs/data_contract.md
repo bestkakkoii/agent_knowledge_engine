@@ -157,8 +157,9 @@ checks provide authority and consistency. An empty batch is invalid.
 Idempotency is scoped to authenticated principal, namespace and operation. The
 server hashes canonical validated request content with an explicitly pinned
 canonicalization policy, stores the hash and receipt atomically, and rejects reuse
-with different content. Receipt retention and expiry must be documented before
-implementation; an expired token never silently proves a former commit absent.
+with different content. Receipts are kept until `maintain run` with
+`expire_days` removes those older than that from its namespace, which space
+`main` refuses; an expired token never silently proves a former commit absent.
 Clients retry a timeout with the same token, then inspect the durable receipt.
 Exactly-once external/model side effects are not promised.
 

@@ -144,7 +144,7 @@ the command prints the allowance's key and how to take it back.
 What the user said, the summary of a compaction and your last reply are kept
 for the directory's repository without you doing anything, and the next
 session there starts with them. `ake resume` prints them. Every message
-an agent received is kept word for word in space `work`: `ake recall --space
+an agent received in the last weeks is kept word for word in space `work`: `ake recall --space
 work "<message id or subject>"` finds an earlier verdict or brief. For a handoff that
 needs more than that, `ake handoff` takes a state on standard input: the
 goal, the user's standing instructions, decisions with reasons, what is done,
