@@ -71,7 +71,8 @@ its age, space `main` refused, a second run finding nothing, and the space
 exported and imported into an empty namespace afterwards, with its revisions
 listed in either order; each reply a page of its own, the newest shown.
 
-The Python tests cover: hook entries added beside the ones a harness holds
+The Python tests cover: the other names of a page accepted in a bundle within
+their limits; hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command
 form each harness's shell runs; Grok's own memory turned off and put back,
 and a memory setting the user made left alone.

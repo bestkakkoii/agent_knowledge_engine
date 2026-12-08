@@ -575,6 +575,7 @@ pub fn remember(
                     ("compiled", Value::Bool(false)),
                     ("lifecycle", Value::from("active")),
                     ("disputed", Value::Bool(false)),
+                    ("superseded_by", Value::Null),
                     (
                         "validation",
                         Value::object([

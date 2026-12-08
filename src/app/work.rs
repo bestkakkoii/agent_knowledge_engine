@@ -2296,7 +2296,15 @@ pub fn bundle_export(service: &Service, session: &Session, payload: &Value) -> R
     }
     let mut revisions = Vec::new();
     for row in view.scan(&REVISIONS, &[&namespace_id])? {
-        revisions.push(json::parse(row.str("document_json")?.as_bytes())?);
+        let mut revision = json::parse(row.str("document_json")?.as_bytes())?;
+        // A page an agent wrote before revisions named it says nothing of
+        // what supersedes it, which is nothing.
+        if revision.get("superseded_by").is_none()
+            && let Value::Object(fields) = &mut revision
+        {
+            fields.push(("superseded_by".to_string(), Value::Null));
+        }
+        revisions.push(revision);
     }
     let mut heads = Vec::new();
     for row in view.scan(&RECORDS, &[&namespace_id])? {

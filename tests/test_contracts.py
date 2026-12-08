@@ -143,6 +143,17 @@ class contract_tests(unittest.TestCase):
                 objects(bundle[field])[0]["namespace_id"] = "9" * 32
                 self.assertIn("namespace_mismatch", self.codes(bundle))
 
+    def test_revision_aliases(self) -> None:
+        # A page an agent writes carries the other names it is asked by.
+        bundle = self.bundle()
+        revision = objects(bundle["revisions"])[0]
+        revision["aliases"] = ["build cap", "cargo jobs"]
+        self.assertNotIn("schema_violation", self.codes(bundle))
+        revision["aliases"] = ["name"] * 17
+        self.assertIn("schema_violation", self.codes(bundle))
+        revision["aliases"] = [""]
+        self.assertIn("schema_violation", self.codes(bundle))
+
     def test_missing_evidence_and_forged_citation(self) -> None:
         bundle = self.bundle()
         citation = objects(objects(bundle["revisions"])[0]["citations"])[0]
