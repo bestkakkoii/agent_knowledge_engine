@@ -426,8 +426,13 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         };
         let (text, cut) = clip(field(page, "text"), most);
         out.push_str(&format!(
-            "[{}] {}{}\n",
+            "[{}] {}{}{}\n",
             field(page, "at"),
+            if mail(&text) {
+                "agent mail, not the user: "
+            } else {
+                ""
+            },
             text.trim_end(),
             if cut { " (cut)" } else { "" }
         ));
@@ -602,6 +607,38 @@ fn answer(
 
 /// The summary a harness wrote, without the draft some write before it
 /// and without the tags around it.
+/// What a prompt asks, as recall queries that take turns: a long one is
+/// read by its opening, its end and its last line, since a brief often
+/// opens with what a harness or an orchestrator puts first and ends with
+/// the task.
+fn asked(prompt: &str) -> Vec<Value> {
+    const OPENING: usize = 500;
+    const END: usize = 1500;
+    const LINE: usize = 500;
+    let count = prompt.chars().count();
+    if count <= OPENING + END {
+        return vec![Value::from(prompt)];
+    }
+    let end = prompt.chars().skip(count - END).collect::<String>();
+    let line = prompt
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| truncate(line.trim(), LINE))
+        .unwrap_or_default();
+    let mut queries = vec![Value::from(truncate(prompt, OPENING)), Value::from(end)];
+    if line.chars().count() >= SHORTEST {
+        queries.push(Value::from(line));
+    }
+    queries
+}
+
+/// Whether a kept prompt is mail from another agent rather than something
+/// the user typed: Orca puts such mail where a prompt goes.
+fn mail(text: &str) -> bool {
+    text.trim_start().starts_with("──── From:")
+}
+
 fn digest(summary: &str) -> &str {
     let text = summary
         .rsplit_once("</analysis>")
@@ -885,10 +922,7 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
     let Some(found) = engine.ask(
         "recall",
         &Value::object([
-            (
-                "queries",
-                Value::Array(vec![Value::from(truncate(prompt, 2000))]),
-            ),
+            ("queries", Value::Array(asked(prompt))),
             ("budget", Value::from(200)),
             ("max_pages", Value::from(i64::try_from(HINTS).unwrap_or(4))),
             ("strategy", Value::from("hint")),

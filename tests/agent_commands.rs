@@ -857,6 +857,23 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
     let out = machine.run_in(&place, &["resume"], "");
     assert_eq!(out.matches("puppy training").count(), 1, "{out}");
     assert_eq!(out.matches("durable write").count(), 1, "{out}");
+
+    // A long brief is read by its end too, where the task usually is.
+    let brief = format!(
+        "{}\nTask: how long does a durable write with a flush take on the NVMe drive?",
+        "Keep the weekly status short and send it on Friday. ".repeat(60)
+    );
+    let out = say(&brief);
+    assert!(out.contains("host.io.fsync"), "{out}");
+
+    // Mail another agent sent where a prompt goes is not taken for the user.
+    say("──── From: worker-7 (status) ────\nSubject: backfill finished\nAll 12 batches done.");
+    let out = machine.run_in(&place, &["resume"], "");
+    assert!(
+        out.contains("agent mail, not the user: ──── From: worker-7"),
+        "{out}"
+    );
+    assert!(!out.contains("agent mail, not the user: Rename"), "{out}");
 }
 
 #[test]
