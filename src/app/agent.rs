@@ -297,7 +297,7 @@ pub fn remember(
         payload,
         &[
             "space", "key", "title", "kind", "body", "replace", "append", "aliases", "links",
-            "source", "reason",
+            "source", "reason", "checked",
         ],
         "remember",
     )?;
@@ -392,6 +392,25 @@ pub fn remember(
                 .as_str()
                 .filter(|text| !text.is_empty())
                 .ok_or_else(|| invalid("remember", "source must be a non-empty string."))?
+                .to_string(),
+        ),
+    };
+    // How the writer checked the page itself: the command and what it
+    // showed, or the source it read. A revision that does not say is
+    // unchecked, so text added later never borrows an earlier check.
+    let checked = match payload.get("checked") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && text.chars().count() <= 2048)
+                .ok_or_else(|| {
+                    invalid(
+                        "remember",
+                        "checked says how the page was checked, in at most 2048 characters.",
+                    )
+                })?
                 .to_string(),
         ),
     };
@@ -510,7 +529,10 @@ pub fn remember(
                             && document.get("kind").and_then(Value::as_str) == Some(kind.as_str())
                             && aliases_of(document) == aliases
                             && edge_pairs(document) == edges
-                            && source_of(&*txn, &namespace_id, document)? == source;
+                            && source_of(&*txn, &namespace_id, document)? == source
+                            && checked.as_deref().is_none_or(|method| {
+                                checked_of(document).is_some_and(|(_, said)| said == method)
+                            });
                         if unchanged {
                             return Ok((
                                 receipt(&space, &key, row.integer("head_number")?, "unchanged"),
@@ -578,11 +600,18 @@ pub fn remember(
                     ("superseded_by", Value::Null),
                     (
                         "validation",
-                        Value::object([
-                            ("level", Value::from("unverified")),
-                            ("checked_at", Value::Null),
-                            ("method", Value::Null),
-                        ]),
+                        match &checked {
+                            Some(method) => Value::object([
+                                ("level", Value::from("source_checked")),
+                                ("checked_at", Value::from(now.as_str())),
+                                ("method", Value::from(method.as_str())),
+                            ]),
+                            None => Value::object([
+                                ("level", Value::from("unverified")),
+                                ("checked_at", Value::Null),
+                                ("method", Value::Null),
+                            ]),
+                        },
                     ),
                     (
                         "applicability",
@@ -796,6 +825,24 @@ fn links_of(view: &dyn Reader, namespace_id: &str, page: &Page) -> Result<Vec<Va
     Ok(links)
 }
 
+/// When and how a revision was checked, if it was.
+fn checked_of(document: &Value) -> Option<(&str, &str)> {
+    let validation = document.get("validation")?;
+    if validation.get("level").and_then(Value::as_str)? == "unverified" {
+        return None;
+    }
+    Some((
+        validation
+            .get("checked_at")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        validation
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    ))
+}
+
 fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Result<Value> {
     let body_tokens = estimate_tokens(page.field("body"));
     let shown = estimate_tokens(&text);
@@ -819,6 +866,12 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
         ("via", Value::Null),
         ("links", Value::Array(links_of(view, namespace_id, page)?)),
     ]);
+    if let (Some((at, method)), Value::Object(fields)) = (checked_of(&page.document), &mut card) {
+        fields.push((
+            "checked".to_string(),
+            Value::object([("at", Value::from(at)), ("method", Value::from(method))]),
+        ));
+    }
     // Named only when there are any, so a page that cites none reads as it
     // did before.
     if let (false, Value::Object(fields)) = (missing.is_empty(), &mut card) {

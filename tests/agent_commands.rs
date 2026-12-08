@@ -1862,3 +1862,73 @@ The verifier interpreter with ruff and mypy is in the tools environment.
     assert!(out.contains("memory.apa.owner"), "{out}");
     assert!(!out.contains("2026-12"), "{out}");
 }
+
+#[test]
+fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
+    let machine = Machine::new();
+    let method = "cargo test --release: 47 passed on 2026-12-08";
+    machine.ok(&[
+        "remember",
+        "build.release-tests",
+        "--title",
+        "Release tests pass",
+        "--body",
+        "The release suite passes.",
+        "--checked",
+        method,
+    ]);
+    let out = machine.ok(&["get", "build.release-tests"]);
+    assert!(out.contains(&format!(": {method}\n")), "{out}");
+    assert!(out.contains("\nchecked 20"), "{out}");
+    let card = json::parse(
+        machine
+            .ok(&["get", "build.release-tests", "--json"])
+            .trim()
+            .as_bytes(),
+    )
+    .expect("json");
+    let checked = card
+        .get("pages")
+        .and_then(Value::as_array)
+        .and_then(|pages| pages.first())
+        .and_then(|page| page.get("checked"))
+        .cloned()
+        .expect("checked");
+    assert_eq!(checked.get("method").and_then(Value::as_str), Some(method));
+    // Text added without a check leaves the page unchecked.
+    machine.ok(&[
+        "remember",
+        "build.release-tests",
+        "--append",
+        "It also passes in debug.",
+    ]);
+    let out = machine.ok(&["get", "build.release-tests"]);
+    assert!(!out.contains("\nchecked "), "{out}");
+    // Checking the same text again is a new revision, not unchanged.
+    let out = machine.ok(&[
+        "remember",
+        "build.release-tests",
+        "--body",
+        "The release suite passes.\n\nIt also passes in debug.",
+        "--checked",
+        "cargo test and cargo test --release: all passed",
+    ]);
+    assert!(out.contains("r3"), "{out}");
+    assert!(
+        machine
+            .ok(&["get", "build.release-tests"])
+            .contains(": cargo test and cargo test --release: all passed\n")
+    );
+    let (code, out) = machine.run(
+        &[
+            "remember",
+            "build.release-tests",
+            "--append",
+            "x",
+            "--checked",
+            " ",
+        ],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+}

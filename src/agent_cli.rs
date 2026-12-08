@@ -19,7 +19,7 @@ Agent commands (plain text out, --json for JSON):
   ake recall <task or question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
   ake remember <key> --title <text> [--kind <kind>] [--body <text> | --file <path>]
                [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
-               [--no-aliases] [--no-links]
+               [--checked <the command you ran and what it showed>] [--no-aliases] [--no-links]
                The body replaces the page's body. A revision keeps the title, kind, aliases,
                links and source it does not state. To change part of a page instead:
   ake remember <key> --replace <old text> --with <new text>    old text found exactly once
@@ -88,7 +88,7 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
             "--help" => return Ok(None),
             "--config" | "--space" | "--budget" | "--pages" | "--scope" | "--strategy"
             | "--title" | "--kind" | "--body" | "--file" | "--source" | "--reason" | "--alias"
-            | "--link" | "--work" | "--replace" | "--with" | "--append" => {
+            | "--link" | "--work" | "--replace" | "--with" | "--append" | "--checked" => {
                 let Some(value) = args.get(index) else {
                     // The general parser reports flags of the other commands.
                     if parsed.command.is_empty() {
@@ -307,6 +307,7 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
             put("kind", text("--kind"));
             put("source", text("--source"));
             put("reason", text("--reason"));
+            put("checked", text("--checked"));
             if arguments.no_aliases && !arguments.aliases.is_empty()
                 || arguments.no_links && !arguments.links.is_empty()
             {
@@ -447,6 +448,13 @@ fn render_card(out: &mut String, page: &Value, command: &str) {
     }
     if let Some(source) = page.get("source").and_then(Value::as_str) {
         out.push_str(&format!("source: {source}\n"));
+    }
+    if let Some(checked) = page.get("checked") {
+        out.push_str(&format!(
+            "checked {}: {}\n",
+            field(checked, "at").get(..10).unwrap_or(""),
+            field(checked, "method")
+        ));
     }
     let missing = items(page, "missing_paths")
         .iter()

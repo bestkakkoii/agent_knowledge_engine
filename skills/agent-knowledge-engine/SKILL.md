@@ -42,6 +42,8 @@ by itself; commands answer in plain text sized for your context.
    - `<- linked from <key>` — this page came along because that one depends on it.
    - `gone from this host: <path>` — the page cites a path that no longer
      exists; correct the page once you know where it went.
+   - `checked <date>: <how>` — its writer ran that check on this text. A page
+     without the line says in its text how each claim is known.
 
 4. Recall is done when every question has a page that answers it, or when one
    retry with different words and a look at `ake index <key prefix>` found
@@ -91,7 +93,9 @@ the next `--help` already says stays there.
    One subject per page, complete without the conversation it came from.
    Say how each claim is known: the owner's words (quoted, with the date),
    observed (the command and what it showed), or inferred (from what). Write
-   an inference as one, never as a fact.
+   an inference as one, never as a fact. When you ran the check yourself,
+   also pass `--checked "<the command and what it showed>"`; a later revision
+   without it reads as unchecked.
 4. Make it findable by people who word it differently:
    - `--alias` for every other name: the term in the language the user
      writes in, the abbreviation, the error message it explains.

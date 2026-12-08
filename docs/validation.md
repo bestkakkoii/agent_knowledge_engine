@@ -69,7 +69,9 @@ followed by full-width punctuation; a work page left alone for the days
 evidence a kept page's older revision cites kept, an allowance kept whatever
 its age, space `main` refused, a second run finding nothing, and the space
 exported and imported into an empty namespace afterwards, with its revisions
-listed in either order; each reply a page of its own, the newest shown.
+listed in either order; each reply a page of its own, the newest shown; a
+page written with `--checked` showing when and how, a revision without it
+unchecked, and the same text checked again kept as a new revision.
 
 The Python tests cover: the other names of a page accepted in a bundle within
 their limits; hook entries added beside the ones a harness holds

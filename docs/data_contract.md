@@ -100,7 +100,7 @@ instead of storing a broken graph for a later lint to discover.
 | compiled | durable synthesis rather than a direct stored record; does not select a retrieval algorithm |
 | lifecycle | active, superseded or revoked; a state change is a new immutable revision |
 | disputed | contradictory support remains unresolved, independently of lifecycle |
-| validation | unverified, source_checked or reproduced with method/time; not a numeric probability |
+| validation | unverified, source_checked or reproduced with method/time; not a numeric probability. An agent page is source_checked only when its writer passes `--checked <how>`, and each revision states its own |
 | applicability | project, platform, exact component observation, assumptions and validity interval |
 | freshness | computed current/stale/unknown from source/admissibility/expiry/dependency state |
 
