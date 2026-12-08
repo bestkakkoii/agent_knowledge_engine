@@ -2216,6 +2216,12 @@ pub fn backup_create(service: &Service, session: &Session, payload: &Value) -> R
         ("content", content),
     ]);
     write_exclusive(&destination, &document)?;
+    let actor = session.principal_id.clone();
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            txn.audit(None, &actor, "backup_create", "{}")
+        })?;
     Ok(Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("backup_receipt")),
@@ -2263,20 +2269,41 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
         ));
     }
     let model = Model::configured(config)?;
-    let store = Store::create(&database)?;
+    // The store is built beside its place and moved there whole, so a
+    // restore that fails leaves no store, not a half-filled one.
+    let staging = database.with_file_name(format!("store.restoring-{}", random_id()?));
     let content = content.clone();
-    store.write(store::request_deadline(config.deadline_ms), move |txn| {
-        for table in store::BACKUP_TABLES {
-            for object in content
-                .get(table.name)
-                .and_then(Value::as_array)
-                .unwrap_or(&[])
-            {
-                txn.put(&Row::from_object(table, object))?;
+    let deadline = store::request_deadline(config.deadline_ms);
+    let filled = Store::create(&staging).and_then(|store| {
+        store.write(deadline, move |txn| {
+            for table in store::BACKUP_TABLES {
+                for object in content
+                    .get(table.name)
+                    .and_then(Value::as_array)
+                    .unwrap_or(&[])
+                {
+                    let mut object = object.clone();
+                    // A new generation: a write prepared against the store
+                    // the backup came from is refused, not applied to this.
+                    if table.name == NAMESPACES.name {
+                        set_field(&mut object, "epoch", Value::from(random_id()?));
+                    }
+                    txn.put(&Row::from_object(table, &object))?;
+                }
             }
+            rebuild_indexes(txn, model.as_deref())
+        })
+    });
+    let placed = filled.and_then(|()| {
+        std::fs::rename(&staging, &database)
+            .map_err(|error| crate::error::unavailable("restore", error.to_string()))
+    });
+    if let Err(error) = placed {
+        if staging.is_dir() && platform::reject_reparse(&staging).is_ok() {
+            let _ = std::fs::remove_dir_all(&staging);
         }
-        rebuild_indexes(txn, model.as_deref())
-    })?;
+        return Err(error);
+    }
     Ok(Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("restore_receipt")),
@@ -2363,20 +2390,45 @@ fn rebuild_indexes(txn: &mut WriteTxn<'_>, model: Option<&Model>) -> Result<()> 
     }
     Ok(())
 }
+/// Write a new file whole or not at all: the content goes to a file beside
+/// it, is flushed to the disk, and is then linked in under its name, which
+/// fails when that name exists. An interrupted write leaves no file under
+/// the name, only the one beside it.
 fn write_exclusive(path: &Path, value: &Value) -> Result<()> {
+    let failed = |error: std::io::Error| crate::error::unavailable("output", error.to_string());
     if let Some(parent) = path.parent() {
         platform::reject_reparse(parent)?;
     }
-    let mut file = platform::create_exclusive(path)
-        .map_err(|error| crate::error::unavailable("output", error.to_string()))?;
-    use std::io::Write;
-    file.write_all(value.canonical().as_bytes())
-        .map_err(|error| crate::error::unavailable("output", error.to_string()))?;
-    file.write_all(b"\n")
-        .map_err(|error| crate::error::unavailable("output", error.to_string()))?;
-    platform::restrict_to_user(path)
-        .map_err(|error| crate::error::unavailable("output", error.to_string()))?;
-    Ok(())
+    if path.exists() {
+        return Err(conflict("output", "The destination already exists."));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("output", "The destination names no file."))?;
+    let partial = path.with_file_name(format!(
+        "{}.partial-{}",
+        name.to_string_lossy(),
+        random_id()?
+    ));
+    let written = (|| {
+        let mut file = platform::create_exclusive(&partial).map_err(failed)?;
+        use std::io::Write;
+        file.write_all(value.canonical().as_bytes())
+            .map_err(failed)?;
+        file.write_all(b"\n").map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        drop(file);
+        platform::restrict_to_user(&partial).map_err(failed)?;
+        std::fs::hard_link(&partial, path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                conflict("output", "The destination already exists.")
+            } else {
+                failed(error)
+            }
+        })
+    })();
+    let _ = std::fs::remove_file(&partial);
+    written
 }
 
 pub(super) fn namespace_row(view: &dyn Reader, namespace_id: &str) -> Result<Row> {

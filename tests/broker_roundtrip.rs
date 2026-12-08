@@ -671,6 +671,22 @@ fn broker_persists_and_retrieves_without_semantic() {
         )])),
     );
     assert_eq!(code, 0, "{saved:?}");
+    // A backup never replaces a file, and a refused one leaves nothing beside it.
+    let (code, again) = invoke(
+        &owner_config,
+        &["backup", "create"],
+        Some(&Value::object([(
+            "destination",
+            Value::from(backup.to_str().expect("utf8")),
+        )])),
+    );
+    assert_ne!(code, 0, "{again:?}");
+    let beside = std::fs::read_dir(backup.parent().expect("parent"))
+        .expect("listing")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".partial-"))
+        .count();
+    assert_eq!(beside, 0);
     let (code, stopped) = invoke(&owner_config, &["serve", "stop"], None);
     assert_eq!(code, 0, "{stopped:?}");
     drop(_broker);
@@ -694,12 +710,31 @@ fn broker_persists_and_retrieves_without_semantic() {
     );
     assert_eq!(code, 0, "{restore:?}");
     let restored_broker = Broker::start(&restored_config, None);
-    let (code, again) = invoke(
-        &worker_config_for(&scratch, &restored, &restored_pipe, &worker_token),
+    let restored_worker = worker_config_for(&scratch, &restored, &restored_pipe, &worker_token);
+    // The restored store is a new generation: the epoch of the store the
+    // backup came from is refused.
+    let (code, stale) = invoke(
+        &restored_worker,
         &["query"],
         Some(&query(&namespace_id, &epoch, "lexical", Some("佇列"), None)),
     );
+    assert_ne!(code, 0, "{stale:?}");
+    let Value::Object(fields) = query(&namespace_id, &epoch, "lexical", Some("佇列"), None)
+    else {
+        unreachable!()
+    };
+    let unpinned = Value::Object(
+        fields
+            .into_iter()
+            .filter(|(name, _)| name != "expected_generation_epoch")
+            .collect(),
+    );
+    let (code, again) = invoke(&restored_worker, &["query"], Some(&unpinned));
     assert_eq!(code, 0, "{again:?}");
+    assert_ne!(
+        again.get("generation_epoch").and_then(Value::as_str),
+        Some(epoch.as_str())
+    );
     assert_eq!(
         again
             .get("hits")
