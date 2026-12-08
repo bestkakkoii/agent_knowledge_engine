@@ -475,6 +475,9 @@ def measure_round(
     duration_s: float,
 ) -> json_object:
     sessions = [Session(endpoint, token) for _ in range(clients)]
+    # Each round writes keys of its own, so a warm-up or an earlier
+    # repetition shows no conflict in the round after it.
+    round_id = secrets.token_hex(4)
     exact: list[float] = []
     lexical: list[float] = []
     writes: list[float] = []
@@ -541,7 +544,9 @@ def measure_round(
                 else:
                     body = one_kib_body(records + slot + len(local_writes) * clients)
                     item = evidence(namespace_id, body)
-                    record = revision(namespace_id, f"live.{slot}.{len(local_writes)}", body, item)
+                    record = revision(
+                        namespace_id, f"live.{round_id}.{slot}.{len(local_writes)}", body, item
+                    )
                     session.call(
                         "record_revise",
                         {"batch": batch(namespace_id, epoch, item, record)},
