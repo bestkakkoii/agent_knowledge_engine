@@ -118,12 +118,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # The engine uses std APIs newer than the current stable release,
-      # so CI builds with the nightly the host builds with.
-      - name: Select the pinned nightly toolchain
+      # rust-toolchain.toml names the one toolchain the host builds with.
+      - name: Install the pinned toolchain
         run: |
-          rustup toolchain install nightly-2026-12-05 --profile minimal --component rustfmt,clippy
-          rustup default nightly-2026-12-05
+          rustup toolchain install --no-self-update
           rustc --version
 
       - name: Check formatting

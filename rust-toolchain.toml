@@ -1,0 +1,7 @@
+# The one toolchain that builds the engine, on the host and in CI.
+# CommandExt::inherit_handles is not in stable 1.100; move to the first
+# stable release that builds the engine.
+[toolchain]
+channel = "nightly-2026-12-05"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

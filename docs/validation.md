@@ -21,7 +21,7 @@ python tools/upgrade_check.py --old <ake of main> --new <ake of the candidate>  
 ```
 
 CI runs the Python checks on Windows and Linux and the cargo steps on
-Windows, with the pinned nightly the host builds with.
+Windows, with the toolchain `rust-toolchain.toml` pins for the host too.
 
 `cargo test` covers, among others: a failed or panicking write job changes
 nothing; concurrent revisions all commit; a broker that exits just before the
