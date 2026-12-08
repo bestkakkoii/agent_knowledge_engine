@@ -1,0 +1,7 @@
+version: 2
+secret:
+  ignored_matches:
+    # sha256 of the fake sk- key in the src/crypto.rs unit test
+    # secrets_are_found_and_prose_is_not; it exists to be detected.
+    - name: crypto.rs detector test fixture
+      match: 009f054922712c0302f7a7f9f8301a906ff4ac34200b06ad86f0fa2e88824b98
