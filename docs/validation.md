@@ -56,7 +56,12 @@ a page written before a model was configured found by meaning once the
 broker starts with one; a backup that never replaces a file and leaves
 nothing beside it when refused; a restored store refusing the generation
 epoch of the store it came from; a compile plan prepared twice returned
-once.
+once; part of a page replaced or appended to in place, text found twice or
+not at all refused, a revision without a title keeping it, and Windows line
+ends stored as LF; a session pointed to a page once, never to a page of
+another repository agents work in, and not pointed anywhere by the envelope
+of agent mail; an identifier found by its words with a model configured; a
+state written before a compaction marked older than its summary.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command

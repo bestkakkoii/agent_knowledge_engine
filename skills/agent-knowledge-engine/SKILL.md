@@ -87,6 +87,9 @@ the next `--help` already says stays there.
 
    Lead with the conclusion, then how to apply it, then how it was verified.
    One subject per page, complete without the conversation it came from.
+   Say how each claim is known: the owner's words (quoted, with the date),
+   observed (the command and what it showed), or inferred (from what). Write
+   an inference as one, never as a fact.
 4. Make it findable by people who word it differently:
    - `--alias` for every other name: the term in the language the user
      writes in, the abbreviation, the error message it explains.
@@ -96,9 +99,12 @@ the next `--help` already says stays there.
      along), `supersedes`, `contradicts` or `related_to`. The linked page must
      exist.
    - `--source <url or path>` when the knowledge came from one.
-   An update keeps the kind, aliases, links and source it does not state;
-   `--no-aliases` and `--no-links` remove them.
-5. The write is done when `ake` prints `created`, `updated` or `unchanged`
+   An update keeps the title, kind, aliases, links and source it does not
+   state; `--no-aliases` and `--no-links` remove them.
+5. To change part of a page, give only the change: `--replace "<old text>"
+   --with "<new text>"` (the old text must occur once) or `--append "<text>"`.
+   When you move or delete a path or file a page cites, change the page too.
+6. The write is done when `ake` prints `created`, `updated` or `unchanged`
    with the key. Anything else is an `error` line that says what to fix.
 
 `ake forget <key> --reason "<why>"` retires a page that is wrong. Credentials
@@ -135,7 +141,9 @@ the command prints the allowance's key and how to take it back.
 
 What the user said, the summary of a compaction and your last reply are kept
 for the directory's repository without you doing anything, and the next
-session there starts with them. `ake resume` prints them. For a handoff that
+session there starts with them. `ake resume` prints them. Every message
+an agent received is kept word for word in space `work`: `ake recall --space
+work "<message id or subject>"` finds an earlier verdict or brief. For a handoff that
 needs more than that, `ake handoff` takes a state on standard input: the
 goal, the user's standing instructions, decisions with reasons, what is done,
 what is next. `ake handoff --done` closes the work.
@@ -147,6 +155,7 @@ ake recall <question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>
 ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --file <path>]
              [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
              [--no-aliases] [--no-links]
+ake remember <key> --replace <old text> --with <new text> | --append <text>
 ake get <key>...
 ake index [<key prefix>] [--budget <tokens>]
 ake forget <key> --reason <text>

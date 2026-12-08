@@ -15,10 +15,11 @@ use crate::platform;
 use crate::stage;
 use crate::store::{self, CREDENTIALS, NAMESPACES, Reader, Row, Store};
 use crate::time_utc;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 pub(crate) const INSTANCE_SCOPE: &str = "00000000000000000000000000000000";
 pub(crate) const ACTIONS: &[&str] = &[
@@ -44,6 +45,46 @@ pub struct Service {
     pub endpoint: String,
     pub data_root: PathBuf,
     pub stop: Arc<AtomicBool>,
+    /// The pages each agent session was already pointed to beside a
+    /// prompt. Kept in memory: losing it on a restart costs a repeat.
+    pub hinted: Arc<Mutex<Hinted>>,
+}
+
+/// Pages named to agent sessions, by session.
+#[derive(Default)]
+pub struct Hinted {
+    sessions: HashMap<String, (Instant, HashSet<String>)>,
+}
+
+impl Hinted {
+    /// Sessions remembered at once; the longest idle is let go first.
+    const SESSIONS: usize = 1024;
+
+    pub fn shown(&self, session: &str) -> HashSet<String> {
+        self.sessions
+            .get(session)
+            .map(|(_, keys)| keys.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn add(&mut self, session: &str, keys: impl IntoIterator<Item = String>) {
+        if !self.sessions.contains_key(session) && self.sessions.len() >= Self::SESSIONS {
+            let idle = self
+                .sessions
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(name, _)| name.clone());
+            if let Some(idle) = idle {
+                self.sessions.remove(&idle);
+            }
+        }
+        let entry = self
+            .sessions
+            .entry(session.to_string())
+            .or_insert_with(|| (Instant::now(), HashSet::new()));
+        entry.0 = Instant::now();
+        entry.1.extend(keys);
+    }
 }
 
 #[derive(Clone)]
@@ -167,6 +208,7 @@ pub async fn open_service(config: &Config) -> Result<Service> {
         endpoint: config.endpoint.clone(),
         data_root: config.data_root.clone(),
         stop: Arc::new(AtomicBool::new(false)),
+        hinted: Arc::default(),
     })
 }
 

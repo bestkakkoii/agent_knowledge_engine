@@ -252,7 +252,7 @@ fn allowance(path: &Path) -> String {
 
 /// A path as this system spells it: Git Bash on Windows writes `C:\x` as
 /// `/c/x`.
-fn local(path: &str) -> String {
+pub(crate) fn local(path: &str) -> String {
     let bytes = path.as_bytes();
     if cfg!(windows)
         && bytes.len() >= 3
@@ -347,6 +347,7 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         pages.iter().find(|page| field(page, "key") == key)
     };
     let closed = page("closed").map_or("", |page| field(page, "at"));
+    let summarized = page("summary").map_or("", |page| field(page, "at"));
     let mut out = String::new();
     // A quarter is held back for what the user said: a summary retells
     // it, and only the kept messages have it word for word.
@@ -371,7 +372,17 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         };
         // A summary kept before the draft was left out still holds it.
         let (text, cut) = clip(digest(field(page, "text")), share.min(left));
-        out.push_str(&format!("{label}, {}:\n{text}\n", field(page, "at")));
+        // A state written before the last compaction is no longer current.
+        let older = part == "state" && summarized > field(page, "at");
+        out.push_str(&format!(
+            "{label}, {}{}:\n{text}\n",
+            field(page, "at"),
+            if older {
+                "; older than the summary below, which is current"
+            } else {
+                ""
+            }
+        ));
         if cut {
             out.push_str(&format!(
                 "(cut; whole: {ake} get --space {SPACE} {})\n",
@@ -629,6 +640,96 @@ fn asked(prompt: &str) -> Vec<Value> {
         queries.push(Value::from(line));
     }
     queries
+}
+
+/// What a prompt says without the envelope Orca puts around agent mail: the
+/// sender line, rules and the reply and payload notes are the same in every
+/// message, so they would point every message to the same pages.
+fn essence(prompt: &str) -> String {
+    prompt
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            !(line.starts_with("──── From:")
+                || line.starts_with("[Reply:")
+                || line.starts_with("[Payload:")
+                || line.starts_with("[Agent mail.")
+                || !line.is_empty() && line.chars().all(|ch| ch == '─'))
+        })
+        .map(|line| line.strip_prefix("Subject: ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+/// The repository a place belongs to, named as page keys spell a project:
+/// the directory that holds its Git data, also from a linked worktree.
+fn project_of(place: &Path) -> Option<String> {
+    let git = place.join(".git");
+    let root = if git.is_dir() {
+        place.to_path_buf()
+    } else {
+        let link = std::fs::read_to_string(&git).ok()?;
+        let target = PathBuf::from(link.trim().strip_prefix("gitdir:")?.trim());
+        target
+            .ancestors()
+            .find(|ancestor| ancestor.file_name().is_some_and(|name| name == ".git"))?
+            .parent()?
+            .to_path_buf()
+    };
+    let name = root.file_name()?.to_str()?;
+    Some(guard::slug(&name.replace('_', "-")))
+}
+
+/// The projects whose pages an agent working at `place` is not pointed to:
+/// every other repository agents work in, apart from one named as part of
+/// this one (`bluecghp` and `bluecghp-frontend`). The store learns each
+/// repository the first time an agent works in it.
+fn other_projects(engine: &Engine, place: &Path) -> Result<Vec<String>> {
+    const PREFIX: &str = "project.";
+    let Some(project) = project_of(place) else {
+        return Ok(Vec::new());
+    };
+    let known = engine
+        .ask(
+            "index",
+            &Value::object([
+                ("space", Value::from(SPACE)),
+                ("prefix", Value::from(PREFIX)),
+                ("budget", Value::from(4000)),
+            ]),
+        )?
+        .map(|found| {
+            items(&found, "pages")
+                .iter()
+                .filter_map(|page| field(page, "key").strip_prefix(PREFIX).map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !known.contains(&project) {
+        engine.ask(
+            "remember",
+            &Value::object([
+                ("space", Value::from(SPACE)),
+                ("key", Value::from(format!("{PREFIX}{project}"))),
+                ("title", Value::from(project.as_str())),
+                ("kind", Value::from("fact")),
+                (
+                    "body",
+                    Value::from(format!("Agents work in the repository {project}.")),
+                ),
+            ]),
+        )?;
+    }
+    Ok(known
+        .into_iter()
+        .filter(|other| {
+            *other != project
+                && !project.starts_with(&format!("{other}-"))
+                && !other.starts_with(&format!("{project}-"))
+        })
+        .collect())
 }
 
 /// Whether a kept prompt is mail from another agent rather than something
@@ -919,13 +1020,30 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
             ]),
         )?;
     }
+    let asking = essence(prompt);
+    if asking.chars().count() < SHORTEST {
+        return Ok(String::new());
+    }
     let Some(found) = engine.ask(
         "recall",
         &Value::object([
-            ("queries", Value::Array(asked(prompt))),
+            ("queries", Value::Array(asked(&asking))),
             ("budget", Value::from(200)),
             ("max_pages", Value::from(i64::try_from(HINTS).unwrap_or(4))),
             ("strategy", Value::from("hint")),
+            (
+                "session",
+                Value::from(event.text("session_id", "sessionId")),
+            ),
+            (
+                "avoid",
+                Value::Array(
+                    other_projects(engine, &work.place)?
+                        .into_iter()
+                        .map(Value::from)
+                        .collect(),
+                ),
+            ),
         ]),
     )?
     else {

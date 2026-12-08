@@ -12,7 +12,7 @@ use crate::error::{Result, invalid, missing};
 use crate::json::{self, Value};
 use crate::store::{self, EVIDENCE, NAMESPACES, RECORDS, Reader, Row, SPACES, WriteTxn};
 use crate::time_utc;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 const DEFAULT_SPACE: &str = "main";
@@ -295,24 +295,55 @@ pub fn remember(
     json::reject_unknown(
         payload,
         &[
-            "space", "key", "title", "kind", "body", "aliases", "links", "source", "reason",
+            "space", "key", "title", "kind", "body", "replace", "append", "aliases", "links",
+            "source", "reason",
         ],
         "remember",
     )?;
     let space = space_of(payload)?;
     let key = json::string_field(payload, "key", "remember")?.to_string();
     page_key(&key)?;
-    let title = json::string_field(payload, "title", "remember")?
-        .trim()
-        .to_string();
-    if title.is_empty() || title.chars().count() > 200 {
+    // Text is kept with LF line ends, whatever the writer's system uses.
+    let text = |name: &str| {
+        payload
+            .get(name)
+            .and_then(Value::as_str)
+            .map(|text| text.replace("\r\n", "\n"))
+    };
+    let title = text("title").map(|title| title.trim().to_string());
+    if title
+        .as_ref()
+        .is_some_and(|title| title.is_empty() || title.chars().count() > 200)
+    {
         return Err(invalid("remember", "A title is 1 to 200 characters."));
     }
-    let body = json::string_field(payload, "body", "remember")?
-        .trim()
-        .to_string();
-    if body.is_empty() || body.chars().count() > 200_000 {
-        return Err(invalid("remember", "A body is 1 to 200000 characters."));
+    // A body is given whole, or as one change to the body the page has:
+    // a passage replaced, or text added at the end.
+    let change = match (text("body"), payload.get("replace"), text("append")) {
+        (Some(body), None, None) => Change::Whole(body.trim().to_string()),
+        (None, Some(Value::Array(pair)), None) => match pair.as_slice() {
+            [Value::String(old), Value::String(new)] if !old.is_empty() => {
+                Change::Replace(old.replace("\r\n", "\n"), new.replace("\r\n", "\n"))
+            }
+            _ => {
+                return Err(invalid(
+                    "remember",
+                    "replace is [old text, new text], and the old text is not empty.",
+                ));
+            }
+        },
+        (None, None, Some(added)) if !added.trim().is_empty() => {
+            Change::Append(added.trim().to_string())
+        }
+        _ => {
+            return Err(invalid(
+                "remember",
+                "Give the body, a replace or an append: one of them.",
+            ));
+        }
+    };
+    if let Change::Whole(body) = &change {
+        check_body(body)?;
     }
     // A revision keeps the kind, the aliases and the links of the page
     // where it does not state them; a set it states replaces the old one.
@@ -367,9 +398,8 @@ pub fn remember(
         Some(text) if !text.trim().is_empty() => text.trim().to_string(),
         _ => "Remembered by an agent.".to_string(),
     };
-    let unresolved = relative_links(&body);
     let caller = Caller::new(service, session, request_id);
-    let outcome =
+    let (outcome, unresolved) =
         service
             .store
             .write(store::request_deadline(service.deadline_ms), move |txn| {
@@ -400,6 +430,49 @@ pub fn remember(
                 let existing = head_by_key(&*txn, &namespace_id, &key)?;
                 let previous = existing.as_ref().map(document_of).transpose()?;
                 let field = |name: &str| previous.as_ref().and_then(|document| document.get(name));
+                let title = match (title, field("title").and_then(Value::as_str)) {
+                    (Some(title), _) => title,
+                    (None, Some(title)) => title.to_string(),
+                    (None, None) => {
+                        return Err(invalid(
+                            "remember",
+                            format!("{key} is a new page: give it a title."),
+                        ));
+                    }
+                };
+                let had = field("body")
+                    .and_then(Value::as_str)
+                    .map(|body| body.replace("\r\n", "\n"));
+                let body = match (change, had) {
+                    (Change::Whole(body), _) => body,
+                    (Change::Replace(old, new), Some(had)) => match had.matches(&old).count() {
+                        1 => had.replacen(&old, &new, 1).trim().to_string(),
+                        0 => {
+                            return Err(invalid(
+                                "remember",
+                                format!("{key} does not hold the text to replace."),
+                            ));
+                        }
+                        count => {
+                            return Err(invalid(
+                                "remember",
+                                format!(
+                                    "{key} holds the text to replace {count} times; give more \
+                                     of it, so it is found once."
+                                ),
+                            ));
+                        }
+                    },
+                    (Change::Append(added), Some(had)) => format!("{}\n\n{added}", had.trim_end()),
+                    (_, None) => {
+                        return Err(invalid(
+                            "remember",
+                            format!("{key} is a new page: give its whole body."),
+                        ));
+                    }
+                };
+                check_body(&body)?;
+                let unresolved = relative_links(&body);
                 let kind = match (kind, field("kind").and_then(Value::as_str)) {
                     (Some(kind), _) => kind,
                     (None, Some(kind)) => kind.to_string(),
@@ -438,11 +511,9 @@ pub fn remember(
                             && edge_pairs(document) == edges
                             && source_of(&*txn, &namespace_id, document)? == source;
                         if unchanged {
-                            return Ok(receipt(
-                                &space,
-                                &key,
-                                row.integer("head_number")?,
-                                "unchanged",
+                            return Ok((
+                                receipt(&space, &key, row.integer("head_number")?, "unchanged"),
+                                unresolved,
                             ));
                         }
                         let inherited = json::string_field(document, "classification", "remember")?;
@@ -553,11 +624,14 @@ pub fn remember(
                     vec![evidence],
                     revision,
                 )?;
-                Ok(receipt(
-                    &space,
-                    &key,
-                    number,
-                    if number == 1 { "created" } else { "updated" },
+                Ok((
+                    receipt(
+                        &space,
+                        &key,
+                        number,
+                        if number == 1 { "created" } else { "updated" },
+                    ),
+                    unresolved,
                 ))
             })?;
     Ok(match outcome {
@@ -570,6 +644,22 @@ pub fn remember(
         }
         outcome => outcome,
     })
+}
+
+/// How a write states the body of a page.
+enum Change {
+    Whole(String),
+    /// A passage of the body the page has, found once, and its new text.
+    Replace(String, String),
+    /// Text added at the end of the body the page has.
+    Append(String),
+}
+
+fn check_body(body: &str) -> Result<()> {
+    if body.is_empty() || body.chars().count() > 200_000 {
+        return Err(invalid("remember", "A body is 1 to 200000 characters."));
+    }
+    Ok(())
 }
 
 /// Link targets in a body that are relative to the file it was copied
@@ -942,14 +1032,21 @@ struct Loaded<'a> {
     view: &'a dyn Reader,
     namespace_id: &'a str,
     scope: &'a str,
+    /// Projects whose pages are left out.
+    avoid: &'a [String],
+    /// Keys left out because the asker has seen them.
+    seen: &'a HashSet<String>,
     pages: HashMap<String, Option<Page>>,
 }
 
 impl Loaded<'_> {
     fn fetch(&mut self, record_id: &str) -> Result<bool> {
         if !self.pages.contains_key(record_id) {
-            let page = load_page(self.view, self.namespace_id, record_id)?
-                .filter(|page| page.key.starts_with(self.scope));
+            let page = load_page(self.view, self.namespace_id, record_id)?.filter(|page| {
+                page.key.starts_with(self.scope)
+                    && !self.seen.contains(&page.key)
+                    && !of_projects(&page.key, self.avoid)
+            });
             self.pages.insert(record_id.to_string(), page);
         }
         Ok(self.page(record_id).is_some())
@@ -1143,9 +1240,26 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             "scope",
             "strategy",
             "max_pages",
+            "session",
+            "avoid",
         ],
         "recall",
     )?;
+    // An agent session is pointed to a page once, and a project's agent is
+    // not pointed to the pages of another project.
+    let session_id = payload
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let avoid = text_list(payload, "avoid", "recall")?
+        .iter()
+        .map(|name| project_name(name))
+        .collect::<Vec<_>>();
+    let seen = session_id
+        .map(|id| service.hinted.lock().map(|hinted| hinted.shown(id)))
+        .transpose()
+        .map_err(|_| invalid("recall", "The hint memory is unavailable."))?
+        .unwrap_or_default();
     let space = space_of(payload)?;
     let queries = text_list(payload, "queries", "recall")?;
     if queries.is_empty() || queries.len() > 8 {
@@ -1252,9 +1366,15 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     // With a model, every query also ranks the pages by meaning. Words find
     // the page that holds an exact name or message; meaning finds the page
     // that says it differently or in another language.
-    if let (Some(model), false) = (&service.model, plain) {
+    // An identifier such as a message id or a commit means nothing: only
+    // its words find it.
+    let meant = queries
+        .iter()
+        .filter(|query| !identifier(query))
+        .collect::<Vec<_>>();
+    if let (Some(model), false, false) = (&service.model, plain, meant.is_empty()) {
         let vectors = view.vectors(&namespace_id)?;
-        let asked = queries
+        let asked = meant
             .iter()
             .map(|query| model.query(query))
             .collect::<Vec<_>>();
@@ -1289,6 +1409,8 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         view: &view,
         namespace_id: &namespace_id,
         scope,
+        avoid: &avoid,
+        seen: &seen,
         pages: HashMap::new(),
     };
 
@@ -1475,5 +1597,50 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             .filter_map(|record_id| loaded.page(record_id))
             .map(brief),
     );
+    if let Some(id) = session_id {
+        let named = hits
+            .iter()
+            .chain(&more)
+            .take(max_pages)
+            .filter_map(|page| page.get("key").and_then(Value::as_str).map(str::to_string));
+        service
+            .hinted
+            .lock()
+            .map_err(|_| invalid("recall", "The hint memory is unavailable."))?
+            .add(id, named);
+    }
     Ok(result(hits, more, used))
+}
+
+/// Whether a query is one identifier: a single word of 6 or more letters,
+/// digits and `_ - . :` that holds a digit, such as `msg_c03d3278a9cb`,
+/// `456ae20` or `item-344`.
+fn identifier(query: &str) -> bool {
+    let word = query.trim();
+    word.chars().count() >= 6
+        && word.chars().any(|ch| ch.is_ascii_digit())
+        && word
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
+}
+
+/// A project name as page keys spell it: `Orz_Engine` is `orz-engine`.
+fn project_name(name: &str) -> String {
+    name.trim().to_lowercase().replace('_', "-")
+}
+
+/// Whether a page belongs to one of `projects`: its first or second key
+/// segment names it (`bunza.x`, `art.bunza.x`), or ends with its name, as
+/// the memory a harness keeps per repository does
+/// (`memory.d--repositories-bunza.x`).
+fn of_projects(key: &str, projects: &[String]) -> bool {
+    key.split('.').take(2).any(|segment| {
+        let segment = project_name(segment);
+        projects.iter().any(|project| {
+            segment == *project
+                || segment
+                    .strip_suffix(project.as_str())
+                    .is_some_and(|rest| rest.ends_with('-'))
+        })
+    })
 }

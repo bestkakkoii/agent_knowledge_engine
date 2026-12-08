@@ -333,15 +333,15 @@ fn emit(value: &Value) {
 }
 
 fn print_help() {
+    // Agents read the commands they use first; the engine's own follow.
     println!(
-        "ake {CONTRACT_VERSION} ({BUILD_COMMIT})\n\n\
-         Usage:\n  \
-         ake --help\n  \
+        "ake {CONTRACT_VERSION} ({BUILD_COMMIT})\n\n{}\n\n\
+         Engine commands (JSON in and out):\n  \
          ake capabilities\n  \
-         ake --config <absolute-path> <command> [--input <absolute-path|->] [--namespace <id>] [--quiet]\n\n\
-         Commands:\n  {}\n\n{}",
-        COMMANDS.join("\n  "),
-        crate::agent_cli::HELP
+         ake --config <absolute-path> <command> [--input <absolute-path|->] [--namespace <id>] [--quiet]\n  \
+         commands: {}",
+        crate::agent_cli::HELP,
+        COMMANDS.join(", ")
     );
 }
 

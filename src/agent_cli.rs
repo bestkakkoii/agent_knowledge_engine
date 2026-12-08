@@ -19,7 +19,11 @@ Agent commands (plain text out, --json for JSON):
   ake recall <task or question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
   ake remember <key> --title <text> [--kind <kind>] [--body <text> | --file <path>]
                [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
-               [--no-aliases] [--no-links]       a revision keeps what it does not state
+               [--no-aliases] [--no-links]
+               The body replaces the page's body. A revision keeps the title, kind, aliases,
+               links and source it does not state. To change part of a page instead:
+  ake remember <key> --replace <old text> --with <new text>    old text found exactly once
+  ake remember <key> --append <text>                           added as a new paragraph
   ake get <key>...
   ake index [<key prefix>] [--budget <tokens>]
   ake forget <key> --reason <text>
@@ -28,7 +32,9 @@ Agent commands (plain text out, --json for JSON):
   ake allow <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
   ake hook                              answer an agent harness hook read from standard input
   Every command takes [--space <name>] (default: main). The body of `remember`
-  is read from standard input when neither --body nor --file is given.
+  is read from standard input when neither --body nor --file is given, or with --body -.
+  Space work keeps every message an agent received, word for word:
+  ake recall --space work \"<message id or subject>\"
   kinds: fact procedure decision experience failed_approach constraint research concept
   relations: depends_on contradicts supersedes related_to";
 
@@ -82,7 +88,7 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
             "--help" => return Ok(None),
             "--config" | "--space" | "--budget" | "--pages" | "--scope" | "--strategy"
             | "--title" | "--kind" | "--body" | "--file" | "--source" | "--reason" | "--alias"
-            | "--link" | "--work" => {
+            | "--link" | "--work" | "--replace" | "--with" | "--append" => {
                 let Some(value) = args.get(index) else {
                     // The general parser reports flags of the other commands.
                     if parsed.command.is_empty() {
@@ -161,14 +167,15 @@ pub(crate) fn call(
     }
 }
 
-/// The text given with `--body`, in `--file`, or on standard input.
+/// The text given with `--body`, in `--file`, or on standard input, which
+/// `--body -` also names.
 pub(crate) fn body_of(arguments: &Arguments) -> Result<String> {
     match (arguments.flag("--body"), arguments.flag("--file")) {
         (Some(_), Some(_)) => Err(invalid("cli", "Give --body or --file, not both.")),
-        (Some(body), None) => Ok(body.to_string()),
-        (None, Some(path)) => std::fs::read_to_string(path)
+        (Some(body), None) if body != "-" => Ok(body.to_string()),
+        (None, Some(path)) => std::fs::read_to_string(crate::session::local(path))
             .map_err(|error| invalid("cli", format!("--file could not be read: {error}"))),
-        (None, None) => {
+        _ => {
             let mut body = String::new();
             std::io::stdin()
                 .read_to_string(&mut body)
@@ -249,31 +256,54 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
         }
         _ => {
             put("key", Some(one_key()?));
-            let body = body_of(arguments)?;
-            // A leading markdown heading is the title when none is given.
-            let heading = body
-                .trim_start()
-                .lines()
-                .next()
-                .and_then(|line| line.strip_prefix("# "))
-                .map(|title| title.trim().to_string());
-            let (title, body) = match (arguments.flag("--title"), heading) {
-                (Some(title), _) => (title.to_string(), body),
-                // The heading moves to the title, so the page says it once.
-                (None, Some(heading)) => {
-                    let rest = body.trim_start();
-                    let rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
-                    (heading, rest.to_string())
+            let whole = arguments.flag("--body").is_some() || arguments.flag("--file").is_some();
+            match (
+                arguments.flag("--replace"),
+                arguments.flag("--with"),
+                arguments.flag("--append"),
+            ) {
+                (None, None, None) => {
+                    let body = body_of(arguments)?.replace("\r\n", "\n");
+                    // A leading markdown heading is the title when none is
+                    // given, and moves there so the page says it once.
+                    let heading = body
+                        .trim_start()
+                        .lines()
+                        .next()
+                        .and_then(|line| line.strip_prefix("# "))
+                        .map(|title| title.trim().to_string());
+                    let (title, body) = match (arguments.flag("--title"), heading) {
+                        (Some(title), _) => (Some(title.to_string()), body),
+                        (None, Some(heading)) => {
+                            let rest = body.trim_start();
+                            let rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
+                            (Some(heading), rest.to_string())
+                        }
+                        // A revision keeps its title.
+                        (None, None) => (None, body),
+                    };
+                    put("title", title.map(Value::from));
+                    put("body", Some(Value::from(body)));
                 }
-                (None, None) => {
+                (Some(old), Some(new), None) if !whole => {
+                    put("title", text("--title"));
+                    put(
+                        "replace",
+                        Some(Value::Array(vec![Value::from(old), Value::from(new)])),
+                    );
+                }
+                (None, None, Some(added)) if !whole => {
+                    put("title", text("--title"));
+                    put("append", Some(Value::from(added)));
+                }
+                _ => {
                     return Err(invalid(
                         "cli",
-                        "Give --title, or start the body with a '# ' heading.",
+                        "Give the body (--body, --file or standard input), --replace <old> \
+                         --with <new>, or --append <text>: one of them.",
                     ));
                 }
-            };
-            put("title", Some(Value::from(title)));
-            put("body", Some(Value::from(body)));
+            }
             put("kind", text("--kind"));
             put("source", text("--source"));
             put("reason", text("--reason"));

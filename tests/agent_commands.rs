@@ -346,8 +346,10 @@ fn a_page_is_found_by_meaning_when_no_word_is_shared() {
         "--title",
         "Garden shed",
         "--body",
-        "Oil it.",
+        "Oil it, as msg_5f3a9c21 asked.",
     ]);
+    // An identifier is found by its words.
+    assert_eq!(machine.recalled(&["msg_5f3a9c21"]), ["home.shed"]);
     // The question is in another language and shares no word with the page.
     assert_eq!(machine.recalled(&["部署"]), ["ops.release"]);
     assert_eq!(machine.recalled(&["--strategy", "topk", "部署"]), [""; 0]);
@@ -618,6 +620,11 @@ fn work_is_resumed_by_whoever_comes_next() {
     );
     assert!(
         out.contains("Stop before the backfill and show me the plan first."),
+        "{out}"
+    );
+    // A state written before the compaction is said to be older.
+    assert!(
+        out.contains("; older than the summary below, which is current:\nGoal:"),
         "{out}"
     );
     // A long message, pasted or sent by a machine, is cut and does not
@@ -926,6 +933,75 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
 }
 
 #[test]
+fn a_session_is_pointed_to_a_page_once_and_not_to_another_projects_pages() {
+    let machine = Machine::new();
+    let (place, _) = machine.place();
+    let other = machine.root.join("Bunza_Shop");
+    fs::create_dir_all(other.join(".git")).expect("other project");
+    let page = |key: &str, title: &str| {
+        machine.ok(&[
+            "remember",
+            key,
+            "--title",
+            title,
+            "--body",
+            "The gateway restarts the door service after a failed deploy.",
+        ]);
+    };
+    page(
+        "host.gateway.restart",
+        "Gateway restart after a failed deploy",
+    );
+    page("bunza-shop.gateway.door", "Bunza gateway door restart");
+    page("art.bunza-shop.gateway", "Bunza gateway status page look");
+    let say = |cwd: &Path, session: &str, prompt: &str| {
+        machine.hook([
+            ("hook_event_name", Value::from("UserPromptSubmit")),
+            ("prompt", Value::from(prompt)),
+            ("cwd", path_value(cwd)),
+            ("session_id", Value::from(session)),
+        ])
+    };
+    let asked = "Why did the gateway not restart the door service after the failed deploy?";
+    // An agent of the other project makes it known, and is pointed to its pages.
+    let out = say(&other, "s0", asked);
+    assert!(out.contains("bunza-shop.gateway.door"), "{out}");
+
+    let out = say(&place, "s1", asked);
+    assert!(out.contains("host.gateway.restart"), "{out}");
+    assert!(!out.contains("bunza-shop."), "{out}");
+    // The same session is not pointed to it again; another session is.
+    assert_eq!(say(&place, "s1", asked), "");
+    assert!(say(&place, "s2", asked).contains("host.gateway.restart"));
+
+    // The envelope of agent mail is the same in every message and points
+    // nowhere; what the message says still does.
+    let envelope = "──── From: ORCA_SESSION_ID:AB (orca_session_id:ab) (status) ────\n\
+                    Subject: {subject}\n{body}\n\
+                    [Reply: orca orchestration reply --id msg_1 --body '...']\n\
+                    ────────────────────────────────────────────────────────────\n\n\
+                    [Agent mail. Status never wakes: put where your work stands on your item.]";
+    let mail = |subject: &str, body: &str| {
+        envelope
+            .replace("{subject}", subject)
+            .replace("{body}", body)
+    };
+    machine.ok(&[
+        "remember",
+        "orca.mail.status",
+        "--title",
+        "Agent mail status: put where your work stands on your item",
+        "--body",
+        "Status never wakes. Reply to agent mail with orca orchestration reply.",
+    ]);
+    assert_eq!(say(&place, "s3", &mail("ok", "ok")), "");
+    assert_eq!(say(&place, "s3", &mail("Note", "Backfill finished")), "");
+    let out = say(&place, "s3", &mail("Gateway", asked));
+    assert!(!out.contains("orca.mail.status"), "{out}");
+    assert!(out.contains("host.gateway.restart"), "{out}");
+}
+
+#[test]
 fn a_prompt_about_everything_is_given_no_page() {
     let subjects: [&[&str]; 3] = [
         &["deploy", "release", "rollout"],
@@ -1051,6 +1127,106 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
     assert!(!out.contains("depends_on art.identity"), "{out}");
     let both_ways = ["--no-aliases", "--alias", "traps"];
     assert_eq!(page("art.pitfalls", "x", &both_ways).0, 2);
+}
+
+#[test]
+fn part_of_a_page_is_changed_in_place() {
+    let machine = Machine::new();
+    // Text written on Windows keeps LF line ends, and `--body -` reads
+    // standard input.
+    let (code, out) = machine.run(
+        &[
+            "remember",
+            "host.db",
+            "--title",
+            "Database access",
+            "--body",
+            "-",
+        ],
+        Some("Root reads db.cnf.\r\nThe socket is app.sock.\r\n"),
+    );
+    assert_eq!(code, 0, "{out}");
+    let json = machine.ok(&["get", "host.db", "--json"]);
+    assert!(json.contains("Root reads db.cnf.\\nThe socket"), "{json}");
+
+    let (code, out) = machine.run(
+        &[
+            "remember",
+            "host.db",
+            "--replace",
+            "app.sock",
+            "--with",
+            "member.sock",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = machine.run(
+        &[
+            "remember",
+            "host.db",
+            "--append",
+            "Boot from /run/site first.",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{out}");
+    let shown = machine.ok(&["get", "host.db"]);
+    assert!(shown.contains("Database access (fact, r3, "), "{shown}");
+    assert!(
+        shown.contains("The socket is member.sock.\n\nBoot from /run/site first."),
+        "{shown}"
+    );
+    // A revision without a title keeps the title.
+    let (code, out) = machine.run(&["remember", "host.db", "--body", "Only the socket."], None);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        machine
+            .ok(&["get", "host.db"])
+            .contains("Database access (fact, r4, ")
+    );
+
+    // Text that is not there, or there twice, changes nothing.
+    let (code, out) = machine.run(
+        &["remember", "host.db", "--replace", "db.cnf", "--with", "x"],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("does not hold the text to replace"), "{out}");
+    machine.ok(&["remember", "host.db", "--append", "Only the socket."]);
+    let (code, out) = machine.run(
+        &[
+            "remember",
+            "host.db",
+            "--replace",
+            "Only the socket.",
+            "--with",
+            "x",
+        ],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("2 times"), "{out}");
+    // A new page needs its title and its whole body.
+    let (code, out) = machine.run(&["remember", "host.new", "--body", "Text."], None);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("host.new is a new page: give it a title"),
+        "{out}"
+    );
+    let (code, out) = machine.run(
+        &[
+            "remember", "host.new", "--title", "New", "--append", "Text.",
+        ],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("give its whole body"), "{out}");
+    let (code, _) = machine.run(
+        &["remember", "host.db", "--body", "x", "--append", "y"],
+        None,
+    );
+    assert_eq!(code, 2);
 }
 
 #[test]
