@@ -169,13 +169,15 @@ back exactly what it held before. The installer builds the checkout first and in
 
 | Event | Process alone, p50 | Through Git Bash, as Claude Code runs it, p50 |
 | --- | --- | --- |
-| a tool call that creates no file | 17 ms | 76 ms |
-| after an edit of a file outside a harness memory | 18 to 20 ms | not measured |
-| a prompt: kept, and answered with page titles | 22 ms | 74 ms |
-| the end of a turn: last reply kept | 19 ms | 80 ms |
-| a session start | 20 ms | 75 ms |
+| a tool call that creates no file | 18 ms | 105 ms |
+| after an edit of a file outside a harness memory | 18 ms | 94 ms |
+| a prompt: kept, and answered with page titles | 26 ms | 106 ms |
+| the end of a turn: last reply kept | 24 ms | 113 ms |
+| a session start | 26 ms | 117 ms |
 
-The shell the harness starts is three quarters of it. Inside Grok 1.0.104,
+Measured on 2026-12-08 with the 512-dimension model and 41 pages, 40 runs
+of each, in a window with no build running. Git Bash starting with nothing
+to run took 77 ms then, so the shell the harness starts is most of it. Inside Grok 1.0.104,
 by its own session record: 31 to 46 ms per event when Grok starts the
 executable itself (`command` with `args`), 449 ms when it goes through
 PowerShell, which is why the installer writes the first form. In tokens: nothing for
