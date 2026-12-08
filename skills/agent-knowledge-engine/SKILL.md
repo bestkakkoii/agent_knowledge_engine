@@ -96,6 +96,8 @@ the next `--help` already says stays there.
      along), `supersedes`, `contradicts` or `related_to`. The linked page must
      exist.
    - `--source <url or path>` when the knowledge came from one.
+   An update keeps the kind, aliases, links and source it does not state;
+   `--no-aliases` and `--no-links` remove them.
 5. The write is done when `ake` prints `created`, `updated` or `unchanged`
    with the key. Anything else is an `error` line that says what to fix.
 
@@ -144,6 +146,7 @@ what is next. `ake handoff --done` closes the work.
 ake recall <question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
 ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --file <path>]
              [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
+             [--no-aliases] [--no-links]
 ake get <key>...
 ake index [<key prefix>] [--budget <tokens>]
 ake forget <key> --reason <text>

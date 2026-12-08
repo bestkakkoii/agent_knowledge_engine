@@ -1023,6 +1023,16 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
     ];
     let (code, out) = page("art.console", "Uses both.", &both);
     assert_eq!(code, 0, "{out}");
+
+    // Saying there are none empties them.
+    let none = ["--no-aliases", "--no-links"];
+    let (code, out) = page("art.pitfalls", "Two copies of the palette.", &none);
+    assert_eq!(code, 0, "{out}");
+    let out = machine.ok(&["get", "art.pitfalls"]);
+    assert!(!out.contains("aliases:"), "{out}");
+    assert!(!out.contains("depends_on art.identity"), "{out}");
+    let both_ways = ["--no-aliases", "--alias", "traps"];
+    assert_eq!(page("art.pitfalls", "x", &both_ways).0, 2);
 }
 
 #[test]

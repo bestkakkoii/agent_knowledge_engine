@@ -19,6 +19,7 @@ Agent commands (plain text out, --json for JSON):
   ake recall <task or question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
   ake remember <key> --title <text> [--kind <kind>] [--body <text> | --file <path>]
                [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
+               [--no-aliases] [--no-links]       a revision keeps what it does not state
   ake get <key>...
   ake index [<key prefix>] [--budget <tokens>]
   ake forget <key> --reason <text>
@@ -41,6 +42,8 @@ pub(crate) struct Arguments {
     single: Vec<(String, String)>,
     aliases: Vec<String>,
     links: Vec<String>,
+    no_aliases: bool,
+    no_links: bool,
 }
 
 impl Arguments {
@@ -74,6 +77,8 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
             "--" => literal = true,
             "--json" => parsed.json = true,
             "--done" => parsed.done = true,
+            "--no-aliases" => parsed.no_aliases = true,
+            "--no-links" => parsed.no_links = true,
             "--help" => return Ok(None),
             "--config" | "--space" | "--budget" | "--pages" | "--scope" | "--strategy"
             | "--title" | "--kind" | "--body" | "--file" | "--source" | "--reason" | "--alias"
@@ -272,6 +277,22 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
             put("kind", text("--kind"));
             put("source", text("--source"));
             put("reason", text("--reason"));
+            if arguments.no_aliases && !arguments.aliases.is_empty()
+                || arguments.no_links && !arguments.links.is_empty()
+            {
+                return Err(invalid(
+                    "cli",
+                    "--no-aliases and --no-links take the place of --alias and --link.",
+                ));
+            }
+            // A revision keeps the aliases and links it does not state;
+            // these state that there are none.
+            if arguments.no_aliases {
+                put("aliases", Some(Value::Array(Vec::new())));
+            }
+            if arguments.no_links {
+                put("links", Some(Value::Array(Vec::new())));
+            }
             if !arguments.aliases.is_empty() {
                 put(
                     "aliases",
