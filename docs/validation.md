@@ -2,7 +2,7 @@
 
 The status of the engine: what is checked on every change, what was measured,
 and what is still open. Replace a number when it is measured again and remove
-a gap when its fix and test land. Do not append run records.
+a limit when its fix and test land. Do not append run records.
 
 ## Checked on every change
 
@@ -17,7 +17,11 @@ python -m ruff format --check tools tests dependencies
 python -m ruff check tools tests dependencies
 python -m mypy tools tests dependencies
 gitleaks git --no-banner --redact .         # every commit; no finding is allowed
+python tools/upgrade_check.py --old <ake of main> --new <ake of the candidate>   # a change to how a store is read or written
 ```
+
+CI runs the Python checks on Windows and Linux and the cargo steps on
+Windows, with the pinned nightly the host builds with.
 
 `cargo test` covers, among others: a failed or panicking write job changes
 nothing; concurrent revisions all commit; a broker that exits just before the
@@ -44,7 +48,15 @@ notice of the harness not kept; a shell target after a `cd` joined to that direc
 link accepted, one that states none keeping kind, aliases, links and source, the source shown by `get`, a link
 back refused as a cycle and two ways to one page accepted; relative links in a
 body reported when it is written; a scratchpad file named like a note let
-through; the store tests leaving no directory behind.
+through; the store tests leaving no directory behind; a file already there
+left alone by the stray-document rule; a long brief given the page its last
+line asks about; mail an agent sent where a prompt goes marked as mail in a
+resume; `--no-aliases` and `--no-links` emptying what a revision would keep;
+a page written before a model was configured found by meaning once the
+broker starts with one; a backup that never replaces a file and leaves
+nothing beside it when refused; a restored store refusing the generation
+epoch of the store it came from; a compile plan prepared twice returned
+once.
 
 The Python tests cover: hook entries added beside the ones a harness holds
 and removed alone; a hook file that is not JSON left untouched; the command
@@ -79,7 +91,16 @@ Each write is one record revision with its evidence, about 70 keys.
 Record-level reads at 16 clients over 5000 records: exact p50 0.8 ms, p99
 1.9 ms; lexical p50 1.2 ms, p99 2.0 ms. Broker working set after loading
 5000 records: 85 MB. These were measured before the agent commands and the
-stemmer were added and have not been repeated since.
+stemmer were added and have not been repeated since. The broker of the
+development host, with the 256-dimension model loaded and 1,476 pages in two
+spaces, held a working set of 274 MB and 366 MB of private memory
+(2026-12-08).
+
+### Reading a store an earlier build wrote (`tools/upgrade_check.py`)
+
+From the build of 539196a to the candidate of 2026-12-08: the pages, the
+recall, a revision, emptied aliases and links, and a backup restored as a
+second store all match, and the earlier build reads both stores afterwards.
 
 ### Recall on a real corpus (`tools/recall_eval.py`)
 
@@ -171,6 +192,7 @@ agent.
 | --- | --- |
 | Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow` with the reason and wrote the file. |
 | Codex 0.174.0 | The prompt hook ran and the prompt was kept. The model call failed on an account limit, so nothing after it was observed. |
+| Grok 1.0.104, an interactive session Orca started | Told to write `docs/new_plan.md` in a repository, its write was refused with the whole route to `ake allow` in what the model saw, and no file was left. It saw no text from the engine before its first tool call. |
 | Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | Asked a question one page answers, it was given the page's key at its first tool call, read the page and answered from it. The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
 
 ### With the store and with an empty one
@@ -203,19 +225,13 @@ as it stands, and the row above is the run after that change.
 
 ## Not measured
 
-- Behaviour on power loss. The journal is flushed on every group; no pulled
-  plug has tested it.
-- A store of 100,000 pages or more, where the vector comparison is the
-  first thing expected to slow down.
-- The working set of the broker with the model loaded.
-- The Unix socket transport. Only the Windows named pipe is exercised.
-- Whether an agent acts on the one-line page hint a prompt gets.
-- How often the stray-document rule refuses a file a project needs, and how
-  often an agent then uses `ake allow` correctly.
-- Hook latency inside Codex, and a Grok session that is not headless.
-- The comparison above over many runs and many tasks, and with the agent
-  choosing by itself what to remember. How often an agent repeats in a
-  project document what a page already holds.
+| What | Why |
+| --- | --- |
+| Behaviour on power loss | No pulled-plug rig on the development host. The journal is flushed on every group. |
+| A store of 100,000 pages or more, where the vector comparison is the first thing expected to slow down | The stores in use hold about 1,500 pages. |
+| The Unix socket transport | Linux is not verified for now; only the Windows named pipe is exercised. |
+| Whether an agent acts on the one-line page hint; how often the stray-document rule refuses a file a project needs and an agent then uses `ake allow` correctly; the comparison above over many runs and tasks, with the agent choosing what to remember | Each needs many paid runs of real agents; the single runs above are what is known. |
+| Hook latency inside Codex | Codex stops every model call on an account limit until it resets. |
 
 ## Where the document rule lands on this host
 
@@ -231,34 +247,27 @@ Measured by the merge expert with `ake hook` write events on 1dfa9d8,
 | a `.log` in `<output dir>`; a body file in a session scratchpad; a file under `<installed skills dir>`; `<archive dir>\...\README_new.txt`; a bot's `memory\new_fact.md`; `docs\new-design.md` in a repository | let through | Outputs, scratch, installed skills, archives, bot memory and project documents. |
 | `docs\new_plan.md` in a repository | refused by name, allowable | A plan is a page; a project that ships plans allows its directory. |
 
-## Open gaps
+## Known limits
 
-| Gap | Location |
-| --- | --- |
-| `backup create` writes the destination in place and records no audit entry. | `src/app/work.rs` `backup_create` |
-| `backup restore` creates the store in place, keeps the old generation epochs and leaves an uninitialized store when it fails. | `src/app/work.rs` `restore_backup` |
-| `schema migrate` accepts only version 1 to 1 and changes nothing. | `src/app/work.rs` `schema_migrate` |
-| `compile prepare` is not idempotent: a repeated call stores a second plan. | `src/app/work.rs` `compile_prepare` |
-| `query` never returns a continuation cursor. | `src/app/work.rs` `query` |
-| An unanswerable question that still matches a page gives that page the whole budget. | `src/app/agent.rs` `recall` |
-| The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | `src/app/agent.rs` `recall` |
-| A prompt is read by its first 2,000 characters, so a brief that opens with the harness's own text is given no page for the task it ends with. A question in another language than its page scores 0.2 to 0.35 and is given no page either. | `src/session.rs` `prompted` |
-| Mail from agents and text a harness puts in are kept as what the user said. In a resume they are cut to their first lines; they are not told apart from the user. | `src/session.rs` `prompted`, `resume` |
-| A page chosen by meaning is excerpted by the question's words, which it may not contain. | `src/app/agent.rs` `excerpt` |
-| Pages written before a model was configured have no vector until they are written again. | not built |
-| Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. | not built |
-| Every `remember` leaves an idempotency row that is never removed. | `src/app/agent.rs` `commit` |
-| A revision keeps the aliases and links it does not state, so `ake remember` can replace a set but cannot empty it: a page that has an alias or a link keeps at least one. | `src/app/agent.rs` `remember` |
-| Agents other than the owner credential cannot use a space until a grant is written by hand. | `src/app/agent.rs` `create_space` |
-| Stray documents already on disk are not collected. A page dumped into a temporary folder with a shell redirection is let through and stays there. | not built |
-| The stray-document rule goes by file name and extension only, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. That an existing file is left alone is not covered by a test. | `src/guard.rs`, `src/session.rs` `guarded` |
-| A harness memory file is mirrored after a write or edit tool changes it, not when a shell command does, and the page stays when the file is deleted. Only a `memory` directory under a harness home, or one beside an Orca bot's MEMORY.md, counts, and only the files directly in it. Grok's own memory writes without a tool call; the installer turns it off, and the notes it held before stay in Grok's home, outside the store. A mirrored page is keyed `memory.<owner>.<name>`, the owner being the directory that holds the memory directory. | `src/session.rs` `mirrored` |
-| A relative link in a page body is reported when the page is written, not changed or refused. 35 of the 62 pages on this host on 2026-12-07, copied from project wikis, held such links. | `src/app/agent.rs` `relative_links` |
-| Each prompt of the user is a page in the `work` space and none is ever removed, also when the directory of the place is gone. Text an orchestrator injects as a prompt is kept like a prompt. | `src/session.rs` `prompted` |
-| Work is keyed by place: two agents working in one directory at once share one record of it. | `src/session.rs` |
-| Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | harness limits; `src/session.rs` `hook` |
-| Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. The prompt is then kept once; whether Grok runs the tool-call hook once or twice there is not observed. | `tools/install.py` |
-| Machine-bound paths in a page are not checked when the page is shown. | not built |
-| The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | `tools/install.py` |
-| `tools/workload.py` reuses the warm-up keys in the measured round, which shows as conflicts when a warm-up is requested. | `tools/workload.py` |
-| CI runs no native build, lint or test step. | `.github/workflows/ci.yml` |
+Each stays for the reason given; a limit whose reason no longer holds is
+fixed and leaves this table.
+
+| Limit | Why it stays | Where |
+| --- | --- | --- |
+| `schema migrate` accepts only version 1 to 1 and changes nothing. | Only schema version 1 exists; the migration is written with version 2. | `src/app/work.rs` `schema_migrate` |
+| `query` never returns a continuation cursor. | No caller pages through it; agents use `recall`, `get` and `index`, which take a budget. | `src/app/work.rs` `query` |
+| A question the store cannot answer still gets a page that shares enough of it (1.4 pages, 937 tokens at a 1500-token budget, above). | Telling a near match from an answer takes a judgment recall does not make. The prompt hook, which runs unasked, uses the stricter rule and names titles only. | `src/app/agent.rs` `recall` |
+| The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | Linear in pages; at the 1,500 pages in use a whole command takes 33 to 42 ms. | `src/app/agent.rs` `recall` |
+| A question in another language than its page scores 0.2 to 0.35 by meaning and is given no hint. | A limit of the static model; recall asked for on purpose still finds such pages by their aliases. | `src/session.rs` `prompted` |
+| Each prompt is a page in the `work` space and none is removed, also when its place is gone; 1,323 such pages after two days on the development host. Every `remember` leaves an idempotency row that is never removed. Text an orchestrator injects as a prompt, other than Orca mail and the harness notices, is kept as what the user said. | Removing store data is the owner's decision. Work pages lie outside the space recall searches and are read by key prefix, so their number costs no recall time. | `src/session.rs` `prompted`; `src/app/agent.rs` `commit` |
+| A page chosen by meaning is excerpted by the question's words, which it may not contain. | Its key and title are shown, and `ake get` gives the whole page. | `src/app/agent.rs` `excerpt` |
+| Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. Agents other than the owner credential cannot use a space until a grant is written by hand. | One owner credential serves every agent of a host; spaces keep shared knowledge apart from work state. | `src/app/agent.rs` |
+| Stray documents already on disk are not collected. A page dumped into a temporary folder with a shell redirection is let through and stays there. | Deleting files other agents wrote is for their owner; the hook stops new ones, and a temporary folder is emptied anyway. | not built |
+| The stray-document rule goes by file name and extension, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. | A hook sees a tool call, not the files a program it starts writes. | `src/guard.rs`, `src/session.rs` `guarded` |
+| A harness memory file is mirrored after a write or edit tool changes it, not when a shell command does, and the page stays when the file is deleted. Only a `memory` directory under a harness home, or one beside an Orca bot's MEMORY.md, counts, and only the files directly in it. Grok's own memory writes without a tool call; the installer turns it off, and the notes it held before stay in Grok's home, outside the store. A mirrored page is keyed `memory.<owner>.<name>`, the owner being the directory that holds the memory directory. | What the harness hooks report. | `src/session.rs` `mirrored` |
+| A relative link in a page body is reported when the page is written, not changed or refused. | Refusing it would stop pages copied from project wikis: 35 of the 62 pages on the development host on 2026-12-07 held such links. | `src/app/agent.rs` `relative_links` |
+| Work is keyed by place: two agents working in one directory at once share one record of it. | Orca gives each agent a worktree of its own. | `src/session.rs` |
+| Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | Harness limits. | `src/session.rs` `hook` |
+| Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. | The prompt is then kept once; whether Grok runs the tool-call hook twice there is not observed. | `tools/install.py` |
+| Machine-bound paths in a page are not checked when the page is shown. | A store belongs to one host, and its pages are written for that host. | not built |
+| The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | The installer never edits PATH; a host that wants `ake` there names the directory. | `tools/install.py` |

@@ -3,7 +3,7 @@
 `ake` is the shared memory of every AI agent on one machine, whatever its
 harness or model. Every reader of this repository is an agent.
 
-**Status: working, not released.** Measurements and open gaps are in
+**Status: working, not released.** Measurements and known limits are in
 [validation](docs/validation.md).
 
 ## Install

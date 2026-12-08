@@ -56,7 +56,7 @@ file is the status; nothing else is.
 | Document | Owns |
 | --- | --- |
 | [architecture](docs/architecture.md) | How it works, why, what was tried and dropped |
-| [validation](docs/validation.md) | Measurements, verification commands, open gaps |
+| [validation](docs/validation.md) | Measurements, verification commands, known limits |
 | [CLI contract](docs/cli_contract.md) | Record-level commands, errors, transport |
 | [data contract](docs/data_contract.md) | Record lifecycle and transaction semantics |
 | [security](docs/security.md) | Trust and disclosure boundaries |

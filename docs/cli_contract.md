@@ -3,7 +3,7 @@
 This document owns the record-level commands: the ones that take and return
 contract JSON. Agents use the five page commands instead (`recall`, `remember`,
 `get`, `index`, `forget`), which are described in the product Skill and in
-`ake --help` and are built on the operations below. Open gaps of individual
+`ake --help` and are built on the operations below. Known limits of individual
 commands are listed in validation.md.
 
 ## Invocation and configuration
