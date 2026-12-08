@@ -107,13 +107,20 @@ def ask(
     seconds = time.perf_counter() - started
     if code != 0:
         raise SystemExit(f"recall failed: {text}")
-    result = json.loads(text)
-    keys = [hit["key"] for hit in result["hits"]]
+    body = json.loads(text)
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or body.get("ok") is not True or not isinstance(data, dict):
+        raise SystemExit("recall did not return a success envelope")
+    hits = data.get("hits")
+    tokens = data.get("used_tokens")
+    if not isinstance(hits, list) or not isinstance(tokens, int):
+        raise SystemExit("recall did not return hits and used_tokens")
+    keys = [hit["key"] for hit in hits]
     return outcome(
         needed=len(needs),
         found=sum(1 for key in needs if key in keys),
         returned=len(keys),
-        tokens=result["used_tokens"],
+        tokens=tokens,
         seconds=seconds,
     )
 

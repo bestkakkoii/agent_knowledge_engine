@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools import install
 
@@ -88,11 +90,95 @@ class installer(unittest.TestCase):
         binary.write_bytes(b"old")
         aside = binary.with_name("ake.exe.1.old")
         aside.write_bytes(b"older")
-        stops: list[int] = []
-        install.put_executable(source, binary, lambda: stops.append(1))
+        stops: list[Path] = []
+        install.put_executable(source, binary, stops.append)
         self.assertEqual(binary.read_bytes(), b"new")
-        self.assertEqual(stops, [1])
+        self.assertEqual(stops, [binary])
         self.assertEqual(sorted(path.name for path in binary.parent.iterdir()), ["ake.exe"])
+
+    def test_a_locked_executable_is_stopped_by_the_one_moved_aside(self) -> None:
+        source, binary = self.root / "new.exe", self.root / "bin" / "ake.exe"
+        binary.parent.mkdir()
+        source.write_bytes(b"new")
+        binary.write_bytes(b"old")
+        stops: list[Path] = []
+        copies = 0
+        real_copy = shutil.copyfile
+
+        def copyfile(src: Path, dst: Path) -> object:
+            nonlocal copies
+            copies += 1
+            if copies <= 50:
+                raise PermissionError("in use")
+            return real_copy(src, dst)
+
+        with (
+            mock.patch("tools.install.shutil.copyfile", copyfile),
+            mock.patch("tools.install.time.sleep"),
+            mock.patch("tools.install.sys.platform", "win32"),
+        ):
+            install.put_executable(source, binary, stops.append)
+        self.assertEqual(binary.read_bytes(), b"new")
+        self.assertEqual(stops[0], binary)
+        self.assertEqual(stops[2], binary)
+        self.assertTrue(stops[1].name.startswith("ake.exe.") and stops[1].name.endswith(".old"))
+        self.assertEqual([path.name for path in binary.parent.iterdir()], ["ake.exe"])
+
+    def test_a_broker_that_still_answers_puts_the_old_executable_back(self) -> None:
+        source, binary = self.root / "new.exe", self.root / "bin" / "ake.exe"
+        binary.parent.mkdir()
+        source.write_bytes(b"new")
+        binary.write_bytes(b"old")
+        stops: list[Path] = []
+        copies = 0
+        real_copy = shutil.copyfile
+
+        def copyfile(src: Path, dst: Path) -> object:
+            nonlocal copies
+            copies += 1
+            if copies <= 50:
+                raise PermissionError("in use")
+            return real_copy(src, dst)
+
+        def stop(client: Path) -> None:
+            stops.append(client)
+            if len(stops) == 3:
+                raise install.failure("still answering")
+
+        with (
+            mock.patch("tools.install.shutil.copyfile", copyfile),
+            mock.patch("tools.install.time.sleep"),
+            mock.patch("tools.install.sys.platform", "win32"),
+            self.assertRaises(install.failure),
+        ):
+            install.put_executable(source, binary, stop)
+        self.assertEqual(binary.read_bytes(), b"old")
+        left = list(binary.parent.glob("ake.exe.*.old"))
+        self.assertEqual([path.read_bytes() for path in left], [b"old"])
+
+    def test_the_commit_stamp_comes_from_a_success_envelope(self) -> None:
+        binary = self.root / "ake.exe"
+        binary.write_bytes(b"x")
+        answers = [
+            json.dumps({"ok": True, "trace_id": "ab" * 16, "data": {"build_commit": "abc123"}}),
+            json.dumps(
+                {"ok": False, "trace_id": "ab" * 16, "code": "ake.cli.command_not_recognized"}
+            ),
+            json.dumps({"build_commit": "abc123"}),
+            "not json",
+        ]
+
+        def run(*_args: object, **_kwargs: object) -> object:
+            class done:
+                stdout = answers.pop(0)
+
+            return done()
+
+        with mock.patch("tools.install.subprocess.run", run):
+            self.assertEqual(install.stamp_of(binary), "abc123")
+            self.assertIsNone(install.stamp_of(binary))
+            self.assertIsNone(install.stamp_of(binary))
+            self.assertIsNone(install.stamp_of(binary))
 
     def test_grok_memory_is_turned_off_and_put_back_unless_the_user_set_it(self) -> None:
         home = self.root / "grok"

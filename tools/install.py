@@ -198,22 +198,31 @@ def patiently(action: Callable[[], object], path: Path) -> None:
             time.sleep(0.1)
 
 
-def put_executable(source: Path, binary: Path, stop: Callable[[], object]) -> None:
-    """Put the new executable in place of one a broker runs. A hook of any
-    live session may start a broker again right after the stop; Windows
-    lets a running executable be renamed though, so it is moved aside, the
-    new one is put in its place, and the broker of the old one is stopped."""
+def put_executable(source: Path, binary: Path, stop: Callable[[Path], object]) -> None:
+    """Put the new executable in place of one a broker runs.
+
+    `stop` is called with the executable that speaks that broker's protocol.
+    A hook may start the broker again after the first stop. Windows then
+    refuses the copy and allows a rename, so the running executable is moved
+    aside, the new one takes its path, and `stop` is called with the aside
+    and then with the new executable. A broker that is still answering is
+    put back to the old executable, and the install fails."""
     if binary.is_file():
-        stop()
+        stop(binary)
     try:
         patiently(lambda: shutil.copyfile(source, binary), binary)
     except failure:
-        if sys.platform == "win32":
-            aside = binary.with_name(f"{binary.name}.{time.time_ns()}.old")
-            binary.replace(aside)
-            shutil.copyfile(source, binary)
-            stop()
-        else:
+        if sys.platform != "win32":
+            raise
+        aside = binary.with_name(f"{binary.name}.{time.time_ns()}.old")
+        binary.replace(aside)
+        shutil.copyfile(source, binary)
+        try:
+            stop(aside)
+            stop(binary)
+        except failure:
+            with contextlib.suppress(OSError):
+                shutil.copyfile(aside, binary)
             raise
     shutil.copymode(source, binary)
     # An executable moved aside earlier goes once nothing runs it.
@@ -483,9 +492,15 @@ def stamp_of(binary: Path) -> str | None:
         stdin=subprocess.DEVNULL,
     )
     try:
-        stamp = json.loads(done.stdout).get("build_commit")
-    except (json.JSONDecodeError, AttributeError):
+        body = json.loads(done.stdout)
+    except json.JSONDecodeError:
         return None
+    if not isinstance(body, dict) or body.get("ok") is not True:
+        return None
+    data = body.get("data")
+    if not isinstance(data, dict):
+        return None
+    stamp = data.get("build_commit")
     return stamp if isinstance(stamp, str) else None
 
 
@@ -532,10 +547,14 @@ def install(arguments: argparse.Namespace) -> int:
         directory.mkdir(parents=True, exist_ok=True)
 
     # A running broker holds the executable open, and lets go of it a moment
-    # after it has answered the stop.
-    def stop() -> None:
-        if binary.is_file() and config.is_file():
-            run(binary, config, "serve", "stop")
+    # after a client that speaks its protocol has asked it to stop.
+    def stop(client: Path) -> None:
+        if not (client.is_file() and config.is_file()):
+            return
+        code, text = run(client, config, "serve", "stop")
+        if code == 0 or "not accepting connections" in text:
+            return
+        raise failure(f"The broker is still running after {client} was asked to stop it: {text}")
 
     put_executable(source, binary, stop)
 
