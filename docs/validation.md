@@ -92,7 +92,7 @@ Record-level reads at 16 clients over 5000 records: exact p50 0.8 ms, p99
 1.9 ms; lexical p50 1.2 ms, p99 2.0 ms. Broker working set after loading
 5000 records: 85 MB. These were measured before the agent commands and the
 stemmer were added and have not been repeated since. The broker of the
-development host, with the 256-dimension model loaded and 1,476 pages in two
+development host, with the 512-dimension model loaded and 1,476 pages in two
 spaces, held a working set of 274 MB and 366 MB of private memory
 (2026-12-08).
 
@@ -101,6 +101,9 @@ spaces, held a working set of 274 MB and 366 MB of private memory
 From the build of 539196a to the candidate of 2026-12-08: the pages, the
 recall, a revision, emptied aliases and links, and a backup restored as a
 second store all match, and the earlier build reads both stores afterwards.
+A 39.9 MB backup of the development host's store, written by the build of
+539196a, restored by the candidate: 155 shared pages, and recall from a cold
+start gave the same pages as the live store for each of 8 questions.
 
 ### Recall on a real corpus (`tools/recall_eval.py`)
 

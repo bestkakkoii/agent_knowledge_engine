@@ -605,8 +605,6 @@ fn answer(
     }
 }
 
-/// The summary a harness wrote, without the draft some write before it
-/// and without the tags around it.
 /// What a prompt asks, as recall queries that take turns: a long one is
 /// read by its opening, its end and its last line, since a brief often
 /// opens with what a harness or an orchestrator puts first and ends with
@@ -639,6 +637,8 @@ fn mail(text: &str) -> bool {
     text.trim_start().starts_with("──── From:")
 }
 
+/// The summary a harness wrote, without the draft some write before it
+/// and without the tags around it.
 fn digest(summary: &str) -> &str {
     let text = summary
         .rsplit_once("</analysis>")
