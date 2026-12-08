@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod domain;
 pub mod embed;
 pub mod error;
+mod failure_codes;
 pub mod guard;
 pub mod json;
 pub mod platform;

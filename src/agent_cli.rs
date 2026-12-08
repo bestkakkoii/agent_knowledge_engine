@@ -4,7 +4,8 @@
 
 use crate::cli;
 use crate::config::Config;
-use crate::error::{Code, Error, Result, invalid};
+use crate::crypto;
+use crate::error::{self, Code, Error, Result, invalid};
 use crate::json::Value;
 use crate::service::{self, CallResult};
 use std::io::{Read, Write};
@@ -31,8 +32,10 @@ Agent commands (plain text out, --json for JSON):
   ake handoff [--body <text> | --file <path>] [--done]     write that state, or close the work
   ake allow <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
   ake hook                              answer an agent harness hook read from standard input
-  Every command takes [--space <name>] (default: main). The body of `remember`
-  is read from standard input when neither --body nor --file is given, or with --body -.
+  Every command takes [--space <name>] (default: main), [--json] and [--trace-id <id>].
+  TRACE_ID names the call when --trace-id is absent. A failure on stderr is
+  `error code=ake.<domain>.<reason> trace_id=<id> op=<op>`.
+  The body of `remember` is read from standard input when neither --body nor --file is given, or with --body -.
   Space work keeps every message an agent received, word for word:
   ake recall --space work \"<message id or subject>\"
   kinds: fact procedure decision experience failed_approach constraint research concept
@@ -59,6 +62,10 @@ impl Arguments {
             .find(|(flag, _)| flag == name)
             .map(|(_, value)| value.as_str())
     }
+
+    pub fn json(&self) -> bool {
+        self.json
+    }
 }
 
 fn parse(args: &[String]) -> Result<Option<Arguments>> {
@@ -82,6 +89,21 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
         match arg {
             "--" => literal = true,
             "--json" => parsed.json = true,
+            "--trace-id" => {
+                let Some(value) = args.get(index) else {
+                    if parsed.command.is_empty() {
+                        return Ok(None);
+                    }
+                    return Err(invalid("cli", format!("{arg} requires a value.")));
+                };
+                if value.starts_with('-') && value != "-" {
+                    if parsed.command.is_empty() {
+                        return Ok(None);
+                    }
+                    return Err(invalid("cli", format!("{arg} requires a value.")));
+                }
+                index += 1;
+            }
             "--done" => parsed.done = true,
             "--no-aliases" => parsed.no_aliases = true,
             "--no-links" => parsed.no_links = true,
@@ -116,39 +138,50 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
 
 /// Run an agent command. `None` means the arguments name another command.
 pub fn try_run(args: &[String]) -> Result<Option<i32>> {
-    let Some(arguments) = parse(args)? else {
-        return Ok(None);
-    };
-    if crate::session::COMMANDS.contains(&arguments.command.as_str()) {
-        return crate::session::run(&arguments).map(Some);
-    }
-    let payload = payload_of(&arguments)?;
-    let (config, config_path) = cli::load_config(arguments.config.as_deref())?;
-    let outcome = call(&config, &config_path, &arguments.command, &payload)?;
-    let mut out = std::io::stdout().lock();
-    let (text, code) = match outcome {
-        CallResult::Done(value) if arguments.json => (value.canonical(), 0),
-        CallResult::Done(value) => (render(&arguments.command, &value), 0),
-        CallResult::Rejected(envelope) if arguments.json => {
-            let code = cli::exit_code(&envelope);
-            (envelope.canonical(), code)
+    let json = args.iter().any(|arg| arg == "--json");
+    let arguments = match parse(args) {
+        Ok(Some(arguments)) => arguments,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            error::write_failure(&error, &crypto::current_trace(), json);
+            return Ok(Some(error.code.exit_code()));
         }
-        CallResult::Rejected(envelope) => (
-            format!(
-                "error {}: {}",
-                envelope.get("code").and_then(Value::as_str).unwrap_or(""),
-                envelope
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("The request was rejected."),
-            ),
-            cli::exit_code(&envelope),
-        ),
     };
-    let _ = out.write_all(text.trim_end().as_bytes());
-    let _ = out.write_all(b"\n");
-    let _ = out.flush();
-    Ok(Some(code))
+    let ran = if crate::session::COMMANDS.contains(&arguments.command.as_str()) {
+        crate::session::run(&arguments)
+    } else {
+        run_agent(&arguments)
+    };
+    match ran {
+        Ok(code) => Ok(Some(code)),
+        Err(error) => {
+            error::write_failure(&error, &crypto::current_trace(), arguments.json());
+            Ok(Some(error.code.exit_code()))
+        }
+    }
+}
+
+fn run_agent(arguments: &Arguments) -> Result<i32> {
+    let payload = payload_of(arguments)?;
+    let (config, config_path) = cli::load_config(arguments.config.as_deref())?;
+    match call(&config, &config_path, &arguments.command, &payload)? {
+        CallResult::Done(value) if arguments.json() => {
+            error::write_stdout(&error::success_envelope(&crypto::current_trace(), &value));
+            Ok(0)
+        }
+        CallResult::Done(value) => {
+            let text = render(&arguments.command, &value);
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(text.trim_end().as_bytes());
+            let _ = out.write_all(b"\n");
+            let _ = out.flush();
+            Ok(0)
+        }
+        CallResult::Rejected(envelope) => {
+            error::present(&envelope, arguments.json());
+            Ok(error::exit_of_envelope(&envelope))
+        }
+    }
 }
 
 /// Ask the broker, starting it first when it is not running.
@@ -359,7 +392,9 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
     let program = std::env::current_exe()
         .map_err(|error| crate::error::unavailable("broker", error.to_string()))?;
     let mut command = std::process::Command::new(program);
+    let trace = crypto::current_or_new()?;
     command
+        .env("TRACE_ID", &trace)
         .args(["--config", config_path, "serve", "start"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

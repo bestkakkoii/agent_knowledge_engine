@@ -272,7 +272,7 @@ unprotected private fields. A complete result has no continuation cursor.
 The JSON envelope itself must fit `max_utf8_bytes`, measured after serialization.
 Each hit includes IDs/digest, bounded excerpt and validation/freshness/applicability
 metadata. Never cut UTF-8 inside a code point or output invalid JSON. If even the
-minimum response cannot fit, return `budget_exceeded` instead of exceeding the
+minimum response cannot fit, return `ake.query.result_cannot_fit_byte_budget` instead of exceeding the
 budget. Model-specific token budgets are an extension requiring exact tokenizer
 identity; bytes are not falsely reported as tokens.
 

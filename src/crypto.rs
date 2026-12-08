@@ -1,5 +1,11 @@
 use crate::error::{Error, Result, invalid};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+thread_local! {
+    static TRACE: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let digest = Sha256::digest(bytes);
@@ -50,6 +56,85 @@ pub fn random_id() -> Result<String> {
     let mut bytes = [0_u8; 16];
     fill_random(&mut bytes)?;
     Ok(hex_encode(&bytes))
+}
+
+/// 32 lowercase hex characters, the wire form of a UUIDv7.
+pub fn valid_trace(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// A UUIDv7, as 32 lowercase hex characters with no hyphens.
+pub fn trace_id() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    fill_random(&mut bytes)?;
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    bytes[0] = (millis >> 40) as u8;
+    bytes[1] = (millis >> 32) as u8;
+    bytes[2] = (millis >> 24) as u8;
+    bytes[3] = (millis >> 16) as u8;
+    bytes[4] = (millis >> 8) as u8;
+    bytes[5] = millis as u8;
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(hex_encode(&bytes))
+}
+
+pub enum TraceChoice {
+    Ready(String),
+    /// `provided` was not 32 lowercase hex characters.
+    Replaced {
+        id: String,
+        provided: String,
+    },
+}
+
+/// `--trace-id` wins over `TRACE_ID`. Neither one means a new id, quietly.
+/// A present but unusable id is replaced; the caller logs that.
+pub fn adopt_trace(explicit: Option<&str>, env_value: Option<&str>) -> Result<TraceChoice> {
+    if let Some(value) = explicit {
+        if valid_trace(value) {
+            return Ok(TraceChoice::Ready(value.to_string()));
+        }
+        return Ok(TraceChoice::Replaced {
+            id: trace_id()?,
+            provided: value.to_string(),
+        });
+    }
+    if let Some(value) = env_value.filter(|value| !value.is_empty()) {
+        if valid_trace(value) {
+            return Ok(TraceChoice::Ready(value.to_string()));
+        }
+        return Ok(TraceChoice::Replaced {
+            id: trace_id()?,
+            provided: value.to_string(),
+        });
+    }
+    Ok(TraceChoice::Ready(trace_id()?))
+}
+
+pub fn set_trace(id: String) {
+    TRACE.with(|slot| *slot.borrow_mut() = id);
+}
+
+pub fn current_trace() -> String {
+    TRACE.with(|slot| slot.borrow().clone())
+}
+
+/// The id of this call, creating one when the process has none yet.
+pub fn current_or_new() -> Result<String> {
+    let current = current_trace();
+    if valid_trace(&current) {
+        return Ok(current);
+    }
+    let id = trace_id()?;
+    set_trace(id.clone());
+    Ok(id)
 }
 
 pub fn random_token() -> Result<String> {

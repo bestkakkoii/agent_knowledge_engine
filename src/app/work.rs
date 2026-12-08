@@ -323,7 +323,7 @@ fn publish_issued(root: &Path, own: Option<&str>, receipt: Value) -> Result<Valu
             "credential",
             "The credential committed but its file is not published yet. Replay the same idempotency key or restart the broker.",
         )
-        .with_cause(error.code.as_str(), error.message));
+        .with_error(&error));
     }
     Ok(receipt)
 }
@@ -806,7 +806,7 @@ pub(super) fn write_batch(
     let receipt = Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("commit_receipt")),
-        ("request_id", Value::from(request_id)),
+        ("trace_id", Value::from(request_id)),
         ("namespace_id", Value::from(namespace_id)),
         ("policy_revision", Value::from(policy_revision)),
         ("committed_generation", Value::from(generation)),
@@ -1367,7 +1367,7 @@ pub fn query(
     let mut result = Value::object([
         ("schema_version", Value::from(1)),
         ("object_type", Value::from("query_result")),
-        ("request_id", Value::from(request_id)),
+        ("trace_id", Value::from(request_id)),
         ("namespace_id", Value::from(namespace_id)),
         ("strategy", Value::from(strategy)),
         ("snapshot_generation", Value::from(generation)),

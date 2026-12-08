@@ -22,6 +22,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from typing import cast
 
 PAGES: list[list[str]] = [
     [
@@ -107,13 +108,26 @@ def configure(root: Path, data: str) -> Path:
     return config
 
 
+def document(text: str) -> dict[str, object]:
+    """The page document. A current executable wraps it in a success envelope."""
+    value = json.loads(text)
+    if isinstance(value, dict) and value.get("ok") is True and isinstance(value.get("data"), dict):
+        return cast("dict[str, object]", value["data"])
+    if isinstance(value, dict):
+        return cast("dict[str, object]", value)
+    raise SystemExit("page JSON was not an object")
+
+
 def pages(binary: str, config: Path) -> object:
-    return json.loads(must(binary, config, ["get", "--json", *KEYS]))
+    return document(must(binary, config, ["get", "--json", *KEYS]))
 
 
 def recalled(binary: str, config: Path) -> list[str]:
-    found = json.loads(must(binary, config, ["recall", "--json", QUESTION]))
-    return sorted(hit["key"] for hit in found["hits"])
+    found = document(must(binary, config, ["recall", "--json", QUESTION]))
+    hits = found["hits"]
+    if not isinstance(hits, list):
+        raise SystemExit("recall hits were not a list")
+    return sorted(str(hit["key"]) for hit in hits if isinstance(hit, dict))
 
 
 def check(old: str, new: str, root: Path) -> tuple[list[str], list[str]]:

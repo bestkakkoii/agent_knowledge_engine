@@ -58,6 +58,7 @@ file is the status; nothing else is.
 | [architecture](docs/architecture.md) | How it works, why, what was tried and dropped |
 | [validation](docs/validation.md) | Measurements, verification commands, known limits |
 | [CLI contract](docs/cli_contract.md) | Record-level commands, errors, transport |
+| [response codes](docs/response_codes.md) | Stable `ake.domain.reason` codes and their exits |
 | [data contract](docs/data_contract.md) | Record lifecycle and transaction semantics |
 | [security](docs/security.md) | Trust and disclosure boundaries |
 | [dependencies](docs/dependencies.md) | Pinning and toolchain policy |

@@ -78,15 +78,11 @@ impl Engine {
     }
 
     /// The answer, or the refusal as the line an agent reads.
-    fn tell(&self, operation: &str, payload: &Value) -> Result<std::result::Result<Value, String>> {
+    fn tell(&self, operation: &str, payload: &Value) -> Result<std::result::Result<Value, Value>> {
         Ok(
             match agent_cli::call(&self.config, &self.path, operation, payload)? {
                 CallResult::Done(value) => Ok(value),
-                CallResult::Rejected(envelope) => Err(format!(
-                    "error {}: {}",
-                    field(&envelope, "code"),
-                    field(&envelope, "message")
-                )),
+                CallResult::Rejected(envelope) => Err(envelope),
             },
         )
     }
@@ -131,7 +127,7 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
         // A hook that fails must not stop the agent it watches.
         match hook(arguments) {
             Ok(text) => print(&text),
-            Err(error) => eprintln!("ake hook: {}", error.message),
+            Err(error) => crate::error::write_failure(&error, &crypto::current_trace(), false),
         }
         return Ok(0);
     }
@@ -236,12 +232,20 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
     };
     Ok(match outcome {
         Ok(text) => {
-            print(&text);
+            if arguments.json() {
+                let data = Value::from(text.trim_end());
+                crate::error::write_stdout(&crate::error::success_envelope(
+                    &crypto::current_trace(),
+                    &data,
+                ));
+            } else {
+                print(&text);
+            }
             0
         }
-        Err(refusal) => {
-            print(&refusal);
-            2
+        Err(envelope) => {
+            crate::error::present(&envelope, arguments.json());
+            crate::error::exit_of_envelope(&envelope)
         }
     })
 }
@@ -267,7 +271,7 @@ pub(crate) fn local(path: &str) -> String {
 }
 
 /// End the work of a place: nothing is resumed until something new is said.
-fn close(engine: &Engine, work: &Work) -> Result<std::result::Result<String, String>> {
+fn close(engine: &Engine, work: &Work) -> Result<std::result::Result<String, Value>> {
     for part in ["state", "summary"] {
         engine.ask(
             "forget",

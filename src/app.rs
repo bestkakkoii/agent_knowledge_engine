@@ -233,13 +233,13 @@ fn resume_initialize(config: &Config) -> Result<Value> {
         )
     };
     let store = Store::open_any(&store::database_path(&config.data_root))
-        .map_err(|error| never_initialized().with_cause(error.code.as_str(), error.message))?;
+        .map_err(|error| never_initialized().with_error(&error))?;
     let view = store.snapshot();
     let instance_id = match view.meta("instance_id") {
         Ok(Some(value)) => value,
         Ok(None) => return Err(never_initialized()),
         Err(error) => {
-            return Err(never_initialized().with_cause(error.code.as_str(), error.message));
+            return Err(never_initialized().with_error(&error));
         }
     };
     let mut report = settle_stages(&config.data_root, &view)?;

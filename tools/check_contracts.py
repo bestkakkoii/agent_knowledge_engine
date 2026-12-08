@@ -250,6 +250,11 @@ class contract_checker:
                     name = discriminator.get("const")
                     if isinstance(name, str):
                         self.variants[name] = definition
+        self.failure_schema: json_object | None = None
+        if isinstance(definitions, dict):
+            error_definition = definitions.get("error")
+            if isinstance(error_definition, dict):
+                self.failure_schema = error_definition
 
     def validate(self, document: json_value) -> list[issue]:
         issues = issue_collector()
@@ -257,6 +262,22 @@ class contract_checker:
             _check_scalar_values(document)
         except contract_error as error:
             return [error.issue]
+        if (
+            isinstance(document, dict)
+            and document.get("ok") is False
+            and self.failure_schema is not None
+        ):
+            for validation_error in self.validator.evolve(schema=self.failure_schema).iter_errors(
+                document
+            ):
+                issues.add(
+                    "schema_violation",
+                    _pointer(validation_error.absolute_path, self.known_fields),
+                    f"Schema constraint failed: {validation_error.validator}.",
+                )
+                if len(issues.items) >= max_issues:
+                    break
+            return issues.items
         validator: Validator = self.validator
         discriminator = document.get("object_type") if isinstance(document, dict) else None
         if isinstance(discriminator, str) and discriminator in self.variants:

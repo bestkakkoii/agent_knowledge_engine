@@ -105,10 +105,12 @@ fn authenticated_broker(config: &Config) -> Result<bool> {
             ));
         }
     };
+    let trace = crypto::current_or_new()?;
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
         ("token", Value::from(token.as_str())),
+        ("trace_id", Value::from(trace.as_str())),
     ]);
     if write_json(&mut client, &auth).is_err() {
         return Err(conflict(
@@ -125,9 +127,7 @@ fn authenticated_broker(config: &Config) -> Result<bool> {
             ));
         }
     };
-    if session.get("object_type").and_then(Value::as_str) == Some("session")
-        && session.get("authenticated").and_then(Value::as_bool) == Some(true)
-    {
+    if authenticated(&session) {
         return Ok(true);
     }
     Err(conflict(
@@ -200,17 +200,17 @@ pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallRes
             format!("The local broker is not accepting connections ({error})."),
         )
     })?;
+    let trace = crypto::current_or_new()?;
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
         ("token", Value::from(token.as_str())),
+        ("trace_id", Value::from(trace.as_str())),
     ]);
     write_json(&mut client, &auth)?;
     let session = read_json(&mut client)?;
-    if session.get("object_type").and_then(Value::as_str) != Some("session")
-        || session.get("authenticated").and_then(Value::as_bool) != Some(true)
-    {
-        if session.get("object_type").and_then(Value::as_str) == Some("error") {
+    if !authenticated(&session) {
+        if session.get("ok").and_then(Value::as_bool) == Some(false) {
             return Ok(CallResult::Rejected(session));
         }
         return Err(unavailable(
@@ -218,19 +218,33 @@ pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallRes
             "The broker did not accept the credential.",
         ));
     }
-    let request_id = crypto::random_id()?;
     let request = Value::object([
         ("schema_version", Value::from(1)),
-        ("request_id", Value::from(request_id.as_str())),
+        ("trace_id", Value::from(trace.as_str())),
         ("operation", Value::from(operation)),
         ("payload", payload.clone()),
     ]);
     write_json(&mut client, &request)?;
     let response = read_json(&mut client)?;
-    if response.get("object_type").and_then(Value::as_str) == Some("error") {
-        return Ok(CallResult::Rejected(response));
+    match response.get("ok").and_then(Value::as_bool) {
+        Some(false) => Ok(CallResult::Rejected(response)),
+        Some(true) => Ok(CallResult::Done(
+            response.get("data").cloned().unwrap_or(Value::Null),
+        )),
+        None => Err(unavailable(
+            "broker",
+            "The broker response was not an envelope.",
+        )),
     }
-    Ok(CallResult::Done(response))
+}
+
+fn authenticated(value: &Value) -> bool {
+    value.get("ok").and_then(Value::as_bool) == Some(true)
+        && value
+            .get("data")
+            .and_then(|data| data.get("authenticated"))
+            .and_then(Value::as_bool)
+            == Some(true)
 }
 
 pub fn serve(config: &Config) -> Result<i32> {
@@ -243,11 +257,14 @@ pub fn serve(config: &Config) -> Result<i32> {
     let listener = pipe::Listener::bind(&config.endpoint)
         .map_err(|error| unavailable("broker", error.to_string()))?;
     let lock = acquire_lock(&config.data_root)?;
+    let trace = crypto::current_trace();
     // No connection is accepted yet, so no credential issue is in flight.
     match runtime.block_on(service.recover_credentials()) {
         Ok(report) => {
             for (credential_id, error) in report.unresolved {
-                eprintln!("credential stage {credential_id} stays pending: {error}");
+                eprintln!(
+                    "trace_id={trace} credential stage {credential_id} stays pending: {error}"
+                );
             }
         }
         Err(error) => {
@@ -264,9 +281,10 @@ pub fn serve(config: &Config) -> Result<i32> {
             service.model.clone(),
             service.deadline_ms,
         );
+        let embed_trace = trace.clone();
         std::thread::spawn(move || {
             if let Err(error) = app::embed_missing(&store, model, deadline_ms) {
-                eprintln!("pages without a vector stay so: {error}");
+                eprintln!("trace_id={embed_trace} pages without a vector stay so: {error}");
             }
         });
     }
@@ -312,8 +330,7 @@ pub fn serve(config: &Config) -> Result<i32> {
         if inflight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
             let _ = write_json(
                 &mut pipe,
-                &unavailable("broker", "Admission is full.")
-                    .envelope("00000000000000000000000000000000"),
+                &unavailable("broker", "Admission is full.").envelope(&trace),
             );
             continue;
         }
@@ -368,30 +385,27 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
     let frame = match read_json(&mut *pipe) {
         Ok(frame) => frame,
         Err(error) => {
-            let _ = write_json(
-                &mut *pipe,
-                &error.envelope("00000000000000000000000000000000"),
-            );
+            let trace = fresh_trace();
+            let _ = write_json(&mut *pipe, &error.envelope(&trace));
             return;
         }
     };
+    let trace = frame_trace(&frame);
     let session = match authenticate_frame(service, &frame).await {
         Ok(session) => session,
         Err(error) => {
-            let _ = write_json(
-                &mut *pipe,
-                &error.envelope("00000000000000000000000000000000"),
-            );
+            let _ = write_json(&mut *pipe, &error.envelope(&trace));
             return;
         }
     };
-    let ack = Value::object([
-        ("schema_version", Value::from(1)),
-        ("object_type", Value::from("session")),
-        ("authenticated", Value::Bool(true)),
-        ("credential_id", Value::from(session.credential_id.as_str())),
-        ("principal_id", Value::from(session.principal_id.as_str())),
-    ]);
+    let ack = error::success_envelope(
+        &trace,
+        &Value::object([
+            ("authenticated", Value::Bool(true)),
+            ("credential_id", Value::from(session.credential_id.as_str())),
+            ("principal_id", Value::from(session.principal_id.as_str())),
+        ]),
+    );
     if write_json(&mut *pipe, &ack).is_err() {
         return;
     }
@@ -403,14 +417,10 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
             Ok(frame) => frame,
             Err(_) => break,
         };
-        let request_id = frame
-            .get("request_id")
-            .and_then(Value::as_str)
-            .unwrap_or("00000000000000000000000000000000")
-            .to_string();
-        let response = match dispatch_frame(service, &session, &frame).await {
-            Ok(value) => value,
-            Err(error) => error.envelope(&request_id),
+        let trace = frame_trace(&frame);
+        let response = match dispatch_frame(service, &session, &frame, &trace).await {
+            Ok(value) => error::success_envelope(&trace, &value),
+            Err(error) => error.envelope(&trace),
         };
         if write_json(&mut *pipe, &response).is_err() {
             break;
@@ -418,8 +428,28 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
     }
 }
 
+/// A broker frame with no usable trace id gets a new one, and that replacement is logged.
+fn frame_trace(frame: &Value) -> String {
+    match frame.get("trace_id").and_then(Value::as_str) {
+        Some(id) if crypto::valid_trace(id) => id.to_string(),
+        other => {
+            let id = fresh_trace();
+            error::log_replaced(&id, other.unwrap_or(""));
+            id
+        }
+    }
+}
+
+fn fresh_trace() -> String {
+    crypto::trace_id().unwrap_or_else(|_| "00000000000000000000000000000000".to_string())
+}
+
 async fn authenticate_frame(service: &Service, frame: &Value) -> Result<app::Session> {
-    json::reject_unknown(frame, &["schema_version", "operation", "token"], "broker")?;
+    json::reject_unknown(
+        frame,
+        &["schema_version", "operation", "token", "trace_id"],
+        "broker",
+    )?;
     if frame.get("schema_version").and_then(Value::as_i64) != Some(1) {
         return Err(invalid("broker", "Unsupported protocol version."));
     }
@@ -430,10 +460,15 @@ async fn authenticate_frame(service: &Service, frame: &Value) -> Result<app::Ses
     service.authenticate(token).await
 }
 
-async fn dispatch_frame(service: &Service, session: &app::Session, frame: &Value) -> Result<Value> {
+async fn dispatch_frame(
+    service: &Service,
+    session: &app::Session,
+    frame: &Value,
+    trace_id: &str,
+) -> Result<Value> {
     json::reject_unknown(
         frame,
-        &["schema_version", "request_id", "operation", "payload"],
+        &["schema_version", "trace_id", "operation", "payload"],
         "broker",
     )?;
     if frame.get("schema_version").and_then(Value::as_i64) != Some(1) {
@@ -446,24 +481,19 @@ async fn dispatch_frame(service: &Service, session: &app::Session, frame: &Value
             "Authentication is only valid as the first frame.",
         ));
     }
-    let request_id = json::string_field(frame, "request_id", "broker")?;
     let payload = json::require(frame, "payload", "broker")?;
     if !matches!(payload, Value::Object(_)) {
         return Err(invalid("broker", "Payload must be an object."));
     }
     service
-        .dispatch(session, operation, request_id, payload)
+        .dispatch(session, operation, trace_id, payload)
         .await
 }
 
 fn read_json(reader: &mut impl Read) -> Result<Value> {
     let bytes =
         platform::read_frame(reader).map_err(|error| invalid("broker", error.to_string()))?;
-    json::parse(&bytes).map_err(|error| {
-        let code = error.code.as_str();
-        let message = error.message.clone();
-        invalid("broker", error.to_string()).with_cause(code, message)
-    })
+    json::parse(&bytes).map_err(|error| invalid("broker", error.message.clone()).with_error(&error))
 }
 
 fn write_json(writer: &mut impl Write, value: &Value) -> Result<()> {
@@ -473,8 +503,32 @@ fn write_json(writer: &mut impl Write, value: &Value) -> Result<()> {
 }
 
 fn emit(value: &Value) {
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(value.canonical().as_bytes());
-    let _ = out.write_all(b"\n");
-    let _ = out.flush();
+    let trace = crypto::current_trace();
+    let trace = if crypto::valid_trace(&trace) {
+        trace
+    } else {
+        fresh_trace()
+    };
+    error::write_stdout(&error::success_envelope(&trace, value));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_json;
+    use crate::error::Code;
+    use std::io::Cursor;
+
+    #[test]
+    fn a_malformed_frame_keeps_the_parser_as_the_root_cause() {
+        let body = b"{";
+        let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+        frame.extend_from_slice(body);
+        let error = read_json(&mut Cursor::new(frame)).expect_err("parse");
+        assert_eq!(error.code, Code::InvalidInput);
+        assert!(error.stable.starts_with("ake."));
+        assert!(!error.cause.is_empty());
+        assert_eq!(error.cause[0].layer, "ake");
+        assert!(error.cause[0].code.starts_with("ake."));
+        assert_eq!(error.code.exit_code(), 2);
+    }
 }

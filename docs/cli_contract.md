@@ -77,26 +77,31 @@ hidden behavior of `query` or `rag context`.
 
 ## Errors and exit status
 
-| Exit | Error code | Meaning |
-| --- | --- | --- |
-| 0 | success envelope | Completed operation or explicitly marked partial query; complete miss also 0 |
-| 2 | invalid_input | Invalid CLI/config/JSON/schema, before mutation |
-| 3 | capability_unavailable | Requested strategy/provider not implemented/configured; never an empty success |
-| 4 | not_found | Missing or inaccessible record within an authorized namespace; uniform outward result |
-| 5 | access_denied | Operation/namespace not granted; reveal no hidden object existence |
-| 6 | conflict | Stale policy/read set/head, key collision or mismatched idempotency content |
-| 7 | unavailable | Broker/storage/timeout failure; committed outcome may be unknown, retry with same token |
-| 8 | corrupt_data | Broken digest/graph/store invariant; fail closed and retain evidence |
-| 9 | budget_exceeded | Cannot return even minimum valid envelope within bounds |
-| 10 | internal_error | Unexpected failure with request ID and retained causal diagnostic |
+Every answer is one response. Success is `{"ok":true,"trace_id","data"}`. Failure is
+`{"ok":false,"trace_id","code","cause","op","detail"}`. `code` is `ake.domain.reason`
+from [response codes](response_codes.md). `cause` is root first. `trace_id` is 32
+lowercase hex characters. `--trace-id` wins over `TRACE_ID`; a missing id is created,
+and a malformed one is replaced and logged as `ake.trace.replaced`.
 
-Use the schema `error` envelope: request ID, stage, code, safe message, retryability
-and a sanitized original cause code/message where available. Never return success
-and log an exception later. Unknown causes remain unknown. Logs retain detailed
-causal errors securely; stdout never contains stack traces, credentials or bodies.
-Partial query success includes `complete=false` and a precise reason; scripts must
-check that field. Ctrl+C cancels safely, never acknowledges uncommitted writes;
-use the platform's conventional interruption exit behavior and document it.
+Engine commands always print that one JSON envelope on stdout. Agent commands print
+plain text on success. Their failures go to stderr as `error code=<code> trace_id=<id> op=<op>`,
+then one `cause` line per entry, unless `--json` is set, in which case stdout is the envelope.
+`ake hook` prints the same stderr lines and then exits 0, because a non-zero hook exit
+stops the harness. A harness deny decision is the harness JSON on stdout, not an envelope.
+
+| Exit | Class | Meaning |
+| --- | --- | --- |
+| 0 | success | Completed operation or explicitly marked partial query; a complete miss is also 0 |
+| 1 | internal | Broken store invariant or an unexpected failure |
+| 2 | usage | Invalid CLI, config, JSON or schema, before mutation |
+| 3 | refused | The state or a rule refuses a valid request, including a strategy that is not enabled, a conflict, and a budget |
+| 4 | not_found or denied | The code string tells these apart. A denial reveals no hidden object |
+| 6 | unavailable | Broker, storage or timeout; a committed outcome may be unknown |
+
+There is no exit 5. Partial query success includes `complete=false` and a precise reason;
+scripts must check that field. Ctrl+C cancels safely and never acknowledges an uncommitted
+write; the process uses the platform's conventional interruption exit. Stdout carries no
+stack trace, credential or secret. The detail text is the one line an agent can act on.
 
 ## Local IPC
 
@@ -110,7 +115,7 @@ Each frame is an unsigned 32-bit big-endian length followed by that many UTF-8
 JSON bytes, maximum 8 MiB and depth 64. Parse no more than one framed request's
 bound before dispatch. A connection handshake fixes protocol version 1 and
 instance identity; unsupported versions fail without downgrade. Requests carry a
-unique request ID, operation and schema-validated payload. Authentication binds
+trace id, operation and schema-validated payload. Authentication binds
 the connection before requests; caller-selected principal IDs are not accepted.
 
 Use bounded in-flight requests, per-principal admission, monotonic deadlines and

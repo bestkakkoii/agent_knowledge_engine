@@ -1205,7 +1205,7 @@
         "object_type": {
           "const": "query_result"
         },
-        "request_id": {
+        "trace_id": {
           "type": "string",
           "pattern": "^[0-9a-f]{32}(?![\\s\\S])"
         },
@@ -1301,7 +1301,7 @@
       "required": [
         "schema_version",
         "object_type",
-        "request_id",
+        "trace_id",
         "namespace_id",
         "strategy",
         "snapshot_generation",
@@ -1353,77 +1353,81 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "schema_version": {
-          "const": 1
+        "ok": {
+          "const": false
         },
-        "object_type": {
-          "const": "error"
-        },
-        "request_id": {
+        "trace_id": {
           "type": "string",
           "pattern": "^[0-9a-f]{32}(?![\\s\\S])"
         },
         "code": {
-          "enum": [
-            "invalid_input",
-            "capability_unavailable",
-            "not_found",
-            "access_denied",
-            "conflict",
-            "unavailable",
-            "corrupt_data",
-            "budget_exceeded",
-            "internal_error"
-          ]
+          "type": "string",
+          "pattern": "^ake(\\.[a-z][a-z0-9_]*){2,3}(?![\\s\\S])"
         },
-        "stage": {
+        "op": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])"
         },
-        "message": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2048
-        },
-        "retryable": {
-          "type": "boolean"
+        "detail": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "text"
+          ]
         },
         "cause": {
-          "anyOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "message": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 2048
-                }
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "layer": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}(?![\\s\\S])"
               },
-              "required": [
-                "code",
-                "message"
-              ]
+              "code": {
+                "type": "string",
+                "pattern": "^ake(\\.[a-z][a-z0-9_]*){2,3}(?![\\s\\S])"
+              },
+              "op": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
             },
-            {
-              "type": "null"
-            }
-          ]
+            "required": [
+              "layer",
+              "code",
+              "op"
+            ]
+          }
         }
       },
       "required": [
-        "schema_version",
-        "object_type",
-        "request_id",
+        "ok",
+        "trace_id",
         "code",
-        "stage",
-        "message",
-        "retryable",
         "cause"
       ]
     },
@@ -1630,7 +1634,7 @@
         "object_type": {
           "const": "commit_receipt"
         },
-        "request_id": {
+        "trace_id": {
           "type": "string",
           "pattern": "^[0-9a-f]{32}(?![\\s\\S])"
         },
@@ -1690,7 +1694,7 @@
       "required": [
         "schema_version",
         "object_type",
-        "request_id",
+        "trace_id",
         "namespace_id",
         "policy_revision",
         "committed_generation",

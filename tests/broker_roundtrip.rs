@@ -92,8 +92,8 @@ impl Broker {
         let accepted = receipt
             .as_ref()
             .ok()
-            .and_then(|value| value.get("object_type"))
-            .and_then(Value::as_str)
+            .and_then(opened)
+            .and_then(|value| value.get("object_type").and_then(Value::as_str))
             == Some("serve_receipt");
         if !accepted {
             let err = err_receiver
@@ -179,11 +179,28 @@ fn invoke(config: &Path, words: &[&str], payload: Option<&Value>) -> (i32, Value
         fs::write(&input_path, payload.canonical()).expect("payload");
         command.arg("--input").arg(&input_path);
     }
+    command.env_remove("TRACE_ID");
     let output = command.output().expect("run ake");
     let text = String::from_utf8_lossy(&output.stdout);
     json::parse(text.trim().as_bytes())
-        .map(|value| (output.status.code().unwrap_or(10), value))
+        .map(|value| (output.status.code().unwrap_or(1), owned_document(value)))
         .unwrap_or_else(|_| panic!("non-json stdout: {text}"))
+}
+
+fn opened(value: &Value) -> Option<&Value> {
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        value.get("data")
+    } else {
+        Some(value)
+    }
+}
+
+fn owned_document(value: Value) -> Value {
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        value.get("data").cloned().unwrap_or(value)
+    } else {
+        value
+    }
 }
 
 fn evidence(namespace_id: &str, body: &str) -> Value {
@@ -403,6 +420,7 @@ fn help_and_capabilities_do_not_create_storage() {
     assert_eq!(help.status.code(), Some(0));
     assert_eq!(capabilities.status.code(), Some(0));
     let document = json::parse(&capabilities.stdout).expect("capabilities json");
+    let document = opened(&document).expect("capabilities document");
     assert_eq!(
         document.get("object_type").and_then(Value::as_str),
         Some("capabilities")
@@ -522,7 +540,7 @@ fn broker_persists_and_retrieves_without_semantic() {
         fields.push(("policy_revision".to_string(), Value::from(9)));
     }
     let (code, conflict) = invoke(&worker_config, &["evidence", "put"], Some(&changed));
-    assert_eq!(code, 6, "{conflict:?}");
+    assert_eq!(code, 3, "{conflict:?}");
     let record_body = "Use a bounded queue and report overload explicitly. 佇列應有上限。 snake_case camelCase C++ pkg::Name";
     let record = revision(
         &namespace_id,
@@ -605,7 +623,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     assert_eq!(code, 3, "{semantic:?}");
     assert_eq!(
         semantic.get("code").and_then(Value::as_str),
-        Some("capability_unavailable")
+        Some("ake.query.semantic_retrieval_not_enabled")
     );
     let (code, context) = invoke(
         &worker_config,
@@ -660,7 +678,7 @@ fn broker_persists_and_retrieves_without_semantic() {
             Some("engineering.bounded_queue"),
         )),
     );
-    assert_eq!(code, 5, "{leaked:?}");
+    assert_eq!(code, 4, "{leaked:?}");
     let backup = scratch.path("backup.json");
     let (code, saved) = invoke(
         &owner_config,
@@ -1393,7 +1411,7 @@ fn gate_withdrawal_and_compile() {
             ("batch", replay),
         ])),
     );
-    assert_eq!(code, 6, "{second:?}");
+    assert_eq!(code, 3, "{second:?}");
     let mut compiled_query = query(&namespace_id, &epoch, "lexical", Some("compiled"), None);
     if let Value::Object(fields) = &mut compiled_query
         && let Some(slot) = fields.iter_mut().find(|(name, _)| name == "compiled_only")
@@ -1620,7 +1638,7 @@ fn gate_interrupted_init_publishes_owner_credential_once() {
     let published = fs::read_to_string(&owner_token).expect("token");
 
     let (code, again) = invoke(&config, &["store", "init"], None);
-    assert_eq!(code, 6, "an initialized store is a conflict: {again:?}");
+    assert_eq!(code, 3, "an initialized store is a conflict: {again:?}");
     assert_eq!(
         fs::read_to_string(&owner_token).expect("token"),
         published,
@@ -1667,7 +1685,7 @@ fn gate_init_killed_before_commit_never_publishes_a_token() {
     assert!(!owner_token.exists());
 
     let (code, refused) = invoke(&config, &["store", "init"], None);
-    assert_eq!(code, 6, "{refused:?}");
+    assert_eq!(code, 3, "{refused:?}");
     assert!(
         format!("{refused:?}").contains("never initialized"),
         "{refused:?}"
@@ -1745,7 +1763,7 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         // A different request may not take over a published destination.
         let other = issue_payload(&crypto::random_id().expect("id"), &principal, &worker_token);
         let (code, refused) = invoke(&config, &["credential", "issue"], Some(&other));
-        assert_eq!(code, 6, "{boundary}: {refused:?}");
+        assert_eq!(code, 3, "{boundary}: {refused:?}");
         assert_eq!(staged_count(&data), 0, "{boundary}");
         drop(restarted);
     }
@@ -1781,7 +1799,7 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
         .map(|handle| handle.join().expect("issue thread"))
         .collect::<Vec<_>>();
     let issued = outcomes.iter().filter(|(code, _)| *code == 0).count();
-    let refused = outcomes.iter().filter(|(code, _)| *code == 6).count();
+    let refused = outcomes.iter().filter(|(code, _)| *code == 3).count();
     assert_eq!(issued, 1, "{outcomes:?}");
     assert_eq!(refused, 3, "{outcomes:?}");
     assert_eq!(staged_count(&data), 0);
@@ -1812,8 +1830,13 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     write_config(&worker, &data, &endpoint, &worker_token, false);
     let (code, denied) = invoke(&worker, &["doctor"], None);
     assert_eq!(
-        code, 5,
+        code, 4,
         "revoking the receipt's credential must disable the published token: {denied:?}"
+    );
+    assert_eq!(
+        denied.get("code").and_then(Value::as_str),
+        Some("ake.credential.operation_not_granted"),
+        "{denied:?}"
     );
     assert_eq!(token.trim().len(), 64);
     drop(broker);
@@ -1913,7 +1936,7 @@ fn gate_batch_needs_every_grant_for_its_contents() {
             vec![],
         )),
     );
-    assert_eq!(code, 5, "revise must not grant write_evidence: {refused:?}");
+    assert_eq!(code, 4, "revise must not grant write_evidence: {refused:?}");
     assert_eq!(
         exact_hit_count(&reviser, &namespace_id, &epoch, "g.smuggle"),
         0,
@@ -1934,7 +1957,7 @@ fn gate_batch_needs_every_grant_for_its_contents() {
             )],
         )),
     );
-    assert_eq!(code, 5, "revise must not grant revoke: {refused:?}");
+    assert_eq!(code, 4, "revise must not grant revoke: {refused:?}");
 
     let (code, empty) = invoke(
         &reviser,
@@ -2098,7 +2121,7 @@ fn gate_maintain_closes_only_repaired_records() {
             Value::from(namespace_id.as_str()),
         )])),
     );
-    assert_eq!(code, 5, "{refused:?}");
+    assert_eq!(code, 4, "{refused:?}");
     drop(broker);
     drop(scratch);
 }

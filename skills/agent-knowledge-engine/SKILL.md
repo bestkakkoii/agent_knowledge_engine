@@ -111,7 +111,11 @@ the next `--help` already says stays there.
    --with "<new text>"` (the old text must occur once) or `--append "<text>"`.
    When you move or delete a path or file a page cites, change the page too.
 6. The write is done when `ake` prints `created`, `updated` or `unchanged`
-   with the key. Anything else is an `error` line that says what to fix.
+   with the key. A failure is stderr
+   `error code=ake.<domain>.<reason> trace_id=<id> op=<op>`, then one `cause`
+   line per lower layer, root first. The exit follows the class: 2 usage,
+   3 refused, 4 not found or denied, 6 unavailable, 1 internal. `--json`
+   prints one envelope on stdout instead.
 
 `ake forget <key> --reason "<why>"` retires a page that is wrong. Credentials
 are refused: describe where a secret lives, never its value.
@@ -174,6 +178,8 @@ Every command takes `--space <name>`; the default space `main` is the shared
 one, and another space is for knowledge the user asked to keep apart. `--json`
 gives the same result as JSON.
 
-When `ake` is missing or answers `error unavailable`, say so in your reply and
-continue the task with your other tools. Report a recall or a write only when
-the command printed its result.
+When `ake` is missing, or exits unavailable (exit 6, for example
+`ake.broker.unreachable`), say so in your reply and continue the task with
+your other tools. Report a recall or a write only when the command printed
+its result. `--trace-id <32 lowercase hex>` or `TRACE_ID` names the call. A
+missing id is created. A malformed one is replaced.

@@ -387,11 +387,31 @@ class contract_tests(unittest.TestCase):
                 batch["read_set"] = [reference]
                 self.assertEqual(self.codes(batch), set())
 
+    def test_failure_envelope(self) -> None:
+        envelope: json_object = {
+            "ok": False,
+            "trace_id": "1" * 32,
+            "code": "ake.cli.command_not_recognized",
+            "op": "cli",
+            "detail": {"text": "Command is not recognized."},
+            "cause": [
+                {
+                    "layer": "OS",
+                    "code": "ake.os.call_rejected",
+                    "op": "io",
+                    "detail": {"text": "broken pipe"},
+                }
+            ],
+        }
+        self.assertEqual(self.codes(envelope), set())
+        envelope["code"] = "invalid_input"
+        self.assertIn("schema_violation", self.codes(envelope))
+
     def test_epoch_result_consistency_and_unavailable_capability_reason(self) -> None:
         result: json_object = {
             "schema_version": 1,
             "object_type": "query_result",
-            "request_id": "1" * 32,
+            "trace_id": "1" * 32,
             "namespace_id": "a" * 32,
             "generation_epoch": "f" * 32,
             "strategy": "exact",

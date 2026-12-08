@@ -3,6 +3,22 @@
 use ake::crypto;
 use ake::json::{self, Value};
 use std::fs;
+
+fn data_of(value: &Value) -> &Value {
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        value.get("data").unwrap_or(value)
+    } else {
+        value
+    }
+}
+
+fn owned_data(value: Value) -> Value {
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        value.get("data").cloned().unwrap_or(value)
+    } else {
+        value
+    }
+}
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -68,6 +84,7 @@ impl Machine {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ake"));
         command
             .env("AKE_CONFIG", &self.config)
+            .env_remove("TRACE_ID")
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -98,6 +115,7 @@ impl Machine {
         full.extend_from_slice(args);
         let out = self.ok(&full);
         let value = json::parse(out.trim().as_bytes()).expect("json");
+        let value = data_of(&value);
         value
             .get("hits")
             .and_then(Value::as_array)
@@ -494,6 +512,7 @@ impl Machine {
     fn run_in(&self, directory: &Path, args: &[&str], input: &str) -> String {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ake"))
             .env("AKE_CONFIG", &self.config)
+            .env_remove("TRACE_ID")
             .env("CLAUDE_CONFIG_DIR", self.harness())
             .env_remove("CODEX_HOME")
             .current_dir(directory)
@@ -1255,13 +1274,14 @@ impl Machine {
         full.extend(["--input", "-"]);
         let (code, out) = self.run(&full, Some(&payload.canonical()));
         let value = json::parse(out.trim().as_bytes()).unwrap_or_else(|_| panic!("{out}"));
-        (code, value)
+        (code, owned_data(value))
     }
 
     /// Keys of a space's pages.
     fn keys(&self, space: &str) -> Vec<String> {
         let out = self.ok(&["index", "--space", space, "--json", "--budget", "20000"]);
         let value = json::parse(out.trim().as_bytes()).expect("json");
+        let value = data_of(&value);
         let mut keys = value
             .get("pages")
             .and_then(Value::as_array)
@@ -1515,7 +1535,7 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
             .as_bytes(),
     )
     .expect("json");
-    let revision = revision
+    let revision = data_of(&revision)
         .get("pages")
         .and_then(Value::as_array)
         .and_then(|pages| pages.first())
@@ -1887,6 +1907,7 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
             .as_bytes(),
     )
     .expect("json");
+    let card = data_of(&card);
     let checked = card
         .get("pages")
         .and_then(Value::as_array)
@@ -1928,6 +1949,7 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
                 .as_bytes(),
         )
         .expect("json");
+        let card = data_of(&card);
         card.get("pages")
             .and_then(Value::as_array)
             .and_then(|pages| pages.first())

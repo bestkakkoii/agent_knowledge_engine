@@ -85,15 +85,30 @@ def connect(endpoint: str) -> BinaryIO:
     raise RuntimeError(f"pipe unavailable: {last}")
 
 
+def new_trace() -> str:
+    millisecond = int(time.time() * 1000) & ((1 << 48) - 1)
+    raw = bytearray(millisecond.to_bytes(6, "big") + secrets.token_bytes(10))
+    raw[6] = (raw[6] & 0x0F) | 0x70
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    return raw.hex()
+
+
 class Session:
     def __init__(self, endpoint: str, token: str) -> None:
         self.stream = connect(endpoint)
+        self.trace = new_trace()
         write_frame(
             self.stream,
-            {"schema_version": 1, "operation": "authenticate", "token": token},
+            {
+                "schema_version": 1,
+                "operation": "authenticate",
+                "token": token,
+                "trace_id": self.trace,
+            },
         )
         session = read_frame(self.stream)
-        if session.get("object_type") != "session" or session.get("authenticated") is not True:
+        data = session.get("data") if session.get("ok") is True else None
+        if not isinstance(data, dict) or data.get("authenticated") is not True:
             raise RuntimeError(f"authentication failed: {session}")
 
     def call(self, operation: str, payload: json_object) -> tuple[json_object, float]:
@@ -102,16 +117,19 @@ class Session:
             self.stream,
             {
                 "schema_version": 1,
-                "request_id": secrets.token_hex(16),
+                "trace_id": self.trace,
                 "operation": operation,
                 "payload": payload,
             },
         )
         response = read_frame(self.stream)
         elapsed_ms = (time.perf_counter() - started) * 1000
-        if response.get("object_type") == "error":
+        if response.get("ok") is False:
             raise RuntimeError(f"{operation} failed: {response}")
-        return response, elapsed_ms
+        data = response.get("data")
+        if response.get("ok") is not True or not isinstance(data, dict):
+            raise RuntimeError(f"{operation} failed: {response}")
+        return data, elapsed_ms
 
     def close(self) -> None:
         self.stream.close()
@@ -313,6 +331,8 @@ def prepare(
     try:
         receipt = cast(IO[str], broker.stdout).readline()
         parsed = cast(json_object, json.loads(receipt))
+        if parsed.get("ok") is True and isinstance(parsed.get("data"), dict):
+            parsed = cast(json_object, parsed["data"])
         if parsed.get("object_type") != "serve_receipt":
             raise RuntimeError(receipt)
     except Exception:

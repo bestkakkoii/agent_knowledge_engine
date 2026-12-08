@@ -6,12 +6,12 @@ use crate::app;
 use crate::config::Config;
 use crate::crypto;
 use crate::domain;
-use crate::error::{Result, invalid};
+use crate::error::{self, Result, invalid};
 use crate::json::{self, Value};
 use crate::platform;
 use crate::service::{self, CallResult};
 use crate::{BUILD_COMMIT, CONTRACT_VERSION, SEMANTIC_MODEL};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 
 const COMMANDS: &[&str] = &[
@@ -54,10 +54,22 @@ struct Invocation {
 
 pub fn run() -> Result<i32> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if let Some(code) = crate::agent_cli::try_run(&args)? {
+    adopt_args(&args)?;
+    match execute(&args) {
+        Ok(code) => Ok(code),
+        Err(error) => {
+            // Agent commands render their own failures. This is an engine command.
+            error::write_failure(&error, &crypto::current_trace(), true);
+            Ok(error.code.exit_code())
+        }
+    }
+}
+
+fn execute(args: &[String]) -> Result<i32> {
+    if let Some(code) = crate::agent_cli::try_run(args)? {
         return Ok(code);
     }
-    let invocation = parse(args)?;
+    let invocation = parse(args.iter().cloned())?;
     if invocation.command.is_empty() {
         print_help();
         return Ok(0);
@@ -113,8 +125,8 @@ pub fn run() -> Result<i32> {
                 Ok(0)
             }
             CallResult::Rejected(envelope) => {
-                emit(&envelope);
-                Ok(exit_code(&envelope))
+                error::write_stdout(&envelope);
+                Ok(error::exit_of_envelope(&envelope))
             }
         },
     }
@@ -189,7 +201,7 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
     let service = app::open_service(config).await?;
     let token = app::read_token(&config.credential_file)?;
     let session = service.authenticate(&token).await?;
-    let request_id = crypto::random_id()?;
+    let request_id = crypto::current_or_new()?;
     service
         .dispatch(&session, operation, &request_id, payload)
         .await
@@ -271,6 +283,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
             "--input" => input = Some(take_value(&args, &mut index, "--input")?),
             "--namespace" => namespace = Some(take_value(&args, &mut index, "--namespace")?),
             "--quiet" => quiet = true,
+            "--json" => {}
+            "--trace-id" => {
+                let _ = take_value(&args, &mut index, "--trace-id")?;
+            }
             value if value.starts_with('-') => {
                 return Err(invalid("cli", format!("Unknown flag {value}.")));
             }
@@ -310,26 +326,29 @@ fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String> 
     Ok(next.clone())
 }
 
-pub(crate) fn exit_code(envelope: &Value) -> i32 {
-    match envelope.get("code").and_then(Value::as_str) {
-        Some("invalid_input") => 2,
-        Some("capability_unavailable") => 3,
-        Some("not_found") => 4,
-        Some("access_denied") => 5,
-        Some("conflict") => 6,
-        Some("unavailable") => 7,
-        Some("corrupt_data") => 8,
-        Some("budget_exceeded") => 9,
-        Some(_) => 10,
-        None => 10,
-    }
+fn emit(value: &Value) {
+    error::write_stdout(&error::success_envelope(&crypto::current_trace(), value));
 }
 
-fn emit(value: &Value) {
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(value.canonical().as_bytes());
-    let _ = out.write_all(b"\n");
-    let _ = out.flush();
+fn adopt_args(args: &[String]) -> Result<()> {
+    let from_env = std::env::var("TRACE_ID").ok();
+    match crypto::adopt_trace(explicit_trace(args), from_env.as_deref())? {
+        crypto::TraceChoice::Ready(id) => crypto::set_trace(id),
+        crypto::TraceChoice::Replaced { id, provided } => {
+            crypto::set_trace(id.clone());
+            error::log_replaced(&id, &provided);
+        }
+    }
+    Ok(())
+}
+
+fn explicit_trace(args: &[String]) -> Option<&str> {
+    let position = args.iter().position(|arg| arg == "--trace-id")?;
+    let value = args.get(position + 1)?;
+    if value.starts_with('-') && value != "-" {
+        return None;
+    }
+    Some(value.as_str())
 }
 
 fn print_help() {
@@ -338,8 +357,10 @@ fn print_help() {
         "ake {CONTRACT_VERSION} ({BUILD_COMMIT})\n\n{}\n\n\
          Engine commands (JSON in and out):\n  \
          ake capabilities\n  \
-         ake --config <absolute-path> <command> [--input <absolute-path|->] [--namespace <id>] [--quiet]\n  \
-         commands: {}",
+         ake --config <absolute-path> <command> [--input <absolute-path|->] [--namespace <id>] [--quiet] [--trace-id <id>]\n  \
+         commands: {}\n\n\
+         Engine commands always print one JSON envelope on stdout. \
+         `--trace-id` or TRACE_ID names the call.",
         crate::agent_cli::HELP,
         COMMANDS.join(", ")
     );
