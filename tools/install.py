@@ -208,12 +208,13 @@ def put_executable(source: Path, binary: Path, stop: Callable[[], object]) -> No
     try:
         patiently(lambda: shutil.copyfile(source, binary), binary)
     except failure:
-        if sys.platform != "win32":
+        if sys.platform == "win32":
+            aside = binary.with_name(f"{binary.name}.{time.time_ns()}.old")
+            binary.replace(aside)
+            shutil.copyfile(source, binary)
+            stop()
+        else:
             raise
-        aside = binary.with_name(f"{binary.name}.{time.time_ns()}.old")
-        binary.replace(aside)
-        shutil.copyfile(source, binary)
-        stop()
     shutil.copymode(source, binary)
     # An executable moved aside earlier goes once nothing runs it.
     for aside in binary.parent.glob(f"{binary.name}.*.old"):
