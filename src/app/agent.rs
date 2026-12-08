@@ -799,11 +799,7 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
     let body_tokens = estimate_tokens(page.field("body"));
     let shown = estimate_tokens(&text);
     let missing = missing_paths(&text);
-    Ok(Value::object([
-        (
-            "missing_paths",
-            Value::Array(missing.into_iter().map(Value::from).collect()),
-        ),
+    let mut card = Value::object([
         ("key", Value::from(page.key.as_str())),
         ("title", Value::from(page.field("title"))),
         ("kind", Value::from(page.field("kind"))),
@@ -821,7 +817,16 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
         ),
         ("via", Value::Null),
         ("links", Value::Array(links_of(view, namespace_id, page)?)),
-    ]))
+    ]);
+    // Named only when there are any, so a page that cites none reads as it
+    // did before.
+    if let (false, Value::Object(fields)) = (missing.is_empty(), &mut card) {
+        fields.push((
+            "missing_paths".to_string(),
+            Value::Array(missing.into_iter().map(Value::from).collect()),
+        ));
+    }
+    Ok(card)
 }
 
 /// Full pages by key, and the last pages in key order under a prefix: a
