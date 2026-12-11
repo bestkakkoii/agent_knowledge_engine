@@ -452,7 +452,14 @@ def launchers(directory: Path, binary: Path) -> dict[Path, str]:
     powershell_binary = str(binary).replace("'", "''")
     scripts = {
         directory / "ake.cmd": f'@"{binary}" %*\r\n',
-        directory / "ake.ps1": f"& '{powershell_binary}' @args\r\nexit $LASTEXITCODE\r\n",
+        directory / "ake.ps1": (
+            "if ($MyInvocation.ExpectingInput) {\r\n"
+            "    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n"
+            f"    $input | & '{powershell_binary}' @args\r\n"
+            "} else {\r\n"
+            f"    & '{powershell_binary}' @args\r\n"
+            "}\r\nexit $LASTEXITCODE\r\n"
+        ),
         directory / "ake": f'#!/bin/sh\nexec "{binary.as_posix()}" "$@"\n',
     }
     return scripts if sys.platform == "win32" else {directory / "ake": ""}

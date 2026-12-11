@@ -283,6 +283,24 @@ exit $LASTEXITCODE
         self.assertEqual(result.returncode, 4, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["<placeholder>", "left&right"])
 
+        piped = subprocess.run(
+            [
+                pwsh,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "([char]0x6E2C).ToString() | ake -c "
+                "'import sys; print(sys.stdin.buffer.read().decode().strip().encode().hex())'",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+        self.assertEqual(piped.returncode, 0, piped.stderr)
+        self.assertEqual(piped.stdout.strip(), "e6b8ac")
+
 
 if __name__ == "__main__":
     unittest.main()
