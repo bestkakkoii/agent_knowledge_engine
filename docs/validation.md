@@ -213,7 +213,7 @@ agent.
 | Harness | Observed |
 | --- | --- |
 | Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow` with the reason and wrote the file. |
-| Codex 0.174.0 | The prompt hook ran and the prompt was kept. The model call failed on an account limit, so nothing after it was observed. |
+| Codex 0.177.0 | A read-only `codex exec` turn with the AKE hooks trusted for that invocation completed and its prompt was kept. In an ephemeral app-server thread on the same Windows install, three model turns completed with the AKE prompt and reply kept. Codex's `hook/completed` notifications measured `UserPromptSubmit` at 1,515, 1,139 and 966 ms in turn order. These are durations for the individual AKE hook, including command launch. |
 | Grok 1.0.104, an interactive session Orca started | Told to write `docs/new_plan.md` in a repository, its write was refused with the whole route to `ake allow` in what the model saw, and no file was left. It saw no text from the engine before its first tool call. |
 | Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | Asked a question one page answers, it was given the page's key at its first tool call, read the page and answered from it. The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
 
@@ -253,7 +253,6 @@ as it stands, and the row above is the run after that change.
 | A store of 100,000 pages or more, where the vector comparison is the first thing expected to slow down | The stores in use hold about 1,500 pages. |
 | The Unix socket transport | Linux is not verified for now; only the Windows named pipe is exercised. |
 | Whether an agent acts on the one-line page hint; how often the stray-document rule refuses a file a project needs and an agent then uses `ake allow` correctly; the comparison above over many runs and tasks, with the agent choosing what to remember | Each needs many paid runs of real agents; the single runs above are what is known. |
-| Hook latency inside Codex | Codex stops every model call on an account limit until it resets. |
 
 ## Where the document rule lands on this host
 
