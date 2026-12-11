@@ -26,9 +26,22 @@ use crate::error::{self, Result, conflict, invalid, unavailable};
 use crate::platform;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 const MARK: &str = "ake-credential-stage/1";
 const PARTIAL_SUFFIX: &str = ".ake-partial";
+
+// The broker owns the store exclusively. Serialize its staging filesystem
+// operations so an exclusive create cannot overlap a reservation rename or
+// removal, and concurrent issues cannot rewrite the stage directory ACL.
+static STAGE_FILES: Mutex<()> = Mutex::new(());
+
+fn lock_stage_files() -> MutexGuard<'static, ()> {
+    // The files, not the lock, hold the recoverable state.
+    STAGE_FILES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
 
 pub struct StagedCredential {
     pub destination: PathBuf,
@@ -74,6 +87,7 @@ pub fn write_stage(
     }
     let token_hash = crypto::token_hash(token)?;
     let partial = partial_path(destination)?;
+    let _files = lock_stage_files();
     platform::reject_reparse(destination)?;
     if destination.exists() {
         return Err(conflict(
@@ -99,10 +113,11 @@ pub fn write_stage(
                 "The credential output file is reserved by a pending credential.",
             ));
         }
-        return Err(unavailable("credential", error.to_string()));
+        return Err(unavailable("credential", error.to_string())
+            .with_cause("io", format!("Reserve credential output: {error}")));
     }
-    // An earlier holder may have published between the first check and the
-    // reservation. Holding the partial now makes this second check final.
+    // The destination may have been created outside this broker since the
+    // first check. Leave it untouched.
     if destination.exists() {
         let _ = std::fs::remove_file(&partial);
         let _ = std::fs::remove_file(&path);
@@ -153,6 +168,7 @@ pub fn list_ids(root: &Path) -> Result<Vec<String>> {
 /// Remove a stage whose credential row did not commit. The partial is removed
 /// only when it still holds this stage's token.
 pub fn discard_stage(root: &Path, credential_id: &str) -> Result<()> {
+    let _files = lock_stage_files();
     let path = stage_path(root, credential_id)?;
     if let Ok(staged) = read_stage(root, credential_id) {
         let partial = partial_path(&staged.destination)?;
@@ -167,6 +183,7 @@ pub fn discard_stage(root: &Path, credential_id: &str) -> Result<()> {
 /// The stage is removed only after the destination reads back the same
 /// digest. A destination holding anything else is left untouched.
 pub fn publish_stage(root: &Path, credential_id: &str) -> Result<PathBuf> {
+    let _files = lock_stage_files();
     let path = stage_path(root, credential_id)?;
     let staged = read_stage(root, credential_id)?;
     let destination = staged.destination.clone();

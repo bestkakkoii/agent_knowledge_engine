@@ -1783,15 +1783,20 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     assert_eq!(code, 0, "{init:?}");
     let broker = Broker::start(&config, None);
 
+    let ready = std::sync::Arc::new(std::sync::Barrier::new(4));
     let handles = (0..4)
         .map(|_| {
             let config = config.clone();
+            let ready = ready.clone();
             let payload = issue_payload(
                 &crypto::random_id().expect("id"),
                 &crypto::random_id().expect("id"),
                 &worker_token,
             );
-            thread::spawn(move || invoke(&config, &["credential", "issue"], Some(&payload)))
+            thread::spawn(move || {
+                ready.wait();
+                invoke(&config, &["credential", "issue"], Some(&payload))
+            })
         })
         .collect::<Vec<_>>();
     let outcomes = handles
@@ -1802,6 +1807,29 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     let refused = outcomes.iter().filter(|(code, _)| *code == 3).count();
     assert_eq!(issued, 1, "{outcomes:?}");
     assert_eq!(refused, 3, "{outcomes:?}");
+    for (_, refusal) in outcomes.iter().filter(|(code, _)| *code == 3) {
+        assert!(
+            matches!(
+                refusal.get("code").and_then(Value::as_str),
+                Some(
+                    "ake.credential.credential_output_file_already_exists"
+                        | "ake.credential.credential_output_file_reserved_pending_credenti"
+                )
+            ),
+            "{refusal:?}"
+        );
+        let trace = refusal
+            .get("trace_id")
+            .and_then(Value::as_str)
+            .expect("trace id");
+        assert!(trace.len() == 32 && trace.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(
+            refusal
+                .get("cause")
+                .and_then(Value::as_array)
+                .is_some_and(|cause| cause.is_empty())
+        );
+    }
     assert_eq!(staged_count(&data), 0);
     assert!(!partial_of(&worker_token).exists());
 
