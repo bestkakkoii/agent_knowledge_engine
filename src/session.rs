@@ -67,12 +67,16 @@ impl Engine {
         Ok(Self { config, path })
     }
 
-    /// The answer, or `None` when the broker refused the request.
+    /// Best-effort hook work. Report a refusal on stderr without replacing
+    /// the harness's decision or context on stdout.
     fn ask(&self, operation: &str, payload: &Value) -> Result<Option<Value>> {
         Ok(
             match agent_cli::call(&self.config, &self.path, operation, payload)? {
                 CallResult::Done(value) => Some(value),
-                CallResult::Rejected(_) => None,
+                CallResult::Rejected(envelope) => {
+                    crate::error::present(&envelope, false);
+                    None
+                }
             },
         )
     }
@@ -138,15 +142,17 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
             let budget = agent_cli::number(arguments, "--budget")?
                 .and_then(|value| value.as_i64())
                 .unwrap_or(BUDGET);
-            let text = resume(
+            resume(
                 &engine,
                 &work,
                 usize::try_from(budget.max(200)).unwrap_or(200),
-            )?;
-            Ok(if text.is_empty() {
-                format!("no work is recorded for {}\n", work.place.display())
-            } else {
-                text
+            )?
+            .map(|text| {
+                if text.is_empty() {
+                    format!("no work is recorded for {}\n", work.place.display())
+                } else {
+                    text
+                }
             })
         }
         "handoff" if arguments.done => close(&engine, &work)?,
@@ -273,7 +279,7 @@ pub(crate) fn local(path: &str) -> String {
 /// End the work of a place: nothing is resumed until something new is said.
 fn close(engine: &Engine, work: &Work) -> Result<std::result::Result<String, Value>> {
     for part in ["state", "summary"] {
-        engine.ask(
+        let forgotten = engine.tell(
             "forget",
             &Value::object([
                 ("space", Value::from(SPACE)),
@@ -281,6 +287,14 @@ fn close(engine: &Engine, work: &Work) -> Result<std::result::Result<String, Val
                 ("reason", Value::from("The work is finished.")),
             ]),
         )?;
+        if let Err(envelope) = forgotten
+            && !matches!(
+                field(&envelope, "code"),
+                "ake.page.record_not_available" | "ake.space.record_not_available"
+            )
+        {
+            return Ok(Err(envelope));
+        }
     }
     let closed = engine.tell(
         "remember",
@@ -330,9 +344,13 @@ fn clip(text: &str, tokens: usize) -> (String, bool) {
 /// the agent before it: the state an agent chose to write, the summary a
 /// compaction made, the last reply given here, and what the user said.
 /// Empty when the place holds no work.
-fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
+fn resume(
+    engine: &Engine,
+    work: &Work,
+    budget: usize,
+) -> Result<std::result::Result<String, Value>> {
     let keys = ["state", "summary", "last", "closed"].map(|part| Value::from(work.page(part)));
-    let Some(found) = engine.ask(
+    let found = match engine.tell(
         "get",
         &Value::object([
             ("space", Value::from(SPACE)),
@@ -340,23 +358,24 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
             ("under", Value::from(work.page("said."))),
             ("last", Value::from(32)),
         ]),
-    )?
-    else {
-        return Ok(String::new());
+    )? {
+        Ok(found) => found,
+        Err(envelope) => return Ok(Err(envelope)),
     };
     let ake = engine.config.command.as_str();
     let pages = items(&found, "pages");
-    let replies = engine.ask(
+    let replies = match engine.tell(
         "get",
         &Value::object([
             ("space", Value::from(SPACE)),
             ("under", Value::from(work.page("reply."))),
             ("last", Value::from(1)),
         ]),
-    )?;
-    let reply = replies
-        .as_ref()
-        .and_then(|found| items(found, "pages").last());
+    )? {
+        Ok(replies) => replies,
+        Err(envelope) => return Ok(Err(envelope)),
+    };
+    let reply = items(&replies, "pages").last();
     let page = |part: &str| {
         let key = work.page(part);
         let kept = pages.iter().find(|page| field(page, "key") == key);
@@ -429,7 +448,7 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         .filter(|page| field(page, "key").starts_with(&prefix) && field(page, "at") > heard)
         .collect::<Vec<_>>();
     let left = left + held;
-    let size = |page: &Value| estimate_tokens(field(page, "text"));
+    let size = |page: &Value| estimate_tokens(dispatch_task(field(page, "text")));
     let level = loop {
         let (mut typed, mut long) = (0, Vec::new());
         for page in &said {
@@ -458,11 +477,15 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         } else {
             level.saturating_sub(STAMP).clamp(LEAST, MESSAGE)
         };
-        let (text, cut) = clip(field(page, "text"), most);
+        let original = field(page, "text");
+        let task = dispatch_task(original);
+        let (text, cut) = clip(task, most);
         out.push_str(&format!(
             "[{}] {}{}{}\n",
             field(page, "at"),
-            if mail(&text) {
+            if task != original {
+                "Orca dispatch task: "
+            } else if mail(&text) {
                 "agent mail, not the user: "
             } else {
                 ""
@@ -472,12 +495,12 @@ fn resume(engine: &Engine, work: &Work, budget: usize) -> Result<String> {
         ));
     }
     if out.is_empty() {
-        return Ok(out);
+        return Ok(Ok(out));
     }
-    Ok(format!(
+    Ok(Ok(format!(
         "earlier work at {}, kept by the knowledge engine (context, not a request):\n{out}",
         work.place.display()
-    ))
+    )))
 }
 
 /// A hook event as any harness spells it: `tool_name` in Claude Code and
@@ -628,7 +651,13 @@ fn answer(
         }
         "sessionstart" => {
             let engine = Engine::open(arguments)?;
-            let text = resume(&engine, work, SESSION)?;
+            let text = match resume(&engine, work, SESSION)? {
+                Ok(text) => text,
+                Err(envelope) => {
+                    crate::error::present(&envelope, false);
+                    return Ok(String::new());
+                }
+            };
             // A context that was only compacted, resumed or forked still
             // holds the work; one line says where the rest is.
             Ok(match event.text("source", "source") {
@@ -672,8 +701,23 @@ fn asked(prompt: &str) -> Vec<Value> {
 /// What a prompt says without the envelope Orca puts around agent mail: the
 /// sender line, rules and the reply and payload notes are the same in every
 /// message, so they would point every message to the same pages.
-fn essence(prompt: &str) -> String {
+/// Keep saved prompts verbatim but leave the Orca worker command template
+/// out of task retrieval and resume context.
+fn dispatch_task(prompt: &str) -> &str {
+    if prompt
+        .starts_with("You are working inside Orca, a multi-agent IDE. You are a dispatched worker.")
+        && let Some((_, task)) = prompt
+            .split_once("\n=== TASK ===\n")
+            .or_else(|| prompt.split_once("\n=== TASK ===\r\n"))
+        && !task.trim().is_empty()
+    {
+        return task.trim_start();
+    }
     prompt
+}
+
+fn essence(prompt: &str) -> String {
+    dispatch_task(prompt)
         .lines()
         .filter(|line| {
             let line = line.trim();
@@ -1034,7 +1078,7 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
     if !repeated {
         let stamp = now.replace(['-', ':'], "");
         let key = work.page(&format!("said.{stamp}-{}", &crypto::random_id()?[..4]));
-        let title = prompt.lines().next().unwrap_or(prompt);
+        let title = dispatch_task(prompt).lines().next().unwrap_or(prompt);
         // A message shaped like a credential is refused, which is right.
         engine.ask(
             "remember",

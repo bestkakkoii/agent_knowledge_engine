@@ -195,6 +195,27 @@ enum Piece {
 
 /// Commands whose operands are files they write.
 const WRITERS: &[&str] = &["tee", "out-file", "set-content", "add-content", "new-item"];
+/// Named PowerShell writer arguments whose values are not write paths.
+const WRITER_OPTIONS: &[&str] = &[
+    "-value",
+    "-encoding",
+    "-itemtype",
+    "-filter",
+    "-include",
+    "-exclude",
+    "-width",
+    "-stream",
+    "-erroraction",
+    "-errorvariable",
+    "-warningaction",
+    "-warningvariable",
+    "-informationaction",
+    "-informationvariable",
+    "-outvariable",
+    "-outbuffer",
+    "-pipelinevariable",
+    "-progressaction",
+];
 /// Commands that change the directory the rest of a command line works in.
 const MOVERS: &[&str] = &["cd", "chdir", "pushd", "set-location", "sl"];
 
@@ -251,7 +272,8 @@ pub fn written_by(command: &str) -> Vec<String> {
     close(&mut word, &mut pieces);
 
     let mut targets = Vec::new();
-    let mut writing = false;
+    let mut writing = None;
+    let mut option_value = false;
     let mut redirected = false;
     let mut first = true;
     let mut moving = false;
@@ -273,7 +295,8 @@ pub fn written_by(command: &str) -> Vec<String> {
         match piece {
             Piece::Redirect => redirected = true,
             Piece::Break => {
-                writing = false;
+                writing = None;
+                option_value = false;
                 redirected = false;
                 moving = false;
                 first = true;
@@ -292,12 +315,18 @@ pub fn written_by(command: &str) -> Vec<String> {
                         Some(None) => None,
                     });
                     moving = false;
-                } else if writing && !word.starts_with('-') {
-                    target(word, &moved);
+                } else if option_value {
+                    option_value = false;
+                } else if let Some(powershell) = writing {
+                    if powershell && WRITER_OPTIONS.contains(&name.as_str()) {
+                        option_value = true;
+                    } else if !word.starts_with('-') {
+                        target(word, &moved);
+                    }
                 } else if first && MOVERS.contains(&name.as_str()) {
                     moving = true;
-                } else if WRITERS.contains(&name.as_str()) {
-                    writing = true;
+                } else if first && WRITERS.contains(&name.as_str()) {
+                    writing = Some(name != "tee");
                 }
                 first = false;
             }
@@ -499,7 +528,7 @@ mod tests {
         );
         assert_eq!(
             written_by("Get-Date | Out-File -FilePath C:\\work\\status.md -Encoding utf8"),
-            ["C:\\work\\status.md", "utf8"],
+            ["C:\\work\\status.md"],
         );
         assert_eq!(
             written_by("cargo test 2>/dev/null >&2 && echo ok"),
@@ -518,9 +547,11 @@ mod tests {
         );
         assert!(written_by("cat > $S/r2/findings_after.md").is_empty());
         assert!(written_by("cd \"$D\" && echo x > evidence.md").is_empty());
+        assert!(written_by("Get-Command 'Set-Content' 'docs/findings.md'").is_empty());
+        assert!(written_by("Set-Content -Path $env:TEMP\\notes.md -Value x").is_empty());
         assert_eq!(
-            written_by("Set-Content -Path $env:TEMP\\notes.md -Value x"),
-            ["x"]
+            written_by("Set-Content -Value 'docs/findings.md' -LiteralPath src/lib.rs"),
+            ["src/lib.rs"]
         );
     }
 

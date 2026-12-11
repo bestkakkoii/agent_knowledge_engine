@@ -722,6 +722,93 @@ fn work_is_resumed_by_whoever_comes_next() {
 }
 
 #[test]
+fn a_resume_shows_the_dispatch_task_and_keeps_the_original_prompt() {
+    let machine = Machine::new();
+    let (place, _) = machine.place();
+    let task = "Validate the build inventory under the fixed output directory.";
+    let prompt = format!(
+        "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\n{}\n=== TASK ===\n{task}",
+        "Use these orchestration commands for this worker.\n".repeat(100)
+    );
+    machine.hook([
+        ("hook_event_name", Value::from("UserPromptSubmit")),
+        ("prompt", Value::from(prompt.as_str())),
+        ("cwd", path_value(&place)),
+    ]);
+    let shown = machine.run_in(&place, &["resume", "--budget", "200"], "");
+    assert!(
+        shown.contains(&format!("Orca dispatch task: {task}")),
+        "{shown}"
+    );
+    assert!(!shown.contains("orchestration commands"), "{shown}");
+    let startup = machine.hook([
+        ("hook_event_name", Value::from("SessionStart")),
+        ("source", Value::from("startup")),
+        ("cwd", path_value(&place)),
+    ]);
+    assert!(startup.contains(task) && !startup.contains("orchestration commands"));
+    let key = machine
+        .keys("work")
+        .into_iter()
+        .find(|key| key.contains(".said."))
+        .expect("saved dispatch");
+    let saved = machine.ok(&["get", "--space", "work", &key, "--json"]);
+    let saved = json::parse(saved.trim().as_bytes()).expect("page envelope");
+    let page = &data_of(&saved)
+        .get("pages")
+        .and_then(Value::as_array)
+        .expect("pages")[0];
+    assert_eq!(
+        page.get("text").and_then(Value::as_str),
+        Some(prompt.as_str())
+    );
+    assert_eq!(page.get("title").and_then(Value::as_str), Some(task));
+}
+
+#[test]
+fn resume_and_handoff_keep_the_brokers_refusal() {
+    let machine = Machine::new();
+    machine.ok(&[
+        "remember",
+        "test.ready",
+        "--title",
+        "Ready",
+        "--body",
+        "The broker is running.",
+    ]);
+    let mut config = json::parse(&fs::read(&machine.config).expect("config")).expect("config JSON");
+    let unavailable = machine.root.join("unissued.token");
+    fs::write(&unavailable, crypto::random_token().expect("fixture token")).expect("token file");
+    set(&mut config, "credential_file", path_value(&unavailable));
+    let config_path = machine.root.join("unissued.json");
+    fs::write(&config_path, config.canonical()).expect("unissued config");
+    let trace = "0123456789abcdef0123456789abcdef";
+    for command in [vec!["resume"], vec!["handoff", "--done"]] {
+        let mut args = command;
+        args.extend([
+            "--config",
+            config_path.to_str().expect("path"),
+            "--trace-id",
+            trace,
+            "--json",
+        ]);
+        let (code, output) = machine.run(&args, None);
+        assert_eq!(code, 4, "{output}");
+        let failure = json::parse(output.trim().as_bytes()).expect("failure envelope");
+        assert_eq!(failure.get("ok").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            failure.get("code").and_then(Value::as_str),
+            Some("ake.credential.operation_not_granted")
+        );
+        assert_eq!(failure.get("trace_id").and_then(Value::as_str), Some(trace));
+        assert_eq!(
+            failure.get("cause").and_then(Value::as_array),
+            Some([].as_slice())
+        );
+    }
+}
+
+#[test]
 fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     let machine = Machine::new();
     // Nothing is written: the rule goes by the name of a file that is not
@@ -804,6 +891,24 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     // The same rule whichever tool creates the file.
     assert!(shell("Bash", "cat > findings.md <<'EOF'\ntext\nEOF").contains("\"deny\""));
     assert!(shell("PowerShell", "Get-Date | Out-File status.md").contains("\"deny\""));
+    assert_eq!(
+        shell("PowerShell", "Get-Command 'Set-Content' 'docs/findings.md'"),
+        ""
+    );
+    assert_eq!(
+        shell(
+            "PowerShell",
+            "Set-Content -LiteralPath src/lib.rs -Value 'docs/findings.md'"
+        ),
+        ""
+    );
+    assert!(
+        shell(
+            "PowerShell",
+            "Set-Content -Value 'status text' -LiteralPath docs/findings.md"
+        )
+        .contains("\"deny\"")
+    );
     assert_eq!(shell("Bash", "cargo test > /dev/null 2>&1"), "");
     assert!(
         shell(
