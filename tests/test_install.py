@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -254,6 +257,31 @@ class installer(unittest.TestCase):
     def test_a_relative_root_is_refused(self) -> None:
         with self.assertRaises(install.failure):
             install.checked_root("relative/place")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell entry point")
+    def test_powershell_entrypoint_preserves_literal_arguments_and_exit_code(self) -> None:
+        pwsh = shutil.which("pwsh")
+        self.assertIsNotNone(pwsh, "The Windows verifier needs PowerShell")
+        assert pwsh is not None
+        entry = self.root / "entry"
+        placed = install.place_launchers(entry, Path(sys.executable), [])
+        self.assertIn(entry / "ake.ps1", placed)
+        env = dict(os.environ, PATH=str(entry) + os.pathsep + os.environ["PATH"])
+        command = """
+if ((Get-Command ake).Name -ne 'ake.ps1') { exit 80 }
+ake -c 'import json,sys; print(json.dumps(sys.argv[1:])); sys.exit(4)' '<placeholder>' 'left&right'
+exit $LASTEXITCODE
+"""
+        result = subprocess.run(
+            [pwsh, "-NoProfile", "-NonInteractive", "-Command", command],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual(json.loads(result.stdout), ["<placeholder>", "left&right"])
 
 
 if __name__ == "__main__":

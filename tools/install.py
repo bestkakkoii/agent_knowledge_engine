@@ -448,10 +448,11 @@ def place_skill(directory: Path, binary: Path, on_path: bool) -> Path:
 
 def launchers(directory: Path, binary: Path) -> dict[Path, str]:
     """The files that make `ake` run the installed executable from a
-    directory on PATH: one for cmd and PowerShell and one for a POSIX shell
-    on Windows, a link elsewhere."""
+    directory on PATH: one for each shell on Windows, a link elsewhere."""
+    powershell_binary = str(binary).replace("'", "''")
     scripts = {
         directory / "ake.cmd": f'@"{binary}" %*\r\n',
+        directory / "ake.ps1": f"& '{powershell_binary}' @args\r\nexit $LASTEXITCODE\r\n",
         directory / "ake": f'#!/bin/sh\nexec "{binary.as_posix()}" "$@"\n',
     }
     return scripts if sys.platform == "win32" else {directory / "ake": ""}
@@ -468,7 +469,8 @@ def place_launchers(directory: Path, binary: Path, ours: list[str]) -> list[Path
             file.unlink(missing_ok=True)
             file.symlink_to(binary)
         else:
-            file.write_bytes(text.encode("utf-8"))
+            encoding = "utf-8-sig" if file.suffix == ".ps1" else "utf-8"
+            file.write_bytes(text.encode(encoding))
     return list(files)
 
 
