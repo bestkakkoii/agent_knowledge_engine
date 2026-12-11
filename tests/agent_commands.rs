@@ -1168,6 +1168,141 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
 }
 
 #[test]
+fn a_partial_edit_adds_aliases_and_links_until_explicitly_cleared() {
+    let machine = Machine::new();
+    for key in ["guide.first", "guide.second", "guide.third"] {
+        machine.ok(&["remember", key, "--title", key, "--body", "Guide text."]);
+    }
+    machine.ok(&[
+        "remember",
+        "guide.index",
+        "--title",
+        "Guides",
+        "--body",
+        "Old text.",
+        "--alias",
+        "first alias",
+        "--link",
+        "depends_on:guide.first",
+    ]);
+    machine.ok(&[
+        "remember",
+        "guide.index",
+        "--replace",
+        "Old",
+        "--with",
+        "New",
+        "--alias",
+        "second alias",
+        "--link",
+        "related_to:guide.second",
+    ]);
+    let after_replace = machine.ok(&["get", "guide.index"]);
+    assert!(
+        after_replace.contains("aliases: first alias, second alias\n"),
+        "{after_replace}"
+    );
+    assert!(
+        after_replace.contains("depends_on guide.first"),
+        "{after_replace}"
+    );
+    assert!(
+        after_replace.contains("related_to guide.second"),
+        "{after_replace}"
+    );
+
+    let (code, failure) = machine.run(
+        &[
+            "remember",
+            "guide.index",
+            "--append",
+            "Rejected text.",
+            "--alias",
+            "rejected alias",
+            "--link",
+            "related_to:guide.missing",
+            "--trace-id",
+            "0123456789abcdef0123456789abcdef",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(code, 2, "{failure}");
+    let error = json::parse(failure.trim().as_bytes()).expect("failure envelope");
+    assert_eq!(
+        error.get("code").and_then(Value::as_str),
+        Some("ake.remember.link_missing")
+    );
+    assert_eq!(
+        error.get("trace_id").and_then(Value::as_str),
+        Some("0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(
+        error.get("cause").and_then(Value::as_array),
+        Some([].as_slice())
+    );
+    assert_eq!(machine.ok(&["get", "guide.index"]), after_replace);
+
+    machine.ok(&[
+        "remember",
+        "guide.index",
+        "--append",
+        "More text.",
+        "--alias",
+        "second alias",
+        "--alias",
+        "third alias",
+        "--link",
+        "related_to:guide.second",
+        "--link",
+        "depends_on:guide.third",
+    ]);
+    let after_append = machine.ok(&["get", "guide.index"]);
+    assert!(
+        after_append.contains("New text.\n\nMore text."),
+        "{after_append}"
+    );
+    assert!(
+        after_append.contains("aliases: first alias, second alias, third alias\n"),
+        "{after_append}"
+    );
+    for link in [
+        "depends_on guide.first",
+        "related_to guide.second",
+        "depends_on guide.third",
+    ] {
+        assert_eq!(after_append.matches(link).count(), 1, "{after_append}");
+    }
+
+    machine.ok(&[
+        "remember",
+        "guide.index",
+        "--body",
+        "Whole revision.",
+        "--alias",
+        "whole alias",
+        "--link",
+        "depends_on:guide.third",
+    ]);
+    let whole = machine.ok(&["get", "guide.index"]);
+    assert!(whole.contains("aliases: whole alias\n"), "{whole}");
+    assert!(whole.contains("links: depends_on guide.third\n"), "{whole}");
+    machine.ok(&[
+        "remember",
+        "guide.index",
+        "--append",
+        "Cleared.",
+        "--no-aliases",
+        "--no-links",
+    ]);
+    let cleared = machine.ok(&["get", "guide.index"]);
+    assert!(
+        !cleared.contains("aliases:") && !cleared.contains("links:"),
+        "{cleared}"
+    );
+}
+
+#[test]
 fn part_of_a_page_is_changed_in_place() {
     let machine = Machine::new();
     // Text written on Windows keeps LF line ends, and `--body -` reads

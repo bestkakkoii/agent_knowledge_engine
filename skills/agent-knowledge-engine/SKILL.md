@@ -68,8 +68,8 @@ the next `--help` already says stays there.
 
 1. Recall the subject first. When a page exists, write to its key: that adds a
    revision instead of a second page. A revision takes a new title and body
-   and keeps the page's kind, aliases and links unless it states them; a set
-   of aliases or links it states replaces the old set.
+   and keeps the page's kind, aliases and links unless it states them.
+   When giving the whole body, a stated alias or link set replaces the old set.
 2. Choose the key as a dotted path from general to specific,
    `<project or domain>.<area>.<subject>`, extending a branch that
    `ake index <prefix>` shows. Example: `ake-engine.storage.group-commit`.
@@ -109,6 +109,8 @@ the next `--help` already says stays there.
    state; `--no-aliases` and `--no-links` remove them.
 5. To change part of a page, give only the change: `--replace "<old text>"
    --with "<new text>"` (the old text must occur once) or `--append "<text>"`.
+   With either edit, `--alias` and `--link` add to the existing sets.
+   Use `--no-aliases` or `--no-links` to clear the corresponding set.
    When you move or delete a path or file a page cites, change the page too.
 6. The write is done when `ake` prints `created`, `updated` or `unchanged`
    with the key. A failure is stderr

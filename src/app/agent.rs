@@ -346,8 +346,9 @@ pub fn remember(
     if let Change::Whole(body) = &change {
         check_body(body)?;
     }
-    // A revision keeps the kind, the aliases and the links of the page
-    // where it does not state them; a set it states replaces the old one.
+    let partial = !matches!(&change, Change::Whole(_));
+    // A whole-body revision replaces stated sets. A partial edit adds to
+    // them, with an explicitly empty set clearing the existing values.
     let kind = match payload.get("kind") {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str().unwrap_or_default().to_string()),
@@ -364,8 +365,6 @@ pub fn remember(
     let stated = |field: &str| !matches!(payload.get(field), None | Some(Value::Null));
     let (aliases_stated, links_stated) = (stated("aliases"), stated("links"));
     let mut aliases = text_list(payload, "aliases", "remember")?;
-    aliases.sort();
-    aliases.dedup();
     let mut links = Vec::new();
     for link in payload
         .get("links")
@@ -427,8 +426,19 @@ pub fn remember(
                     Some(id) => id,
                     None => create_space(txn, &caller.session, &space)?,
                 };
-                let mut dependencies = Vec::new();
-                let mut edges = BTreeSet::new();
+                let existing = head_by_key(&*txn, &namespace_id, &key)?;
+                let previous = existing.as_ref().map(document_of).transpose()?;
+                let field = |name: &str| previous.as_ref().and_then(|document| document.get(name));
+                let (mut dependencies, mut edges) = match &previous {
+                    Some(document) if !links_stated || (partial && !links.is_empty()) => (
+                        field("dependencies")
+                            .and_then(Value::as_array)
+                            .map(<[Value]>::to_vec)
+                            .unwrap_or_default(),
+                        edge_pairs(document),
+                    ),
+                    _ => (Vec::new(), BTreeSet::new()),
+                };
                 for (relation, target) in &links {
                     let row = head_by_key(&*txn, &namespace_id, target)?
                         .filter(|row| row.integer("eligible").ok() == Some(1))
@@ -447,9 +457,6 @@ pub fn remember(
                         ]));
                     }
                 }
-                let existing = head_by_key(&*txn, &namespace_id, &key)?;
-                let previous = existing.as_ref().map(document_of).transpose()?;
-                let field = |name: &str| previous.as_ref().and_then(|document| document.get(name));
                 let title = match (title, field("title").and_then(Value::as_str)) {
                     (Some(title), _) => title,
                     (None, Some(title)) => title.to_string(),
@@ -498,18 +505,14 @@ pub fn remember(
                     (None, Some(kind)) => kind.to_string(),
                     (None, None) => "fact".to_string(),
                 };
-                let aliases = match &previous {
-                    Some(document) if !aliases_stated => {
-                        aliases_of(document).into_iter().map(String::from).collect()
-                    }
-                    _ => aliases,
-                };
-                if let (false, Some(document)) = (links_stated, &previous) {
-                    edges = edge_pairs(document);
-                    dependencies = field("dependencies")
-                        .and_then(Value::as_array)
-                        .map(<[Value]>::to_vec)
-                        .unwrap_or_default();
+                if let Some(document) = &previous
+                    && (!aliases_stated || (partial && !aliases.is_empty()))
+                {
+                    aliases.extend(aliases_of(document).into_iter().map(String::from));
+                }
+                if aliases_stated {
+                    aliases.sort();
+                    aliases.dedup();
                 }
                 // A revision that names no source keeps the one before it,
                 // as it keeps the aliases and links.

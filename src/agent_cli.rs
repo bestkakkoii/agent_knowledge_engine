@@ -25,6 +25,8 @@ Agent commands (plain text out, --json for JSON):
                links and source it does not state. To change part of a page instead:
   ake remember <key> --replace <old text> --with <new text>    old text found exactly once
   ake remember <key> --append <text>                           added as a new paragraph
+               With --replace or --append, --alias and --link add to the existing sets.
+               With a whole body, stated sets replace the old sets. Use --no-aliases or --no-links to clear a set.
   ake get <key>...
   ake index [<key prefix>] [--budget <tokens>]
   ake forget <key> --reason <text>
