@@ -1079,7 +1079,7 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
 fn a_session_is_pointed_to_a_page_once_and_not_to_another_projects_pages() {
     let machine = Machine::new();
     let (place, _) = machine.place();
-    let other = machine.root.join("Bunza_Shop");
+    let other = machine.root.join("Acme_Shop");
     fs::create_dir_all(other.join(".git")).expect("other project");
     let page = |key: &str, title: &str| {
         machine.ok(&[
@@ -1095,8 +1095,8 @@ fn a_session_is_pointed_to_a_page_once_and_not_to_another_projects_pages() {
         "host.gateway.restart",
         "Gateway restart after a failed deploy",
     );
-    page("bunza-shop.gateway.door", "Bunza gateway door restart");
-    page("art.bunza-shop.gateway", "Bunza gateway status page look");
+    page("acme-shop.gateway.door", "Acme gateway door restart");
+    page("art.acme-shop.gateway", "Acme gateway status page look");
     let say = |cwd: &Path, session: &str, prompt: &str| {
         machine.hook([
             ("hook_event_name", Value::from("UserPromptSubmit")),
@@ -1108,11 +1108,11 @@ fn a_session_is_pointed_to_a_page_once_and_not_to_another_projects_pages() {
     let asked = "Why did the gateway not restart the door service after the failed deploy?";
     // An agent of the other project makes it known, and is pointed to its pages.
     let out = say(&other, "s0", asked);
-    assert!(out.contains("bunza-shop.gateway.door"), "{out}");
+    assert!(out.contains("acme-shop.gateway.door"), "{out}");
 
     let out = say(&place, "s1", asked);
     assert!(out.contains("host.gateway.restart"), "{out}");
-    assert!(!out.contains("bunza-shop."), "{out}");
+    assert!(!out.contains("acme-shop."), "{out}");
     // The same session is not pointed to it again; another session is.
     assert_eq!(say(&place, "s1", asked), "");
     assert!(say(&place, "s2", asked).contains("host.gateway.restart"));

@@ -1825,7 +1825,7 @@ fn missing_paths(text: &str) -> Vec<String> {
         }
         let rest = &text[at..];
         let span = rest.find(ends).map_or(rest, |end| &rest[..end]);
-        // A pattern or a placeholder (`orz-*`, `<id>`, `{name}`, `$HOME`)
+        // A pattern or a placeholder (`demo-*`, `<id>`, `{name}`, `$HOME`)
         // names no one path.
         if rest[span.len()..]
             .chars()
@@ -1880,15 +1880,15 @@ fn identifier(query: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
 }
 
-/// A project name as page keys spell it: `Orz_Engine` is `orz-engine`.
+/// A project name as page keys spell it: `Demo_Engine` is `demo-engine`.
 fn project_name(name: &str) -> String {
     name.trim().to_lowercase().replace('_', "-")
 }
 
 /// Whether a page belongs to one of `projects`: its first or second key
-/// segment names it (`bunza.x`, `art.bunza.x`), or ends with its name, as
+/// segment names it (`shop.x`, `art.shop.x`), or ends with its name, as
 /// the memory a harness keeps per repository does
-/// (`memory.d--repositories-bunza.x`).
+/// (`memory.d--repositories-shop.x`).
 fn of_projects(key: &str, projects: &[String]) -> bool {
     key.split('.').take(2).any(|segment| {
         let segment = project_name(segment);

@@ -487,7 +487,7 @@ mod tests {
     fn any_document_outside_a_repository_is_stray_but_a_log() {
         let repository = |directory: &Path| directory == Path::new("/work/project");
         for path in [
-            "/output/BlueCgHP/merge_ready/notes-for-review.md",
+            "/output/DemoApp/merge_ready/notes-for-review.md",
             "/home/agent/bot/console-layout.md",
         ] {
             assert!(outside_of(Path::new(path), repository), "{path}");

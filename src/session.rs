@@ -755,7 +755,7 @@ fn project_of(place: &Path) -> Option<String> {
 
 /// The projects whose pages an agent working at `place` is not pointed to:
 /// every other repository agents work in, apart from one named as part of
-/// this one (`bluecghp` and `bluecghp-frontend`). The store learns each
+/// this one (`demo` and `demo-frontend`). The store learns each
 /// repository the first time an agent works in it.
 fn other_projects(engine: &Engine, place: &Path) -> Result<Vec<String>> {
     const PREFIX: &str = "project.";
