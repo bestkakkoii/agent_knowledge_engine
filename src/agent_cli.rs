@@ -24,10 +24,10 @@ Agent commands (plain text out, --json for JSON):
                The body replaces the page's body. A revision keeps the title, kind, aliases,
                links and source it does not state. To change part of a page instead:
   ake remember <key> --replace <old text> --with <new text>    old text found exactly once
-  ake remember <key> --append <text>                           added as a new paragraph
+  ake remember <key> --append <text>                           added as a new paragraph (- reads stdin)
                With --replace or --append, --alias and --link add to the existing sets.
                With a whole body, stated sets replace the old sets. Use --no-aliases or --no-links to clear a set.
-  ake get <key>...
+  ake get <key>...                     <key>@r<n> reads an earlier revision
   ake index [<key prefix>] [--budget <tokens>]
   ake forget <key> --reason <text>
   ake resume [--budget <tokens>]        the state of work in this directory's repository
@@ -329,6 +329,16 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
                 }
                 (None, None, Some(added)) if !whole => {
                     put("title", text("--title"));
+                    // `--append -` reads the added text from standard input.
+                    let added = if added == "-" {
+                        let mut text = String::new();
+                        std::io::stdin()
+                            .read_to_string(&mut text)
+                            .map_err(|error| invalid("cli", error.to_string()))?;
+                        text.replace("\r\n", "\n")
+                    } else {
+                        added.to_string()
+                    };
                     put("append", Some(Value::from(added)));
                 }
                 _ => {

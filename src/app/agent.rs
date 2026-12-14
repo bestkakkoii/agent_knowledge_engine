@@ -10,7 +10,7 @@ use crate::domain;
 use crate::embed::{self, Model};
 use crate::error::{Result, invalid, missing};
 use crate::json::{self, Value};
-use crate::store::{self, EVIDENCE, NAMESPACES, RECORDS, Reader, Row, SPACES, WriteTxn};
+use crate::store::{self, EVIDENCE, NAMESPACES, RECORDS, REVISIONS, Reader, Row, SPACES, WriteTxn};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -886,6 +886,62 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
     Ok(card)
 }
 
+/// `key@r8` names revision 8 of a page; a plain key names its head.
+fn revision_suffix(key: &str) -> (&str, Option<i64>) {
+    match key.rsplit_once("@r") {
+        Some((name, digits))
+            if !name.is_empty()
+                && !digits.is_empty()
+                && digits.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            (name, digits.parse().ok())
+        }
+        _ => (key, None),
+    }
+}
+
+/// An earlier revision of a page, found by following parent revisions from
+/// the head. None when the page never had that revision or it expired.
+fn earlier_revision(
+    view: &dyn Reader,
+    namespace_id: &str,
+    head: Page,
+    number: i64,
+) -> Result<Option<Page>> {
+    if number == head.revision {
+        return Ok(Some(head));
+    }
+    if number < 1 || number > head.revision {
+        return Ok(None);
+    }
+    let mut document = head.document.clone();
+    loop {
+        let Some(parent) = document
+            .get("parent_revision_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            return Ok(None);
+        };
+        let Some(row) = view.get(&REVISIONS, &[namespace_id, &parent])? else {
+            return Ok(None);
+        };
+        document = document_of(&row)?;
+        let found = row.integer("revision_number")?;
+        if found == number {
+            return Ok(Some(Page {
+                record_id: head.record_id,
+                key: format!("{}@r{number}", head.key),
+                document,
+                revision: number,
+            }));
+        }
+        if found < number {
+            return Ok(None);
+        }
+    }
+}
+
 /// Full pages by key, and the last pages in key order under a prefix: a
 /// log whose keys end in the time is read from its newest end.
 pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
@@ -902,10 +958,14 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
     let mut absent = Vec::new();
     if let Some(namespace_id) = namespace_of(&view, &space)? {
         authorize(&view, session, &namespace_id, "read")?;
-        let whole = |entry: Option<Value>| -> Result<Option<Value>> {
+        let whole = |entry: Option<Value>, at: Option<i64>| -> Result<Option<Value>> {
             let found = match entry.as_ref().and_then(|entry| entry.get("id")?.as_str()) {
                 Some(record_id) => load_page(&view, &namespace_id, record_id)?,
                 None => None,
+            };
+            let found = match (found, at) {
+                (Some(page), Some(number)) => earlier_revision(&view, &namespace_id, page, number)?,
+                (found, _) => found,
             };
             let Some(page) = found else {
                 return Ok(None);
@@ -931,7 +991,8 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
             Ok(Some(shown))
         };
         for key in &keys {
-            match whole(view.catalog_entry(&namespace_id, key)?)? {
+            let (name, at) = revision_suffix(key);
+            match whole(view.catalog_entry(&namespace_id, name)?, at)? {
                 Some(shown) => pages.push(shown),
                 None => absent.push(Value::from(key.as_str())),
             }
@@ -939,7 +1000,7 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
         if let Some(under) = under {
             let mut entries = view.catalog(&namespace_id, under, usize::MAX)?;
             for (_, entry) in entries.split_off(entries.len().saturating_sub(last)) {
-                pages.extend(whole(Some(entry))?);
+                pages.extend(whole(Some(entry), None)?);
             }
         }
     } else {

@@ -167,8 +167,8 @@ ake recall <question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>
 ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --file <path>]
              [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
              [--no-aliases] [--no-links]
-ake remember <key> --replace <old text> --with <new text> | --append <text>
-ake get <key>...
+ake remember <key> --replace <old text> --with <new text> | --append <text>   (--append - reads stdin)
+ake get <key>...                      (<key>@r<n> reads revision n, e.g. a revision another page cites)
 ake index [<key prefix>] [--budget <tokens>]
 ake forget <key> --reason <text>
 ake resume [--budget <tokens>]

@@ -1449,8 +1449,24 @@ fn part_of_a_page_is_changed_in_place() {
         None,
     );
     assert_eq!(code, 0, "{out}");
+    // `--append -` reads the added text from standard input.
+    let (code, out) = machine.run(
+        &["remember", "host.db", "--append", "-"],
+        Some("Piped note.\r\n"),
+    );
+    assert_eq!(code, 0, "{out}");
     let shown = machine.ok(&["get", "host.db"]);
-    assert!(shown.contains("Database access (fact, r3, "), "{shown}");
+    assert!(shown.contains("Boot from /run/site first.\n\nPiped note."), "{shown}");
+    assert!(!shown.contains("\n\n-"), "{shown}");
+    // An earlier revision is read by `key@r<n>`; a later one is missing.
+    let first = machine.ok(&["get", "host.db@r1"]);
+    assert!(first.contains("The socket is app.sock."), "{first}");
+    assert!(!first.contains("member.sock"), "{first}");
+    let (code, out) = machine.run(&["get", "host.db@r9", "--json"], None);
+    assert!(out.contains("host.db@r9"), "{code} {out}");
+    machine.ok(&["remember", "host.db", "--replace", "\n\nPiped note.", "--with", ""]);
+    let shown = machine.ok(&["get", "host.db"]);
+    assert!(shown.contains("Database access (fact, r5, "), "{shown}");
     assert!(
         shown.contains("The socket is member.sock.\n\nBoot from /run/site first."),
         "{shown}"
@@ -1461,7 +1477,7 @@ fn part_of_a_page_is_changed_in_place() {
     assert!(
         machine
             .ok(&["get", "host.db"])
-            .contains("Database access (fact, r4, ")
+            .contains("Database access (fact, r6, ")
     );
 
     // Text that is not there, or there twice, changes nothing.
