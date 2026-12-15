@@ -307,7 +307,7 @@ def is_ours(handler: object) -> bool:
     return command.endswith(" hook") and Path(program).stem == "ake"
 
 
-def without_ours(document: dict[str, object]) -> None:
+def without_ours(document: dict[str, object], keep: frozenset[str] = frozenset()) -> None:
     """Take this tool's hook entries out of a harness hook document, and
     with them only what they alone were holding open: a group or an event
     that is empty for another reason stays."""
@@ -315,6 +315,8 @@ def without_ours(document: dict[str, object]) -> None:
     if not isinstance(hooks, dict):
         return
     for event in list(hooks):
+        if event in keep:
+            continue
         groups = hooks[event]
         if not isinstance(groups, list):
             continue
@@ -405,16 +407,37 @@ def wire(harness: str, home: Path, binary: Path) -> tuple[Path, str]:
         raise failure(f"{file} is a link; its hooks were not changed.")
     document = read_hooks(file)
     before = "absent" if not file.is_file() else "hooks" if "hooks" in document else "bare"
-    without_ours(document)
     hooks = document.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise failure(f"`hooks` in {file} is not an object; it was left as it is.")
     handler = handler_of(harness, binary)
+    wanted: dict[str, list[dict[str, object]]] = {}
     for event, matcher in events.items():
         group: dict[str, object] = {"hooks": [handler]}
         if matcher is not None:
             group = {"matcher": matcher, **group}
-        hooks.setdefault(event, []).append(group)
+        wanted[event] = [group]
+
+    # Codex includes group and handler indexes in its hook trust keys.
+    # Keep a complete, current registration where the harness found it.
+    registered: dict[str, list[dict[str, object]]] = {}
+    for event, groups in hooks.items():
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            handlers = group.get("hooks") if isinstance(group, dict) else None
+            if isinstance(handlers, list) and any(is_ours(entry) for entry in handlers):
+                registered.setdefault(event, []).append(group)
+    if registered == wanted:
+        return file, before
+
+    current = frozenset(
+        event for event, groups in wanted.items() if registered.get(event) == groups
+    )
+    without_ours(document, current)
+    for event, groups in wanted.items():
+        if event not in current:
+            hooks.setdefault(event, []).extend(groups)
     write_hooks(file, document)
     return file, before
 
@@ -663,7 +686,7 @@ def install(arguments: argparse.Namespace) -> int:
     for hooked in sorted(wired):
         print(f"hooks     {hooked}")
     if "codex" in homes:
-        print("          Codex runs new hooks only after they are trusted: `/hooks` in Codex")
+        print("          Check AKE hook trust in `/hooks` in the active Codex profile")
     if "grok" in homes:
         print("          Grok runs hooks in `grok -p`, and in a session once the folder is trusted")
         print(f"memory    Grok's own memory: {memory}")

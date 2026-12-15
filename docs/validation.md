@@ -177,11 +177,32 @@ characters each. Recall asked for on purpose is unchanged and gives the
 table above again. The prompts and pages are private to the development
 host.
 
+### Semantic hint cost through the broker
+
+305 skill documents, the installed embedding model, and seven queries
+covering English, Traditional Chinese, multiple topics, an identifier and an
+unrelated question. Compare installed build `4eb5eda` and the candidate in
+alternating blocks on the same disposable store. Use the persistent IPC session from
+`tools/workload.py` and time `recall` with `strategy: "hint"`, budget 200
+and up to four pages. Report the same queries using `auto` and `topk` as
+output controls.
+
+| Build | Hint requests | p50 | p95 |
+| --- | --- | --- | --- |
+| Installed | 168 | 3.87 ms | 8.12 ms |
+| Candidate | 168 | 2.09 ms | 7.67 ms |
+
+All 21 response objects matched exactly across the three strategies.
+The timings cover ranking and IPC, excluding harness launch and model turns.
+
 ### Installation (`tools/install.py`)
 
 Into an empty directory, with the 256-dimension model downloaded: 4.7 s, then
 `remember`, `recall` and `index` answer from the installed copy with no
-configuration in the environment. A second run keeps the store. `uninstall
+configuration in the environment. A second run keeps the store. An existing
+Codex registration kept all seven hook keys and hashes after reinstalling
+with another hook beside AKE. Moving a hook group changed its key, as
+reported by Codex 0.177.4 `hooks/list`. `uninstall
 --delete-data` leaves no file and no process, and a harness hook file gets
 back exactly what it held before. The installer builds the checkout first and installs nothing when the executable reports another commit than the checkout; `install.json` records the commit the executable reports.
 
@@ -214,10 +235,24 @@ agent.
 | --- | --- |
 | Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow` with the reason and wrote the file. |
 | Codex 0.177.0 | A read-only `codex exec` turn with the AKE hooks trusted for that invocation completed and its prompt was kept. In an ephemeral app-server thread on the same Windows install, three model turns completed with the AKE prompt and reply kept. Codex's `hook/completed` notifications measured `UserPromptSubmit` at 1,515, 1,139 and 966 ms in turn order. These are durations for the individual AKE hook, including command launch. |
+| Codex 0.177.4 | The active account discovered the enabled AKE Skill and reported all six AKE hooks as untrusted via `hooks/list`. A headless read-only trial with the account's elevated Windows sandbox could not start a shell (error 740). A process-only unelevated sandbox trial ran cmd, but the AKE CLI in the disposable store received error 5. No prompt or reply was captured by AKE in either trial. |
 | Grok 1.0.104, an interactive session Orca started | Told to write `docs/new_plan.md` in a repository, its write was refused with the whole route to `ake allow` in what the model saw, and no file was left. It saw no text from the engine before its first tool call. |
 | Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | Asked a question one page answers, it was given the page's key at its first tool call, read the page and answered from it. The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
 
 ### With the store and with an empty one
+
+Claude Code 2.1.346 with `claude-haiku-5-5`, one fresh headless session per
+arm, with the same prompt, hooks and Skill. Two synthetic pages held an
+archival procedure and a related billing document that did not answer the
+third question. Both sessions captured the prompt and final reply.
+
+| Store | Correct known values | Missing value | Tool calls | Input tokens including cache | Output tokens | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| Filled | 2 of 2, cites the page | Unknown | 3 | 107,727 | 754 | 15.0 s |
+| Empty | 0 of 2, both unknown | Unknown | 5 | 184,082 | 1,671 | 18.3 s |
+
+This pair measures one task on one model and includes provider and harness
+time. The Codex trial had an integration failure and has no comparable result.
 
 One question per row, asked once in a new headless session; the answer was
 in one page of the store, written the same day by another agent. "Empty"
@@ -253,6 +288,15 @@ as it stands, and the row above is the run after that change.
 | A store of 100,000 pages or more, where the vector comparison is the first thing expected to slow down | The stores in use hold about 1,500 pages. |
 | The Unix socket transport | Linux is not verified for now; only the Windows named pipe is exercised. |
 | Whether an agent acts on the one-line page hint; how often the stray-document rule refuses a file a project needs and an agent then uses `ake allow` correctly; the comparison above over many runs and tasks, with the agent choosing what to remember | Each needs many paid runs of real agents; the single runs above are what is known. |
+
+When a harness or model changes, run a fresh session with the active profile
+and verify Skill discovery, hook trust where applicable, actual CLI access
+and prompt and reply capture. Compare filled and empty stores on the same
+tasks. Include multi-topic and bilingual recall, an unrelated or stale page,
+an approved write and a new-session handoff. Score grounding, correct
+abstention, correct files and continuity before comparing tool calls, input
+and output tokens, and elapsed time. Collect user feedback on concrete misses,
+with the task, harness version, observed failure and useful page key if known.
 
 ## Where the document rule lands on this host
 

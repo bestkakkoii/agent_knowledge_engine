@@ -84,6 +84,30 @@ class installer(unittest.TestCase):
         install.unwire(created, found)
         self.assertFalse(created.exists())
 
+    def test_reinstall_keeps_existing_codex_hook_indexes(self) -> None:
+        binary = self.root / "ake.exe"
+        file, _ = install.wire("codex", self.root, binary)
+        document = json.loads(file.read_text(encoding="utf-8"))
+        theirs = {"hooks": [{"type": "command", "command": "another hook"}]}
+        document["hooks"]["SessionStart"].append(theirs)
+        original = json.dumps(document)
+        file.write_text(original, encoding="utf-8")
+
+        install.wire("codex", self.root, binary)
+        self.assertEqual(file.read_text(encoding="utf-8"), original)
+
+        # Repairing one event leaves the position of another alone.
+        del document["hooks"]["PostCompact"]
+        file.write_text(json.dumps(document), encoding="utf-8")
+        install.wire("codex", self.root, binary)
+        self.assertEqual(json.loads(file.read_text(encoding="utf-8")), json.loads(original))
+
+        # A changed registration is still reconciled.
+        replacement = binary.with_name("other") / "ake.exe"
+        install.wire("codex", self.root, replacement)
+        groups = json.loads(file.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+        self.assertEqual(groups, [theirs, {"hooks": [install.handler_of("codex", replacement)]}])
+
     def test_the_new_executable_takes_the_place_of_the_old_and_nothing_is_left_aside(
         self,
     ) -> None:

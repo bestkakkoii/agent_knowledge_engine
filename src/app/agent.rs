@@ -1424,6 +1424,16 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         return Ok(result(Vec::new(), Vec::new(), 0));
     };
     authorize(&view, session, &namespace_id, "read")?;
+    // Identifiers are searched by their words, even with a model.
+    let meant = queries
+        .iter()
+        .filter(|query| !identifier(query))
+        .collect::<Vec<_>>();
+    let model = service
+        .model
+        .as_ref()
+        .filter(|_| !plain && !meant.is_empty());
+    let meaning_hint = hint && model.is_some();
     let namespace = namespace_row(&view, &namespace_id)?;
     let pages = namespace.integer("active_records")?.max(1) as f32;
     let average = (view.len_total(&namespace_id)? as f32 / pages).max(1.0);
@@ -1436,6 +1446,12 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     let mut facets = Vec::new();
     for query in &queries {
         let terms = query_terms(&view, &namespace_id, query, pages)?;
+        // Semantic hints only use these words for excerpts. Their lexical
+        // scores were discarded, so there is no need to read the postings.
+        if meaning_hint {
+            facets.push(Facet::new(terms, Vec::new(), CUTOFF, 0.0));
+            continue;
+        }
         let mut scores: HashMap<String, f32> = HashMap::new();
         let mut covered: HashMap<String, f32> = HashMap::new();
         for term in &terms {
@@ -1476,8 +1492,9 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             })
             .collect::<Vec<_>>()
     };
-    // All queries taken as one, best first.
-    let ranked = {
+    // Top-k takes all lexical queries as one. Other strategies pick from
+    // each query in turn.
+    let ranked = if plain {
         let mut merged: HashMap<&str, f32> = HashMap::new();
         for facet in &facets {
             for (record_id, score) in &facet.ranked {
@@ -1490,18 +1507,14 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             .collect::<Vec<_>>();
         ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
         ranked
+    } else {
+        Vec::new()
     };
 
     // With a model, every query also ranks the pages by meaning. Words find
     // the page that holds an exact name or message; meaning finds the page
     // that says it differently or in another language.
-    // An identifier such as a message id or a commit means nothing: only
-    // its words find it.
-    let meant = queries
-        .iter()
-        .filter(|query| !identifier(query))
-        .collect::<Vec<_>>();
-    if let (Some(model), false, false) = (&service.model, plain, meant.is_empty()) {
+    if let Some(model) = model {
         let vectors = view.vectors(&namespace_id)?;
         let asked = meant
             .iter()
