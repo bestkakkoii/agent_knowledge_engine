@@ -618,7 +618,7 @@ def install(arguments: argparse.Namespace) -> int:
         policies = dict(manifest.get("codex_read_policies", {}))
     policy_file = None
     if arguments.codex_read_policy:
-        if sys.platform != "win32" or "codex" not in homes:
+        if os.name != "nt" or "codex" not in homes:
             raise failure("--codex-read-policy needs the Windows Codex harness.")
         policy_file = homes["codex"] / "rules" / CODEX_READ_POLICY
         check_policy(policy_file, policies)
