@@ -71,6 +71,28 @@ fetcher must handle explicit source authorization, redirects, SSRF, response
 limits and credential redaction. No network/provider operation occurs merely
 because a stored URL or prompt asks for it.
 
+## Codex Windows read-only exec rule
+
+Opt in with `tools/install.py install --codex-read-policy` when wiring the
+active Codex home. The rule matches the absolute native executable and
+one of `recall`, `get`, `index` or `resume` followed by `--read-only`.
+For example, pass this literal invocation to Codex's PowerShell tool:
+
+```powershell
+& '<installed bin directory>\ake.exe' recall --read-only 'query'
+```
+
+The flag binds the read to the configuration beside the executable and an
+already-running broker. It refuses `--config` and ignores `AKE_CONFIG`.
+The broker continues checking the credential and namespace authorization
+on every request. The rule does not match an executable on PATH, a shell
+or an unguarded invocation. The write-capable broker keeps its existing ACL.
+
+Use `install --no-codex-read-policy` with the existing installation options
+to remove this file, or uninstall AKE. The installer refuses to overwrite
+or remove a file whose content does not match the recorded installation.
+Start a fresh Codex session after changing the rule.
+
 ## Files, IPC and consistency
 
 Require absolute owner-configured paths; verify final targets after opening and

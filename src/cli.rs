@@ -135,6 +135,19 @@ fn execute(args: &[String]) -> Result<i32> {
 /// The configuration an installed executable reads when it is given none.
 const INSTALLED_CONFIG: &str = "ake.config.json";
 
+fn installed_config() -> Option<std::path::PathBuf> {
+    let path = std::env::current_exe()
+        .ok()?
+        .with_file_name(INSTALLED_CONFIG);
+    path.is_file().then_some(path)
+}
+
+pub(crate) fn load_installed_config() -> Result<Config> {
+    let path = installed_config()
+        .ok_or_else(|| invalid("config", "--read-only needs the configuration beside ake."))?;
+    Config::load(&path)
+}
+
 pub fn capabilities_document() -> Value {
     Value::object([
         ("schema_version", Value::from(1)),
@@ -212,16 +225,10 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
 /// how an installed copy finds its store from any process, whatever
 /// environment that process was started with.
 pub(crate) fn load_config(path: Option<&str>) -> Result<(Config, String)> {
-    let beside = || {
-        let path = std::env::current_exe()
-            .ok()?
-            .with_file_name(INSTALLED_CONFIG);
-        path.is_file().then(|| path.to_str().map(str::to_string))?
-    };
     let configured = path
         .map(str::to_string)
         .or_else(|| std::env::var("AKE_CONFIG").ok())
-        .or_else(beside)
+        .or_else(|| installed_config()?.to_str().map(str::to_string))
         .ok_or_else(|| {
             invalid(
                 "config",

@@ -108,6 +108,31 @@ class installer(unittest.TestCase):
         groups = json.loads(file.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
         self.assertEqual(groups, [theirs, {"hooks": [install.handler_of("codex", replacement)]}])
 
+    def test_codex_read_rule_is_scoped_and_removes_only_the_installed_rule(self) -> None:
+        binary = self.root / "bin" / "ake.exe"
+        file = self.root / "rules" / install.CODEX_READ_POLICY
+        content = install.codex_read_policy(binary)
+        pattern, _ = json.JSONDecoder().raw_decode(
+            content.decode().removeprefix("prefix_rule(pattern = ")
+        )
+        self.assertEqual(
+            pattern, [str(binary), ["recall", "get", "index", "resume"], "--read-only"]
+        )
+        state: dict[str, str] = {}
+        install.place_policy(file, content, state)
+        install.place_policy(file, content, state)
+        other = file.with_name("default.rules")
+        other.write_text("# owner rules\n", encoding="utf-8")
+        file.write_bytes(content + b"# owner edit")
+        with self.assertRaises(install.failure):
+            install.unplace_policies(state)
+        self.assertEqual(file.read_bytes(), content + b"# owner edit")
+        file.write_bytes(content)
+        install.unplace_policies(state)
+        self.assertEqual(state, {})
+        self.assertFalse(file.exists())
+        self.assertEqual(other.read_text(encoding="utf-8"), "# owner rules\n")
+
     def test_the_new_executable_takes_the_place_of_the_old_and_nothing_is_left_aside(
         self,
     ) -> None:

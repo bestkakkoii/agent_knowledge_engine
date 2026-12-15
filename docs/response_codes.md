@@ -4,6 +4,10 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 
 | code | exit | meaning |
 | --- | --- | --- |
+| `ake.broker.connection_denied` | 4 | The broker connection was denied. |
+| `ake.cli.read_only_command_required` | 2 | --read-only requires recall, get, index or resume. |
+| `ake.cli.read_only_config_override` | 2 | --read-only uses the installed configuration. |
+| `ake.config.installed_config_required` | 2 | --read-only needs the configuration beside ake. |
 | `ake.cli.give_body_file_not_both` | 2 | Give --body or --file, not both. |
 | `ake.cli.give_exactly_one_page_key` | 2 | Give exactly one page key. |
 | `ake.cli.say_what_task_question` | 2 | Say what the task or question is. |

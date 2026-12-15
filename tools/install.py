@@ -14,6 +14,7 @@ only rebuilds what changed), and places, recording each in
     <root>/owner.token           the owner credential
     <harness home>/skills/agent-knowledge-engine/SKILL.md
     hook entries in each agent harness found on the machine
+    `rules/ake-read-only.rules` in Codex with `--codex-read-policy`
     `[memory_v2] enabled = false` in Grok's config.toml
 
 `<root>` defaults to `%LOCALAPPDATA%/ake` on Windows and
@@ -95,6 +96,7 @@ HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
     ),
 }
 HOOK_SECONDS = 15
+CODEX_READ_POLICY = "ake-read-only.rules"
 # Appended to Grok's config.toml as it stands, and taken out as it stands.
 GROK_MEMORY_OFF = (
     "\n# Added by ake install and taken out by its uninstall: Grok's own memory\n"
@@ -457,6 +459,42 @@ def unwire(file: Path, before: str = "absent") -> None:
         file.unlink()
 
 
+def codex_read_policy(binary: Path) -> bytes:
+    """Bind the permission to the native executable and its guarded mode."""
+    pattern = [str(binary), ["recall", "get", "index", "resume"], "--read-only"]
+    return f'prefix_rule(pattern = {json.dumps(pattern)}, decision = "allow")\n'.encode()
+
+
+def check_policy(file: Path, managed: dict[str, str]) -> None:
+    checked_root(str(file))
+    if file.exists() and (not file.is_file() or digest(file) != managed.get(str(file))):
+        raise failure(f"{file} differs from the installed AKE rule; it was left as it is.")
+
+
+def place_policy(file: Path, content: bytes, managed: dict[str, str]) -> None:
+    check_policy(file, managed)
+    checksum = hashlib.sha256(content).hexdigest()
+    if file.is_file():
+        if digest(file) != checksum:
+            replace_text(file, content.decode())
+    else:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("xb") as output:
+            output.write(content)
+    managed[str(file)] = checksum
+
+
+def unplace_policies(managed: dict[str, str]) -> None:
+    for name in list(managed):
+        file = Path(name)
+        if file.name != CODEX_READ_POLICY or file.parent.name != "rules":
+            raise failure(f"{file} is not an AKE Codex rule.")
+        check_policy(file, managed)
+        file.unlink(missing_ok=True)
+        del managed[name]
+        print(f"unruled  {file}")
+
+
 def place_skill(directory: Path, binary: Path, on_path: bool) -> Path:
     skill = directory / SKILL
     if is_link(skill):
@@ -571,11 +609,29 @@ def install(arguments: argparse.Namespace) -> int:
     placed: list[str] = []
     wired: dict[str, str] = {}
     quieted: dict[str, str] = {}
+    policies: dict[str, str] = {}
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         placed = manifest["placed"]
         wired = wired_of(manifest)
         quieted = dict(manifest.get("quieted", {}))
+        policies = dict(manifest.get("codex_read_policies", {}))
+    policy_file = None
+    if arguments.codex_read_policy:
+        if sys.platform != "win32" or "codex" not in homes:
+            raise failure("--codex-read-policy needs the Windows Codex harness.")
+        policy_file = homes["codex"] / "rules" / CODEX_READ_POLICY
+        check_policy(policy_file, policies)
+    elif arguments.codex_read_policy is False:
+        for name in policies:
+            check_policy(Path(name), policies)
+        unplace_policies(policies)
+    if any(
+        checksum != hashlib.sha256(codex_read_policy(binary)).hexdigest()
+        for name, checksum in policies.items()
+        if name != str(policy_file)
+    ):
+        raise failure("An installed Codex rule names another binary; remove that rule first.")
     for directory in (root, bin_dir, root / "model"):
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -638,6 +694,8 @@ def install(arguments: argparse.Namespace) -> int:
         file, before = wire(harness, home, binary)
         # What the first run found is what an uninstall puts back.
         wired.setdefault(str(file), before)
+    if policy_file is not None:
+        place_policy(policy_file, codex_read_policy(binary), policies)
     memory = "kept on: --keep-harness-memory"
     if "grok" in homes and not arguments.keep_harness_memory:
         config_toml = homes["grok"] / "config.toml"
@@ -658,6 +716,7 @@ def install(arguments: argparse.Namespace) -> int:
                 "placed": sorted(set(placed)),
                 "wired": wired,
                 "quieted": quieted,
+                "codex_read_policies": policies,
                 "source_commit": stamp,
                 "model": MODEL if arguments.model != "none" else None,
             },
@@ -685,6 +744,8 @@ def install(arguments: argparse.Namespace) -> int:
     print(f"meaning   {document.get('embedding_model', 'off: ranking by words only')}")
     for hooked in sorted(wired):
         print(f"hooks     {hooked}")
+    for rule in sorted(policies):
+        print(f"policy    {rule}")
     if "codex" in homes:
         print("          Check AKE hook trust in `/hooks` in the active Codex profile")
     if "grok" in homes:
@@ -715,6 +776,7 @@ def uninstall(arguments: argparse.Namespace) -> int:
     if not manifest_path.is_file():
         raise failure(f"{manifest_path} is missing: nothing here was installed by this tool.")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    unplace_policies(dict(manifest.get("codex_read_policies", {})))
     placed = [Path(item) for item in manifest["placed"]]
     for file, before in wired_of(manifest).items():
         unwire(Path(file), before)
@@ -772,6 +834,12 @@ def main() -> int:
     add.add_argument("--skill-root", help="one Skill directory in place of each harness's own")
     add.add_argument("--model", choices=[*TABLES, "none"], default="512")
     add.add_argument("--model-source", help="directory holding the model files; no download")
+    add.add_argument(
+        "--codex-read-policy",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="allow four guarded Windows Codex reads outside the sandbox",
+    )
     add.add_argument(
         "--keep-harness-memory",
         action="store_true",

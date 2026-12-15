@@ -6,7 +6,6 @@
 
 use crate::agent_cli::{self, Arguments, field, items};
 use crate::analyzer::{estimate_tokens, fill_level};
-use crate::cli;
 use crate::config::Config;
 use crate::crypto;
 use crate::error::{Result, invalid, truncate};
@@ -58,12 +57,12 @@ const HINTS: usize = 4;
 
 struct Engine {
     config: Config,
-    path: String,
+    path: Option<String>,
 }
 
 impl Engine {
     fn open(arguments: &Arguments) -> Result<Self> {
-        let (config, path) = cli::load_config(arguments.config.as_deref())?;
+        let (config, path) = arguments.broker_config()?;
         Ok(Self { config, path })
     }
 
@@ -71,7 +70,7 @@ impl Engine {
     /// the harness's decision or context on stdout.
     fn ask(&self, operation: &str, payload: &Value) -> Result<Option<Value>> {
         Ok(
-            match agent_cli::call(&self.config, &self.path, operation, payload)? {
+            match agent_cli::call(&self.config, self.path.as_deref(), operation, payload)? {
                 CallResult::Done(value) => Some(value),
                 CallResult::Rejected(envelope) => {
                     crate::error::present(&envelope, false);
@@ -84,7 +83,7 @@ impl Engine {
     /// The answer, or the refusal as the line an agent reads.
     fn tell(&self, operation: &str, payload: &Value) -> Result<std::result::Result<Value, Value>> {
         Ok(
-            match agent_cli::call(&self.config, &self.path, operation, payload)? {
+            match agent_cli::call(&self.config, self.path.as_deref(), operation, payload)? {
                 CallResult::Done(value) => Ok(value),
                 CallResult::Rejected(envelope) => Err(envelope),
             },

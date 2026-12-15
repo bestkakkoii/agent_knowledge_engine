@@ -441,6 +441,68 @@ fn an_installed_copy_reads_the_configuration_beside_it() {
 }
 
 #[test]
+fn guarded_reads_use_only_the_installed_running_broker() {
+    let machine = Machine::new();
+    let name = Path::new(env!("CARGO_BIN_EXE_ake"))
+        .file_name()
+        .expect("name");
+    let installed = machine.root.join(name);
+    fs::copy(env!("CARGO_BIN_EXE_ake"), &installed).expect("copy");
+    fs::copy(&machine.config, installed.with_file_name("ake.config.json")).expect("config");
+    let invoke = |args: &[&str]| {
+        let output = Command::new(&installed)
+            .env("AKE_CONFIG", machine.root.join("missing.json"))
+            .args(args)
+            .current_dir(&machine.root)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned()
+                + &String::from_utf8_lossy(&output.stderr),
+        )
+    };
+    let (code, out) = invoke(&["index", "--read-only"]);
+    assert_eq!(code, Some(6), "{out}");
+    assert!(!machine.root.join("data/broker.lock").exists());
+    machine.ok(&[
+        "remember",
+        "test.guard",
+        "--title",
+        "Guarded page",
+        "--body",
+        "marker",
+    ]);
+    machine.run_in(&machine.root, &["handoff"], "Handoff marker.");
+    for (args, marker) in [
+        (vec!["recall", "--read-only", "test.guard"], "marker"),
+        (vec!["get", "--read-only", "test.guard"], "marker"),
+        (vec!["index", "--read-only"], "test.guard"),
+        (vec!["resume", "--read-only"], "Handoff marker."),
+    ] {
+        let (code, out) = invoke(&args);
+        assert_eq!(code, Some(0), "{args:?}: {out}");
+        assert!(out.contains(marker), "{out}");
+    }
+    for (args, refusal) in [
+        (
+            vec!["get", "--read-only", "test.guard", "--config", "other.json"],
+            "ake.cli.read_only_config_override",
+        ),
+        (
+            vec!["remember", "--read-only", "test.guard"],
+            "ake.cli.read_only_command_required",
+        ),
+    ] {
+        let (code, out) = invoke(&args);
+        assert_eq!(code, Some(2), "{out}");
+        assert!(out.contains(refusal), "{out}");
+    }
+    assert!(machine.ok(&["get", "test.guard"]).contains("marker"));
+}
+
+#[test]
 fn a_command_right_after_a_stop_starts_the_broker_again() {
     let machine = Machine::new();
     machine.ok(&["remember", "a.b", "--title", "t", "--body", "b"]);

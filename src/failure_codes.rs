@@ -16,6 +16,18 @@ pub struct Registered {
 #[allow(clippy::cognitive_complexity)]
 pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
     match (class, stage, message) {
+        (Code::AccessDenied, "broker", "The broker connection was denied.") => {
+            "ake.broker.connection_denied"
+        }
+        (Code::InvalidInput, "cli", "--read-only requires recall, get, index or resume.") => {
+            "ake.cli.read_only_command_required"
+        }
+        (Code::InvalidInput, "cli", "--read-only uses the installed configuration.") => {
+            "ake.cli.read_only_config_override"
+        }
+        (Code::InvalidInput, "config", "--read-only needs the configuration beside ake.") => {
+            "ake.config.installed_config_required"
+        }
         (Code::InvalidInput, "cli", "Give --body or --file, not both.") => {
             "ake.cli.give_body_file_not_both"
         }
@@ -997,6 +1009,26 @@ pub fn exit_of(code: &str) -> i32 {
 }
 
 pub static ALL: &[Registered] = &[
+    Registered {
+        code: "ake.broker.connection_denied",
+        exit: 4,
+        meaning: "The broker connection was denied.",
+    },
+    Registered {
+        code: "ake.cli.read_only_command_required",
+        exit: 2,
+        meaning: "--read-only requires recall, get, index or resume.",
+    },
+    Registered {
+        code: "ake.cli.read_only_config_override",
+        exit: 2,
+        meaning: "--read-only uses the installed configuration.",
+    },
+    Registered {
+        code: "ake.config.installed_config_required",
+        exit: 2,
+        meaning: "--read-only needs the configuration beside ake.",
+    },
     Registered {
         code: "ake.cli.give_body_file_not_both",
         exit: 2,

@@ -4,7 +4,7 @@
 use crate::app::{self, Service};
 use crate::config::Config;
 use crate::crypto;
-use crate::error::{self, Result, conflict, invalid, unavailable};
+use crate::error::{self, Code, Error, Result, conflict, invalid, unavailable};
 use crate::json::{self, Value};
 use crate::platform::{self, pipe};
 use std::io::{Read, Write};
@@ -195,10 +195,19 @@ fn lock_modified_ms(path: &Path) -> Result<u128> {
 pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallResult> {
     let token = app::read_token(&config.credential_file)?;
     let mut client = pipe::connect(&config.endpoint).map_err(|error| {
-        unavailable(
-            "broker",
-            format!("The local broker is not accepting connections ({error})."),
-        )
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            Error::new(
+                Code::AccessDenied,
+                "broker",
+                "The broker connection was denied.",
+            )
+            .with_cause("io", error.to_string())
+        } else {
+            unavailable(
+                "broker",
+                format!("The local broker is not accepting connections ({error})."),
+            )
+        }
     })?;
     let trace = crypto::current_or_new()?;
     let auth = Value::object([

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 const COMMANDS: &[&str] = &[
     "recall", "remember", "get", "index", "forget", "resume", "handoff", "allow", "hook",
 ];
+const READ_ONLY_COMMANDS: &[&str] = &["recall", "get", "index", "resume"];
 
 pub const HELP: &str = "\
 Agent commands (plain text out, --json for JSON):
@@ -31,6 +32,7 @@ Agent commands (plain text out, --json for JSON):
   ake index [<key prefix>] [--budget <tokens>]
   ake forget <key> --reason <text>
   ake resume [--budget <tokens>]        the state of work in this directory's repository
+  ake <recall|get|index|resume> --read-only ...   use the installed config and running broker
   ake handoff [--body <text> | --file <path>] [--done]     write that state, or close the work
   ake allow <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
   ake hook                              answer an agent harness hook read from standard input
@@ -48,6 +50,7 @@ pub(crate) struct Arguments {
     pub command: String,
     pub operands: Vec<String>,
     pub config: Option<String>,
+    pub read_only: bool,
     json: bool,
     pub done: bool,
     single: Vec<(String, String)>,
@@ -141,7 +144,12 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
 /// Run an agent command. `None` means the arguments name another command.
 pub fn try_run(args: &[String]) -> Result<Option<i32>> {
     let json = args.iter().any(|arg| arg == "--json");
-    let arguments = match parse(args) {
+    let parsed = if args.get(1).is_some_and(|arg| arg == "--read-only") {
+        parse_read_only(args).map(Some)
+    } else {
+        parse(args)
+    };
+    let arguments = match parsed {
         Ok(Some(arguments)) => arguments,
         Ok(None) => return Ok(None),
         Err(error) => {
@@ -156,17 +164,67 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
     };
     match ran {
         Ok(code) => Ok(Some(code)),
-        Err(error) => {
+        Err(mut error) => {
+            if cfg!(windows)
+                && !arguments.read_only
+                && error.code == Code::AccessDenied
+                && error.stage == "broker"
+                && READ_ONLY_COMMANDS.contains(&arguments.command.as_str())
+                && let Ok(executable) = std::env::current_exe()
+            {
+                error.message.push_str(&format!(
+                    " In Codex with the AKE exec rule, run & '{}' {} --read-only with the same query.",
+                    executable.to_string_lossy().replace('\'', "''"),
+                    arguments.command,
+                ));
+            }
             error::write_failure(&error, &crypto::current_trace(), arguments.json());
             Ok(Some(error.code.exit_code()))
         }
     }
 }
 
+fn parse_read_only(args: &[String]) -> Result<Arguments> {
+    let read_command_required =
+        || invalid("cli", "--read-only requires recall, get, index or resume.");
+    if !READ_ONLY_COMMANDS.contains(&args[0].as_str()) {
+        return Err(read_command_required());
+    }
+    let rest = std::iter::once(&args[0])
+        .chain(&args[2..])
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut arguments = parse(&rest)?.ok_or_else(read_command_required)?;
+    if arguments.config.is_some() {
+        return Err(invalid(
+            "cli",
+            "--read-only uses the installed configuration.",
+        ));
+    }
+    arguments.read_only = true;
+    Ok(arguments)
+}
+
+impl Arguments {
+    pub fn broker_config(&self) -> Result<(Config, Option<String>)> {
+        if self.read_only {
+            Ok((cli::load_installed_config()?, None))
+        } else {
+            let (config, path) = cli::load_config(self.config.as_deref())?;
+            Ok((config, Some(path)))
+        }
+    }
+}
+
 fn run_agent(arguments: &Arguments) -> Result<i32> {
     let payload = payload_of(arguments)?;
-    let (config, config_path) = cli::load_config(arguments.config.as_deref())?;
-    match call(&config, &config_path, &arguments.command, &payload)? {
+    let (config, config_path) = arguments.broker_config()?;
+    match call(
+        &config,
+        config_path.as_deref(),
+        &arguments.command,
+        &payload,
+    )? {
         CallResult::Done(value) if arguments.json() => {
             error::write_stdout(&error::success_envelope(&crypto::current_trace(), &value));
             Ok(0)
@@ -189,14 +247,18 @@ fn run_agent(arguments: &Arguments) -> Result<i32> {
 /// Ask the broker, starting it first when it is not running.
 pub(crate) fn call(
     config: &Config,
-    config_path: &str,
+    config_path: Option<&str>,
     operation: &str,
     payload: &Value,
 ) -> Result<CallResult> {
     match service::call(config, operation, payload) {
         Err(error) if matches!(error.code, Code::Unavailable) && error.stage == "broker" => {
-            start_broker(config, config_path)?;
-            service::call(config, operation, payload)
+            if let Some(config_path) = config_path {
+                start_broker(config, config_path)?;
+                service::call(config, operation, payload)
+            } else {
+                Err(error)
+            }
         }
         other => other,
     }
