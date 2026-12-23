@@ -327,9 +327,28 @@ pub(crate) fn call(
                 Err(error)
             }
         }
+        // The broker found its store volume lost and is leaving. A read is
+        // asked again of the broker that replaces it once the volume is back,
+        // so the first call after a remount already works. A write is not
+        // repeated: its commit may have failed half way, and it stays failed.
+        Ok(CallResult::Rejected(envelope))
+            if field(&envelope, "code") == "ake.storage.store_volume_lost"
+                && READS.contains(&operation) =>
+        {
+            match config_path {
+                Some(config_path) if crate::store::probe_volume(&config.data_root).is_ok() => {
+                    start_broker(config, config_path)?;
+                    service::call(config, operation, payload)
+                }
+                _ => Ok(CallResult::Rejected(envelope)),
+            }
+        }
         other => other,
     }
 }
+
+/// Operations that change nothing, safe to ask a second broker again.
+const READS: [&str; 4] = ["get", "recall", "index", "doctor"];
 
 /// The text given with `--body`, in `--file`, or on standard input, which
 /// `--body -` also names.
@@ -585,6 +604,9 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
         // it stops answering, and one started meanwhile gives up. Start
         // another until one stays.
         if matches!(broker.try_wait(), Ok(Some(_))) {
+            // Fail at once while the volume of the store is gone, instead of
+            // starting brokers that cannot open it until the deadline.
+            crate::store::probe_volume(&config.data_root)?;
             std::thread::sleep(Duration::from_millis(200));
             broker = spawn()?;
         }

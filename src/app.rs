@@ -480,7 +480,11 @@ impl Service {
             ("schema_version", Value::from(1)),
             ("object_type", Value::from("serve_status")),
             ("running", Value::Bool(true)),
-            ("accepting", Value::Bool(!self.stop.load(Ordering::SeqCst))),
+            (
+                "accepting",
+                Value::Bool(!self.stop.load(Ordering::SeqCst) && !crate::store::is_lost()),
+            ),
+            ("store_lost", Value::Bool(crate::store::is_lost())),
         ])
     }
 
@@ -501,6 +505,9 @@ impl Service {
     }
 
     fn doctor(&self, view: &dyn Reader) -> Result<Value> {
+        if crate::store::is_lost() {
+            return Err(crate::store::store_lost());
+        }
         let version = view.meta("schema_version")?;
         let instance = view.meta("instance_id")?;
         let namespaces = view.scan(&NAMESPACES, &[])?.len();

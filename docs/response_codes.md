@@ -124,6 +124,7 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.storage.stored_key_has_broken_escape` | 1 | A stored key has a broken escape. |
 | `ake.storage.stored_key_not_valid_text` | 1 | A stored key is not valid text. |
 | `ake.storage.storage_operation_rejected` | 6 | Storage operation failed. |
+| `ake.storage.store_volume_lost` | 6 | The store volume is lost; the next call starts a new broker once it is back. |
 | `ake.storage.stored_counter_malformed` | 1 | A stored counter is malformed. |
 | `ake.storage.unknown_index` | 1 | Unknown index. |
 | `ake.storage.posting_key_malformed` | 1 | A posting key is malformed. |

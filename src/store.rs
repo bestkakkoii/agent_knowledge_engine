@@ -18,7 +18,8 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 /// Most jobs one journal append may carry.
@@ -36,6 +37,17 @@ pub fn request_deadline(deadline_ms: i64) -> Instant {
 
 pub fn database_path(root: &Path) -> PathBuf {
     root.join("store")
+}
+
+/// A lost device, simulated: `AKE_FAULT=lost_device:<file>` makes every
+/// commit and volume probe fail as Windows does when the volume left, for
+/// as long as `<file>` exists. Removing it is the volume coming back.
+fn simulated_loss() -> Option<std::io::Error> {
+    let fault = std::env::var("AKE_FAULT").ok()?;
+    let marker = fault.strip_prefix("lost_device:")?;
+    Path::new(marker)
+        .exists()
+        .then(|| std::io::Error::from_raw_os_error(21))
 }
 
 /// Exit at a named commit boundary. Crash tests set `AKE_FAULT`.
@@ -498,11 +510,76 @@ fn index_key(index: &Index, row: &Row) -> Result<Option<Vec<u8>>> {
     Ok(Some(key_of(index.tag, &refs)))
 }
 
-fn storage(error: impl ToString) -> error::Error {
+fn storage(error: fjall::Error) -> error::Error {
+    if lost(&error) {
+        STORE_LOST.store(true, Ordering::SeqCst);
+        if let Some(notify) = ON_LOST.get() {
+            notify();
+        }
+        return store_lost().with_cause("storage", error.to_string());
+    }
     let mut mapped = unavailable("storage", "Storage operation failed.")
         .with_cause("storage", error.to_string());
     mapped.retryable = false;
     mapped
+}
+
+/// Set once a store operation failed because the volume or the open file
+/// handles are gone. Never cleared: the process that saw it stops serving.
+static STORE_LOST: AtomicBool = AtomicBool::new(false);
+static ON_LOST: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// The broker registers how it stops when the store is lost.
+///
+/// Design: the broker leaves and the next call starts a new one, instead of
+/// reopening the store in place. Fjall poisons the database after a failed
+/// journal write or flush and refuses every later write; its own advice is
+/// to let the process end and recover by replaying the journal. A new
+/// process does exactly that, with the code that already runs at every
+/// start, and drops every handle of the lost volume at once.
+pub fn on_lost(notify: Box<dyn Fn() + Send + Sync>) {
+    let _ = ON_LOST.set(notify);
+}
+
+pub fn is_lost() -> bool {
+    STORE_LOST.load(Ordering::SeqCst)
+}
+
+pub fn store_lost() -> error::Error {
+    unavailable(
+        "storage",
+        "The store volume is lost; the next call starts a new broker once it is back.",
+    )
+}
+
+/// The store cannot be used any more through the handles this process holds.
+fn lost(error: &fjall::Error) -> bool {
+    match error {
+        // A journal write or flush failed before: Fjall refuses all writes.
+        fjall::Error::Poisoned => true,
+        fjall::Error::Io(io) | fjall::Error::Storage(fjall::LsmError::Io(io)) => device_gone(io),
+        _ => false,
+    }
+}
+
+/// Windows codes seen when a volume leaves under open handles:
+/// 21 device not ready, 1006 volume changed externally, 1167 device not
+/// connected, 433 no such device, 55 network resource gone.
+pub fn device_gone(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(21 | 55 | 433 | 1006 | 1167))
+}
+
+/// Fail with the lost-store code when the volume of `root` is gone: a code
+/// of a lost device, or a drive whose root itself is missing.
+pub fn probe_volume(root: &Path) -> Result<()> {
+    let Err(io) = simulated_loss().map_or_else(|| std::fs::metadata(root).map(|_| ()), Err) else {
+        return Ok(());
+    };
+    let drive_gone = root.ancestors().last().is_some_and(|top| !top.exists());
+    if device_gone(&io) || drive_gone {
+        return Err(store_lost().with_cause("io", io.to_string()));
+    }
+    Ok(())
 }
 
 fn number(bytes: &[u8]) -> Result<i64> {
@@ -1309,7 +1386,10 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
                     None => batch.remove(spaces.of(space), key),
                 }
             }
-            let committed = batch.commit().map_err(storage);
+            let committed = match simulated_loss() {
+                Some(io) => Err(storage(fjall::Error::Io(io))),
+                None => batch.commit().map_err(storage),
+            };
             if committed.is_ok() {
                 fault("after_commit");
             }
@@ -1328,6 +1408,19 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_device_is_its_own_code_and_other_failures_are_not() {
+        let other = storage(fjall::Error::Locked);
+        assert_eq!(other.stable, "ake.storage.storage_operation_rejected");
+        assert!(!is_lost());
+        let gone = storage(fjall::Error::Io(std::io::Error::from_raw_os_error(21)));
+        assert_eq!(gone.stable, "ake.storage.store_volume_lost");
+        assert_eq!(gone.code.exit_code(), 6);
+        assert_eq!(gone.cause[0].code, "ake.os.call_rejected");
+        assert!(is_lost());
+        assert!(lost(&fjall::Error::Poisoned));
+    }
 
     /// A directory of one test, removed when the test ends, pass or fail.
     struct Scratch(PathBuf);

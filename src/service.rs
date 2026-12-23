@@ -194,7 +194,13 @@ fn lock_modified_ms(path: &Path) -> Result<u128> {
 
 pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallResult> {
     let token = app::read_token(&config.credential_file)?;
-    let mut client = pipe::connect(&config.endpoint).map_err(|error| {
+    let connected = pipe::connect(&config.endpoint);
+    if connected.is_err() {
+        // No broker answers. While the store volume is gone a new one cannot
+        // open it either: name the lost store instead of starting brokers.
+        crate::store::probe_volume(&config.data_root)?;
+    }
+    let mut client = connected.map_err(|error| {
         if error.kind() == std::io::ErrorKind::PermissionDenied {
             Error::new(
                 Code::AccessDenied,
@@ -297,6 +303,20 @@ pub fn serve(config: &Config) -> Result<i32> {
             }
         });
     }
+    {
+        // A lost store volume ends this broker; the next call starts a new
+        // one that replays the journal (see `store::on_lost`).
+        let stop = Arc::clone(&service.stop);
+        let endpoint = config.endpoint.clone();
+        crate::store::on_lost(Box::new(move || {
+            if !stop.swap(true, Ordering::SeqCst) {
+                let endpoint = endpoint.clone();
+                std::thread::spawn(move || {
+                    let _ = pipe::connect(&endpoint);
+                });
+            }
+        }));
+    }
     let interrupted = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&service.stop);
     let endpoint = config.endpoint.clone();
@@ -361,6 +381,9 @@ pub fn serve(config: &Config) -> Result<i32> {
         std::thread::sleep(Duration::from_millis(10));
     }
     release_lock(&lock);
+    if crate::store::is_lost() {
+        return Err(crate::store::store_lost());
+    }
     if interrupted.load(Ordering::SeqCst) {
         Ok(130)
     } else {

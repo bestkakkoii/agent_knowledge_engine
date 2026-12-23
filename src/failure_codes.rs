@@ -410,6 +410,11 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
         (Code::Unavailable, "storage", "Storage operation failed.") => {
             "ake.storage.storage_operation_rejected"
         }
+        (
+            Code::Unavailable,
+            "storage",
+            "The store volume is lost; the next call starts a new broker once it is back.",
+        ) => "ake.storage.store_volume_lost",
         (Code::CorruptData, "storage", "A stored counter is malformed.") => {
             "ake.storage.stored_counter_malformed"
         }
@@ -1624,6 +1629,11 @@ pub static ALL: &[Registered] = &[
         code: "ake.storage.storage_operation_rejected",
         exit: 6,
         meaning: "Storage operation failed.",
+    },
+    Registered {
+        code: "ake.storage.store_volume_lost",
+        exit: 6,
+        meaning: "The store volume is lost; the next call starts a new broker once it is back.",
     },
     Registered {
         code: "ake.storage.stored_counter_malformed",
