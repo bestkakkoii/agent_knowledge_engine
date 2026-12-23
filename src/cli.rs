@@ -78,7 +78,7 @@ fn execute(args: &[String]) -> Result<i32> {
         emit(&capabilities_document());
         return Ok(0);
     }
-    let (config, _) = load_config(invocation.config.as_deref())?;
+    let (config, config_path) = load_config(invocation.config.as_deref())?;
     let mut payload = load_payload(invocation.input.as_deref())?;
     if let Some(namespace) = &invocation.namespace {
         domain::id(namespace, "namespace")?;
@@ -119,16 +119,29 @@ fn execute(args: &[String]) -> Result<i32> {
             emit(&value);
             Ok(0)
         }
-        other => match service::call(&config, &other.replace(' ', "_"), &payload)? {
-            CallResult::Done(value) => {
-                emit(&value);
-                Ok(0)
+        other => {
+            let operation = other.replace(' ', "_");
+            let result = match service::call(&config, &operation, &payload)? {
+                CallResult::Rejected(envelope) => crate::agent_cli::again_after_loss(
+                    &config,
+                    Some(&config_path),
+                    &operation,
+                    &payload,
+                    envelope,
+                )?,
+                done => done,
+            };
+            match result {
+                CallResult::Done(value) => {
+                    emit(&value);
+                    Ok(0)
+                }
+                CallResult::Rejected(envelope) => {
+                    error::write_stdout(&envelope);
+                    Ok(error::exit_of_envelope(&envelope))
+                }
             }
-            CallResult::Rejected(envelope) => {
-                error::write_stdout(&envelope);
-                Ok(error::exit_of_envelope(&envelope))
-            }
-        },
+        }
     }
 }
 

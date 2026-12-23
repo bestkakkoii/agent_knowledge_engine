@@ -415,6 +415,11 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
             "storage",
             "The store volume is lost; the next call starts a new broker once it is back.",
         ) => "ake.storage.store_volume_lost",
+        (
+            Code::Unavailable,
+            "storage",
+            "The store volume was lost during this write; it may still appear. Read the page before writing again.",
+        ) => "ake.storage.store_volume_lost_write_uncertain",
         (Code::CorruptData, "storage", "A stored counter is malformed.") => {
             "ake.storage.stored_counter_malformed"
         }
@@ -1634,6 +1639,11 @@ pub static ALL: &[Registered] = &[
         code: "ake.storage.store_volume_lost",
         exit: 6,
         meaning: "The store volume is lost; the next call starts a new broker once it is back.",
+    },
+    Registered {
+        code: "ake.storage.store_volume_lost_write_uncertain",
+        exit: 6,
+        meaning: "The store volume was lost during this write; it may still appear. Read the page before writing again.",
     },
     Registered {
         code: "ake.storage.stored_counter_malformed",

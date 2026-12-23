@@ -327,28 +327,36 @@ pub(crate) fn call(
                 Err(error)
             }
         }
-        // The broker found its store volume lost and is leaving. A read is
-        // asked again of the broker that replaces it once the volume is back,
-        // so the first call after a remount already works. A write is not
-        // repeated: its commit may have failed half way, and it stays failed.
-        Ok(CallResult::Rejected(envelope))
-            if field(&envelope, "code") == "ake.storage.store_volume_lost"
-                && READS.contains(&operation) =>
-        {
-            match config_path {
-                Some(config_path) if crate::store::probe_volume(&config.data_root).is_ok() => {
-                    start_broker(config, config_path)?;
-                    service::call(config, operation, payload)
-                }
-                _ => Ok(CallResult::Rejected(envelope)),
-            }
+        Ok(CallResult::Rejected(envelope)) => {
+            again_after_loss(config, config_path, operation, payload, envelope)
         }
         other => other,
     }
 }
 
-/// Operations that change nothing, safe to ask a second broker again.
-const READS: [&str; 4] = ["get", "recall", "index", "doctor"];
+/// The broker found its store volume lost and is leaving. It says
+/// `store_volume_lost` only when nothing of the call reached the journal,
+/// so the call is asked once more of the broker that replaces it, and the
+/// first call after a remount already works. A write whose journal write
+/// had begun says `store_volume_lost_write_uncertain` and is not repeated.
+pub(crate) fn again_after_loss(
+    config: &Config,
+    config_path: Option<&str>,
+    operation: &str,
+    payload: &Value,
+    envelope: Value,
+) -> Result<CallResult> {
+    match config_path {
+        Some(config_path)
+            if field(&envelope, "code") == "ake.storage.store_volume_lost"
+                && crate::store::probe_volume(&config.data_root).is_ok() =>
+        {
+            start_broker(config, config_path)?;
+            service::call(config, operation, payload)
+        }
+        _ => Ok(CallResult::Rejected(envelope)),
+    }
+}
 
 /// The text given with `--body`, in `--file`, or on standard input, which
 /// `--body -` also names.

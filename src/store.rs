@@ -39,15 +39,30 @@ pub fn database_path(root: &Path) -> PathBuf {
     root.join("store")
 }
 
-/// A lost device, simulated: `AKE_FAULT=lost_device:<file>` makes every
-/// commit and volume probe fail as Windows does when the volume left, for
-/// as long as `<file>` exists. Removing it is the volume coming back.
+/// A lost device, simulated with `AKE_FAULT=lost_device:<file>`. While
+/// `<file>` exists and is empty, the volume is gone: every store read,
+/// commit and volume probe fails as Windows does. When `<file>` holds
+/// process ids, only those processes fail: their handles died with a
+/// volume that is back, while data_root and a new broker work.
 fn simulated_loss() -> Option<std::io::Error> {
     let fault = std::env::var("AKE_FAULT").ok()?;
     let marker = fault.strip_prefix("lost_device:")?;
-    Path::new(marker)
-        .exists()
-        .then(|| std::io::Error::from_raw_os_error(21))
+    let held = std::fs::read_to_string(marker).ok()?;
+    let me = std::process::id().to_string();
+    let hit = held.trim().is_empty() || held.split_whitespace().any(|pid| pid == me);
+    hit.then(|| std::io::Error::from_raw_os_error(21))
+}
+
+/// Before each store read: a process whose store is lost reads nothing
+/// more through its dead handles.
+fn read_guard() -> Result<()> {
+    if is_lost() {
+        return Err(store_lost());
+    }
+    match simulated_loss() {
+        Some(io) => Err(storage(fjall::Error::Io(io))),
+        None => Ok(()),
+    }
 }
 
 /// Exit at a named commit boundary. Crash tests set `AKE_FAULT`.
@@ -545,11 +560,22 @@ pub fn is_lost() -> bool {
     STORE_LOST.load(Ordering::SeqCst)
 }
 
+/// Nothing of the call was written: safe to ask a new broker again.
 pub fn store_lost() -> error::Error {
     unavailable(
         "storage",
         "The store volume is lost; the next call starts a new broker once it is back.",
     )
+}
+
+/// The journal write had begun when the volume left. Replay on the next
+/// start may still apply it, so the call is not repeated.
+fn write_uncertain(lost: &error::Error) -> error::Error {
+    unavailable(
+        "storage",
+        "The store volume was lost during this write; it may still appear. Read the page before writing again.",
+    )
+    .with_error(lost)
 }
 
 /// The store cannot be used any more through the handles this process holds.
@@ -572,7 +598,8 @@ pub fn device_gone(error: &std::io::Error) -> bool {
 /// Fail with the lost-store code when the volume of `root` is gone: a code
 /// of a lost device, or a drive whose root itself is missing.
 pub fn probe_volume(root: &Path) -> Result<()> {
-    let Err(io) = simulated_loss().map_or_else(|| std::fs::metadata(root).map(|_| ()), Err) else {
+    let simulated = simulated_loss();
+    let Err(io) = simulated.map_or_else(|| std::fs::metadata(root).map(|_| ()), Err) else {
         return Ok(());
     };
     let drive_gone = root.ancestors().last().is_some_and(|top| !top.exists());
@@ -831,6 +858,7 @@ pub struct Snapshot {
 
 impl Reader for Snapshot {
     fn raw_get(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        read_guard()?;
         self.view
             .get(self.spaces.of(space), key)
             .map(|found| found.map(|value| value.to_vec()))
@@ -843,6 +871,7 @@ impl Reader for Snapshot {
         prefix: &[u8],
         limit: usize,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        read_guard()?;
         let mut out = Vec::new();
         for guard in self.view.prefix(self.spaces.of(space), prefix).take(limit) {
             let (key, value) = guard.into_inner().map_err(storage)?;
@@ -857,6 +886,7 @@ impl Reader for Snapshot {
         prefix: &[u8],
         limit: usize,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        read_guard()?;
         let mut out = Vec::new();
         let newest = self.view.prefix(self.spaces.of(space), prefix).rev();
         for guard in newest.take(limit) {
@@ -880,6 +910,7 @@ pub struct WriteTxn<'a> {
 
 impl Reader for WriteTxn<'_> {
     fn raw_get(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        read_guard()?;
         let slot = (space, key.to_vec());
         if let Some(value) = self.local.get(&slot).or_else(|| self.group.get(&slot)) {
             return Ok(value.clone());
@@ -897,6 +928,7 @@ impl Reader for WriteTxn<'_> {
         prefix: &[u8],
         limit: usize,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        read_guard()?;
         let mut merged = BTreeMap::new();
         for guard in self.spaces.of(space).prefix(prefix) {
             let (key, value) = guard.into_inner().map_err(storage)?;
@@ -1332,6 +1364,33 @@ impl Store {
     }
 }
 
+/// Commit one group, telling apart a loss before the journal from one
+/// during it. A process already known lost, or a database Fjall poisoned
+/// (checked under the journal lock before any byte is written), wrote
+/// nothing: `store_lost`, which a client may repeat. Any other loss came
+/// from the journal write or its flush: `write_uncertain`, never repeated.
+fn commit(batch: fjall::OwnedWriteBatch) -> Result<()> {
+    if is_lost() {
+        return Err(store_lost());
+    }
+    let outcome = match simulated_loss() {
+        Some(io) => Err(fjall::Error::Io(io)),
+        None => batch.commit(),
+    };
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(fjall::Error::Poisoned) => Err(storage(fjall::Error::Poisoned)),
+        Err(other) => {
+            let mapped = storage(other);
+            if is_lost() {
+                Err(write_uncertain(&mapped))
+            } else {
+                Err(mapped)
+            }
+        }
+    }
+}
+
 fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>) {
     while let Ok(first) = pending.recv() {
         let mut requests = vec![first];
@@ -1386,10 +1445,7 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
                     None => batch.remove(spaces.of(space), key),
                 }
             }
-            let committed = match simulated_loss() {
-                Some(io) => Err(storage(fjall::Error::Io(io))),
-                None => batch.commit().map_err(storage),
-            };
+            let committed = commit(batch);
             if committed.is_ok() {
                 fault("after_commit");
             }
@@ -1411,15 +1467,27 @@ mod tests {
 
     #[test]
     fn lost_device_is_its_own_code_and_other_failures_are_not() {
+        // `storage` of a lost device marks this whole process lost, which
+        // would fail every other test here; check the parts instead.
         let other = storage(fjall::Error::Locked);
         assert_eq!(other.stable, "ake.storage.storage_operation_rejected");
         assert!(!is_lost());
-        let gone = storage(fjall::Error::Io(std::io::Error::from_raw_os_error(21)));
+        assert!(lost(&fjall::Error::Io(std::io::Error::from_raw_os_error(
+            21
+        ))));
+        assert!(lost(&fjall::Error::Poisoned));
+        assert!(!lost(&fjall::Error::Io(std::io::Error::from_raw_os_error(
+            5
+        ))));
+        let gone = store_lost();
         assert_eq!(gone.stable, "ake.storage.store_volume_lost");
         assert_eq!(gone.code.exit_code(), 6);
-        assert_eq!(gone.cause[0].code, "ake.os.call_rejected");
-        assert!(is_lost());
-        assert!(lost(&fjall::Error::Poisoned));
+        let uncertain = write_uncertain(&gone.with_cause("storage", "os error 21"));
+        assert_eq!(
+            uncertain.stable,
+            "ake.storage.store_volume_lost_write_uncertain"
+        );
+        assert_eq!(uncertain.cause[0].code, "ake.os.call_rejected");
     }
 
     /// A directory of one test, removed when the test ends, pass or fail.

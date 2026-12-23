@@ -476,6 +476,9 @@ impl Service {
     }
 
     fn status_document(&self) -> Value {
+        // One small read, so a broker whose handles died with a lost volume
+        // finds out here and says so instead of `accepting: true`.
+        let _ = self.store.snapshot().meta("schema_version");
         Value::object([
             ("schema_version", Value::from(1)),
             ("object_type", Value::from("serve_status")),
