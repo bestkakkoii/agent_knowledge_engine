@@ -276,6 +276,10 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.remember.relation_rejected` | 2 | A link relation is not one of the known relations. |
 | `ake.remember.link_missing` | 2 | A link names a page that is not in the space. |
 | `ake.remember.kind_rejected` | 2 | A page kind is not one of the known kinds. |
+| `ake.remember.status_too_long` | 2 | A status is one line of at most 120 characters. |
+| `ake.cli.status_operands` | 2 | Give a page key and its status, in quotes when it has spaces. |
+| `ake.section.heading_missing` | 2 | No heading of the page fits the section asked for. detail.text lists the headings. |
+| `ake.section.heading_repeated` | 2 | Several headings of the page fit the section asked for. detail.text lists them. |
 | `ake.remember.replace_missing` | 2 | The text to replace does not occur in the page. |
 | `ake.remember.replace_repeated` | 2 | The text to replace occurs more than once. |
 | `ake.remember.title_required` | 2 | A new page was given no title. |

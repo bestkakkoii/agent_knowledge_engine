@@ -844,3 +844,44 @@ pub fn write_frame(mut writer: impl std::io::Write, body: &[u8]) -> io::Result<(
     writer.write_all(body)?;
     writer.flush()
 }
+
+/// Seconds the local clock is ahead of UTC now. Zero where the system does
+/// not say, so a time then reads as UTC.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn utc_offset_seconds() -> i64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(file: *const u64, system: *mut [u16; 8]) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            zone: *const core::ffi::c_void,
+            utc: *const [u16; 8],
+            local: *mut [u16; 8],
+        ) -> i32;
+        fn SystemTimeToFileTime(system: *const [u16; 8], file: *mut u64) -> i32;
+        fn GetSystemTimeAsFileTime(file: *mut u64);
+    }
+    const TICKS: i64 = 10_000_000;
+    let (mut now, mut there) = (0_u64, 0_u64);
+    let (mut utc, mut local) = ([0_u16; 8], [0_u16; 8]);
+    // SAFETY: each pointer is to a local of the size the call documents:
+    // FILETIME is two 32-bit halves of a 64-bit count and SYSTEMTIME eight
+    // 16-bit fields; a null zone means the active one.
+    let known = unsafe {
+        GetSystemTimeAsFileTime(&mut now);
+        now -= now % TICKS.unsigned_abs();
+        FileTimeToSystemTime(&now, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+            && SystemTimeToFileTime(&local, &mut there) != 0
+    };
+    if known {
+        (there.cast_signed() - now.cast_signed()) / TICKS
+    } else {
+        0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn utc_offset_seconds() -> i64 {
+    0
+}

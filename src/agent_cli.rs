@@ -8,32 +8,41 @@ use crate::crypto;
 use crate::error::{self, Code, Error, Result, invalid};
 use crate::json::Value;
 use crate::service::{self, CallResult};
+use crate::time_utc;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 const COMMANDS: &[&str] = &[
-    "recall", "remember", "get", "index", "forget", "resume", "handoff", "allow", "hook",
+    "recall", "remember", "get", "index", "forget", "status", "resume", "handoff", "allow", "hook",
 ];
+/// Names agents reached for first, and the command they meant.
+const OTHER_NAMES: &[(&str, &str)] = &[("show", "get"), ("search", "recall"), ("list", "index")];
 const READ_ONLY_COMMANDS: &[&str] = &["recall", "get", "index", "resume"];
 
 pub const HELP: &str = "\
 Agent commands (plain text out, --json for JSON):
   ake recall <task or question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
+               --scope keeps to one branch of keys, such as one project.
   ake remember <key> --title <text> [--kind <kind>] [--body <text> | --file <path>]
                [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
                [--checked <the command you ran and what it showed>] [--no-aliases] [--no-links]
                The body replaces the page's body. A revision keeps the title, kind, aliases,
                links and source it does not state. To change part of a page instead:
-  ake remember <key> --replace <old text> --with <new text>    old text found exactly once
+  ake remember <key> --replace <old text> --with <new text>    old text found exactly once; the pair repeats
+  ake remember <key> --section <heading> [--body <text> | --file <path>]    new text under one heading
   ake remember <key> --append <text>                           added as a new paragraph (- reads stdin)
-               With --replace or --append, --alias and --link add to the existing sets.
+               With --replace, --section or --append, --alias and --link add to the existing sets.
                With a whole body, stated sets replace the old sets. Use --no-aliases or --no-links to clear a set.
   ake get <key>...                     <key>@r<n> reads an earlier revision
+  ake get <key> --outline               the headings of a long page with their sizes
+  ake get <key> --section <heading>     one section; a part of the heading is enough
   ake index [<key prefix>] [--budget <tokens>]
+  ake status <key> <text>              one line shown beside the title: draft, settled, stale: see <key>; \"\" clears it
   ake forget <key> --reason <text>
   ake resume [--budget <tokens>]        the state of work in this directory's repository
   ake <recall|get|index|resume> --read-only ...   use the installed config and running broker
   ake handoff [--body <text> | --file <path>] [--done]     write that state, or close the work
+               --section <heading>, --append and --replace change part of it, as for remember.
   ake allow <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
   ake hook                              answer an agent harness hook read from standard input
   Every command takes [--space <name>] (default: main), [--json] and [--trace-id <id>].
@@ -45,7 +54,7 @@ Agent commands (plain text out, --json for JSON):
   kinds: fact procedure decision experience failed_approach constraint research concept
   relations: depends_on contradicts supersedes related_to";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Arguments {
     pub command: String,
     pub operands: Vec<String>,
@@ -58,6 +67,11 @@ pub(crate) struct Arguments {
     links: Vec<String>,
     no_aliases: bool,
     no_links: bool,
+    outline: bool,
+    help: bool,
+    /// The texts of `--replace` and `--with`, in the order given.
+    replaced: Vec<String>,
+    replacing: Vec<String>,
 }
 
 impl Arguments {
@@ -66,6 +80,19 @@ impl Arguments {
             .iter()
             .find(|(flag, _)| flag == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// The same arguments as a `remember` of the page at `key`.
+    /// Its title is given, so a heading that opens the text stays there.
+    pub fn for_page(&self, key: String, title: &str) -> Self {
+        let mut page = self.clone();
+        page.command = "remember".to_string();
+        page.operands = vec![key];
+        for (flag, value) in [("--title", title), ("--kind", "experience")] {
+            page.single.retain(|(name, _)| name != flag);
+            page.single.push((flag.to_string(), value.to_string()));
+        }
+        page
     }
 
     pub fn json(&self) -> bool {
@@ -82,6 +109,10 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
         index += 1;
         if literal || !arg.starts_with("--") {
             if parsed.command.is_empty() {
+                let arg = OTHER_NAMES
+                    .iter()
+                    .find(|(name, _)| *name == arg)
+                    .map_or(arg, |(_, command)| command);
                 if !COMMANDS.contains(&arg) {
                     return Ok(None);
                 }
@@ -112,10 +143,14 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
             "--done" => parsed.done = true,
             "--no-aliases" => parsed.no_aliases = true,
             "--no-links" => parsed.no_links = true,
-            "--help" => return Ok(None),
+            "--outline" => parsed.outline = true,
+            "--read-only" if !parsed.command.is_empty() => parsed.read_only = true,
+            "--help" if parsed.command.is_empty() => return Ok(None),
+            "--help" => parsed.help = true,
             "--config" | "--space" | "--budget" | "--pages" | "--scope" | "--strategy"
             | "--title" | "--kind" | "--body" | "--file" | "--source" | "--reason" | "--alias"
-            | "--link" | "--work" | "--replace" | "--with" | "--append" | "--checked" => {
+            | "--link" | "--work" | "--replace" | "--with" | "--append" | "--checked"
+            | "--section" | "--body-file" | "--key" => {
                 let Some(value) = args.get(index) else {
                     // The general parser reports flags of the other commands.
                     if parsed.command.is_empty() {
@@ -128,6 +163,11 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
                     "--config" => parsed.config = Some(value.clone()),
                     "--alias" => parsed.aliases.push(value.clone()),
                     "--link" => parsed.links.push(value.clone()),
+                    "--replace" => parsed.replaced.push(value.clone()),
+                    "--with" => parsed.replacing.push(value.clone()),
+                    // The name other tools on an agent's path give this flag.
+                    "--key" => parsed.operands.push(value.clone()),
+                    "--body-file" => parsed.single.push(("--file".to_string(), value.clone())),
                     _ => parsed.single.push((arg.to_string(), value.clone())),
                 }
             }
@@ -144,12 +184,7 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
 /// Run an agent command. `None` means the arguments name another command.
 pub fn try_run(args: &[String]) -> Result<Option<i32>> {
     let json = args.iter().any(|arg| arg == "--json");
-    let parsed = if args.get(1).is_some_and(|arg| arg == "--read-only") {
-        parse_read_only(args).map(Some)
-    } else {
-        parse(args)
-    };
-    let arguments = match parsed {
+    let arguments = match parse(args).and_then(|parsed| guarded_read(args, parsed)) {
         Ok(Some(arguments)) => arguments,
         Ok(None) => return Ok(None),
         Err(error) => {
@@ -157,6 +192,10 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
             return Ok(Some(error.code.exit_code()));
         }
     };
+    if arguments.help {
+        println!("{}", usage(&arguments.command));
+        return Ok(Some(0));
+    }
     let ran = if crate::session::COMMANDS.contains(&arguments.command.as_str()) {
         crate::session::run(&arguments)
     } else {
@@ -184,25 +223,49 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
     }
 }
 
-fn parse_read_only(args: &[String]) -> Result<Arguments> {
-    let read_command_required =
-        || invalid("cli", "--read-only requires recall, get, index or resume.");
-    if !READ_ONLY_COMMANDS.contains(&args[0].as_str()) {
-        return Err(read_command_required());
+/// `--read-only` holds for the commands that only read, and never with
+/// another configuration than the installed one.
+fn guarded_read(args: &[String], parsed: Option<Arguments>) -> Result<Option<Arguments>> {
+    let asked = args.get(1).is_some_and(|arg| arg == "--read-only");
+    let command_required = || invalid("cli", "--read-only requires recall, get, index or resume.");
+    match parsed {
+        Some(arguments) if arguments.read_only => {
+            if !READ_ONLY_COMMANDS.contains(&arguments.command.as_str()) {
+                return Err(command_required());
+            }
+            if arguments.config.is_some() {
+                return Err(invalid(
+                    "cli",
+                    "--read-only uses the installed configuration.",
+                ));
+            }
+            Ok(Some(arguments))
+        }
+        None if asked => Err(command_required()),
+        parsed => Ok(parsed),
     }
-    let rest = std::iter::once(&args[0])
-        .chain(&args[2..])
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut arguments = parse(&rest)?.ok_or_else(read_command_required)?;
-    if arguments.config.is_some() {
-        return Err(invalid(
-            "cli",
-            "--read-only uses the installed configuration.",
-        ));
+}
+
+/// The lines of the help that are about one command.
+fn usage(command: &str) -> String {
+    let start = format!("  ake {command}");
+    let mut shown = Vec::new();
+    let mut own = false;
+    for line in HELP.lines() {
+        if line.starts_with("  ake ") {
+            own = line.starts_with(&start);
+        } else if !line.starts_with("     ") {
+            own = command == "remember"
+                && ["  The body of", "  kinds:", "  relations:"]
+                    .iter()
+                    .any(|part| line.starts_with(part));
+        }
+        if own {
+            shown.push(line);
+        }
     }
-    arguments.read_only = true;
-    Ok(arguments)
+    shown.push("  Also [--space <name>] (default: main), [--json], [--trace-id <id>].");
+    shown.join("\n")
 }
 
 impl Arguments {
@@ -222,7 +285,11 @@ fn run_agent(arguments: &Arguments) -> Result<i32> {
     match call(
         &config,
         config_path.as_deref(),
-        &arguments.command,
+        // A status is one field of a page, written like the others.
+        match arguments.command.as_str() {
+            "status" => "remember",
+            command => command,
+        },
         &payload,
     )? {
         CallResult::Done(value) if arguments.json() => {
@@ -293,7 +360,7 @@ pub(crate) fn number(arguments: &Arguments, flag: &str) -> Result<Option<Value>>
         .transpose()
 }
 
-fn payload_of(arguments: &Arguments) -> Result<Value> {
+pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
     let mut fields: Vec<(String, Value)> = Vec::new();
     let mut put = |name: &str, value: Option<Value>| {
         if let Some(value) = value {
@@ -333,6 +400,8 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
                 return Err(invalid("cli", "Give at least one page key."));
             }
             put("keys", Some(operands()));
+            put("section", text("--section"));
+            put("outline", arguments.outline.then_some(Value::Bool(true)));
         }
         "index" => {
             if arguments.operands.len() > 1 {
@@ -347,6 +416,17 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
             );
             put("budget", number(arguments, "--budget")?);
         }
+        "status" => {
+            let [key, status] = arguments.operands.as_slice() else {
+                return Err(invalid(
+                    "cli",
+                    "Give a page key and its status, in quotes when it has spaces.",
+                ));
+            };
+            put("key", Some(Value::from(key.as_str())));
+            put("status", Some(Value::from(status.as_str())));
+            put("reason", text("--reason"));
+        }
         "forget" => {
             put("key", Some(one_key()?));
             put("reason", text("--reason"));
@@ -354,12 +434,15 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
         _ => {
             put("key", Some(one_key()?));
             let whole = arguments.flag("--body").is_some() || arguments.flag("--file").is_some();
-            match (
-                arguments.flag("--replace"),
-                arguments.flag("--with"),
-                arguments.flag("--append"),
-            ) {
-                (None, None, None) => {
+            let (old, new) = (&arguments.replaced, &arguments.replacing);
+            let section = arguments.flag("--section");
+            match (old.len(), new.len(), arguments.flag("--append")) {
+                (0, 0, None) if section.is_some() => {
+                    put("title", text("--title"));
+                    put("section", text("--section"));
+                    put("body", Some(Value::from(body_of(arguments)?)));
+                }
+                (0, 0, None) => {
                     let body = body_of(arguments)?.replace("\r\n", "\n");
                     // A leading markdown heading is the title when none is
                     // given, and moves there so the page says it once.
@@ -382,14 +465,17 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
                     put("title", title.map(Value::from));
                     put("body", Some(Value::from(body)));
                 }
-                (Some(old), Some(new), None) if !whole => {
+                (olds, news, None) if olds == news && !whole && section.is_none() => {
                     put("title", text("--title"));
+                    let texts = old.iter().zip(new).flat_map(|(old, new)| [old, new]);
                     put(
                         "replace",
-                        Some(Value::Array(vec![Value::from(old), Value::from(new)])),
+                        Some(Value::Array(
+                            texts.map(|text| Value::from(text.as_str())).collect(),
+                        )),
                     );
                 }
-                (None, None, Some(added)) if !whole => {
+                (0, 0, Some(added)) if !whole && section.is_none() => {
                     put("title", text("--title"));
                     // `--append -` reads the added text from standard input.
                     let added = if added == "-" {
@@ -406,8 +492,8 @@ fn payload_of(arguments: &Arguments) -> Result<Value> {
                 _ => {
                     return Err(invalid(
                         "cli",
-                        "Give the body (--body, --file or standard input), --replace <old> \
-                         --with <new>, or --append <text>: one of them.",
+                        "Give the body (--body, --file or standard input; with --section for one \
+                         section), --replace <old> --with <new>, or --append <text>: one of them.",
                     ));
                 }
             }
@@ -518,20 +604,64 @@ pub(crate) fn items<'a>(value: &'a Value, name: &str) -> &'a [Value] {
     value.get(name).and_then(Value::as_array).unwrap_or(&[])
 }
 
+/// The day a page changed, on the clock of the machine whose agents read it.
+fn local_day(page: &Value) -> String {
+    time_utc::parse(field(page, "at"))
+        .ok()
+        .and_then(|at| at.checked_add_signed(crate::platform::utc_offset_seconds()))
+        .map(time_utc::format_seconds)
+        .and_then(|at| at.get(..10).map(str::to_string))
+        .unwrap_or_else(|| field(page, "updated").to_string())
+}
+
+/// A page in a list: its key, title and status.
+pub(crate) fn named(page: &Value) -> String {
+    let named = format!("{} — {}", field(page, "key"), field(page, "title"));
+    match field(page, "status") {
+        "" => named,
+        status => format!("{named} ({status})"),
+    }
+}
+
+/// A page this long, in tokens, says how to read a part of it.
+const LONG: i64 = 2000;
+
 fn render_card(out: &mut String, page: &Value, command: &str) {
     let key = field(page, "key");
+    let replaced = items(page, "links")
+        .iter()
+        .filter(|link| field(link, "direction") == "in" && field(link, "relation") == "supersedes")
+        .map(|link| field(link, "key"))
+        .collect::<Vec<_>>();
     out.push_str(&format!(
-        "[{key}] {} ({}, r{}, {})",
+        "[{key}] {} ({}, r{}, {}{}{})",
         field(page, "title"),
         field(page, "kind"),
         page.get("revision").and_then(Value::as_i64).unwrap_or(0),
-        field(page, "updated"),
+        local_day(page),
+        match field(page, "status") {
+            "" => String::new(),
+            status => format!("; {status}"),
+        },
+        if replaced.is_empty() {
+            String::new()
+        } else {
+            format!("; superseded by {}", replaced.join(", "))
+        },
     ));
     let via = field(page, "via");
     if !via.is_empty() {
         out.push_str(&format!(" <- linked from {via}"));
     }
     out.push('\n');
+    let tokens = page.get("tokens").and_then(Value::as_i64).unwrap_or(0);
+    let whole = page.get("truncated").and_then(Value::as_bool) == Some(false);
+    if command == "get" && whole && tokens >= LONG {
+        out.push_str(&format!(
+            "(~{tokens} tokens; the headings: ake get {key} --outline; one part: ake get {key} \
+             --section <heading>)\n"
+        ));
+    }
     out.push_str(field(page, "text"));
     out.push('\n');
     let aliases = items(page, "aliases")
@@ -541,8 +671,10 @@ fn render_card(out: &mut String, page: &Value, command: &str) {
     if !aliases.is_empty() {
         out.push_str(&format!("aliases: {}\n", aliases.join(", ")));
     }
+    // A recall leaves out who points here: `get` shows it.
     let links = items(page, "links")
         .iter()
+        .filter(|link| command != "recall" || field(link, "direction") != "in")
         .map(|link| {
             let arrow = if field(link, "direction") == "in" {
                 "<- "
@@ -591,14 +723,14 @@ pub(crate) fn render(command: &str, value: &Value) -> String {
             if hits.is_empty() {
                 out.push_str("no pages match\n");
             }
+            if value.get("loose").and_then(Value::as_bool) == Some(true) {
+                out.push_str("no page fits this closely; the nearest:\n\n");
+            }
             for page in hits {
                 render_card(&mut out, page, command);
                 out.push('\n');
             }
-            let more = items(value, "more")
-                .iter()
-                .map(|page| format!("{} — {}", field(page, "key"), field(page, "title")))
-                .collect::<Vec<_>>();
+            let more = items(value, "more").iter().map(named).collect::<Vec<_>>();
             if !more.is_empty() {
                 out.push_str(&format!("also: {}\n", more.join(" | ")));
             }

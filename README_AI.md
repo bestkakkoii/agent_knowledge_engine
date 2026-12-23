@@ -38,6 +38,7 @@ file is the status; nothing else is.
 | --- | --- |
 | `src/agent_cli.rs` | Agent commands: arguments, plain-text output, broker start |
 | `src/app/agent.rs` | `recall`, `remember`, `get`, `index`, `forget` |
+| `src/section.rs` | Headings of a page body and the text under one |
 | `src/session.rs` | `hook`, `resume`, `handoff`, `allow`: harness events and work in progress |
 | `src/guard.rs` | Which new file is a stray document, where a shell command writes, how a place is named |
 | `src/app/work.rs` | Record-level operations: batches, revisions, evidence, bundles, backup |

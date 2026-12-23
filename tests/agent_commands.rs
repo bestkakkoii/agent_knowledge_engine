@@ -1243,7 +1243,7 @@ fn a_prompt_about_everything_is_given_no_page() {
     // A prompt on one subject is given the pages on it, and no page for a
     // word that pages on other subjects also hold.
     let out = say("Before the meeting, check the tax ledger against each invoice.");
-    assert!(out.contains("books.one — "), "{out}");
+    assert_eq!(out.matches("books.").count(), 2, "{out}");
     assert!(!out.contains("ops.") && !out.contains("home."), "{out}");
     // Mail, a brief or a pasted log touches every subject a little. It is
     // as near to each page as the pages are to each other, which is no
@@ -2311,4 +2311,288 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
         None,
     );
     assert_eq!(code, 2, "{out}");
+}
+
+#[test]
+fn one_section_of_a_long_page_is_read_and_renewed() {
+    let machine = Machine::new();
+    let body = format!(
+        "Opening.\n\n## State\nWaiting for the build.\n\n### Detail\nStep two.\n\n## Rules\n{}",
+        "Keep the build lock short. ".repeat(400)
+    );
+    machine.ok(&["remember", "plan.long", "--title", "Plan", "--body", &body]);
+    // A long page says how to read a part of it, a short one does not.
+    let whole = machine.ok(&["get", "plan.long"]);
+    assert!(whole.contains("ake get plan.long --outline"), "{whole}");
+    let outline = machine.ok(&["get", "plan.long", "--outline"]);
+    assert!(outline.contains("## State (~"), "{outline}");
+    assert!(outline.contains("### Detail (~"), "{outline}");
+    assert!(!outline.contains("Waiting"), "{outline}");
+    let state = machine.ok(&["get", "plan.long", "--section", "state"]);
+    assert!(state.contains("Waiting for the build."), "{state}");
+    assert!(state.contains("Step two."), "{state}");
+    assert!(!state.contains("Keep the build lock"), "{state}");
+
+    let (code, out) = machine.run(
+        &["remember", "plan.long", "--section", "State"],
+        Some("## State\r\nInstalled.\r\n"),
+    );
+    assert_eq!(code, 0, "{out}");
+    let whole = machine.ok(&["get", "plan.long"]);
+    assert!(
+        whole.contains("Opening.\n\n## State\nInstalled.\n\n## Rules\nKeep"),
+        "{whole}"
+    );
+    let (code, out) = machine.run(&["get", "plan.long", "--section", "Costs"], None);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("ake.section.heading_missing"), "{out}");
+    assert!(out.contains("State | Rules"), "{out}");
+    let (code, out) = machine.run(
+        &["remember", "plan.long", "--section", "Costs", "--body", "x"],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+}
+
+#[test]
+fn a_kept_state_is_changed_in_part() {
+    let machine = Machine::new();
+    let (place, _) = machine.place();
+    let text = "# Goal\nShip it.\n\n# Next\nBuild.";
+    machine.run_in(&place, &["handoff"], text);
+    machine.run_in(&place, &["handoff", "--section", "Next"], "Install.");
+    machine.run_in(&place, &["handoff", "--append", "Ask Ann."], "");
+    let out = machine.run_in(&place, &["resume"], "");
+    assert!(
+        out.contains("# Goal\nShip it.\n\n# Next\nInstall.\n\nAsk Ann."),
+        "{out}"
+    );
+}
+
+#[test]
+fn several_passages_change_in_one_revision_or_none_does() {
+    let machine = Machine::new();
+    machine.ok(&[
+        "remember",
+        "host.app",
+        "--title",
+        "App",
+        "--body",
+        "Port 80. Owner Ann. Port 81.",
+    ]);
+    machine.ok(&[
+        "remember",
+        "host.app",
+        "--replace",
+        "Port 80",
+        "--with",
+        "Port 90",
+        "--replace",
+        "Owner Ann",
+        "--with",
+        "Owner Bo",
+    ]);
+    let shown = machine.ok(&["get", "host.app"]);
+    assert!(shown.contains("(fact, r2, "), "{shown}");
+    assert!(shown.contains("Port 90. Owner Bo. Port 81."), "{shown}");
+    let (code, out) = machine.run(
+        &[
+            "remember",
+            "host.app",
+            "--replace",
+            "Port 90",
+            "--with",
+            "Port 1",
+            "--replace",
+            "Owner Ann",
+            "--with",
+            "x",
+        ],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("pair 2 of 2; nothing was written"), "{out}");
+    assert!(machine.ok(&["get", "host.app"]).contains("(fact, r2, "));
+    // A `--replace` without its `--with` is no pair.
+    let (code, _) = machine.run(
+        &[
+            "remember",
+            "host.app",
+            "--replace",
+            "a",
+            "--replace",
+            "b",
+            "--with",
+            "c",
+        ],
+        None,
+    );
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn a_page_shows_its_status_and_what_replaced_it() {
+    let machine = Machine::new();
+    let body = "The night deploy of the gateway takes the release lock.";
+    machine.ok(&[
+        "remember",
+        "ops.old",
+        "--title",
+        "Night deploy",
+        "--body",
+        body,
+    ]);
+    machine.ok(&["status", "ops.old", "draft, not installed"]);
+    let asked = "Which lock does the night deploy of the gateway take?";
+    assert!(
+        machine
+            .ok(&["recall", asked])
+            .contains("; draft, not installed)")
+    );
+    // A new body keeps the status; an empty one clears it.
+    machine.ok(&[
+        "remember",
+        "ops.old",
+        "--body",
+        &format!("{body} At 02:00."),
+    ]);
+    let shown = machine.ok(&["get", "ops.old"]);
+    assert!(shown.contains("(fact, r3, "), "{shown}");
+    assert!(shown.contains("; draft, not installed)"), "{shown}");
+    machine.ok(&["status", "ops.old", ""]);
+    assert!(!machine.ok(&["get", "ops.old"]).contains("draft"));
+    let (code, out) = machine.run(&["status", "ops.none", "draft"], None);
+    assert_eq!(code, 2, "{out}");
+    let (code, out) = machine.run(&["status", "ops.old", &"x".repeat(121)], None);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("ake.remember.status_too_long"), "{out}");
+
+    machine.ok(&[
+        "remember",
+        "ops.new",
+        "--title",
+        "Night deploy by hand",
+        "--body",
+        "The night deploy of the gateway is done by hand and takes no lock.",
+        "--link",
+        "supersedes:ops.old",
+    ]);
+    let shown = machine.ok(&["recall", asked]);
+    assert!(shown.contains("; superseded by ops.new)"), "{shown}");
+    // Beside a prompt only the page in force is named.
+    let (place, _) = machine.place();
+    let hint = machine.hook([
+        ("hook_event_name", Value::from("UserPromptSubmit")),
+        ("prompt", Value::from(asked)),
+        ("cwd", path_value(&place)),
+    ]);
+    assert!(hint.contains("ops.new"), "{hint}");
+    assert!(!hint.contains("ops.old"), "{hint}");
+}
+
+#[test]
+fn a_page_agents_leave_unread_is_not_named_forever() {
+    let machine = Machine::new();
+    let (place, _) = machine.place();
+    machine.ok(&[
+        "remember",
+        "host.lock",
+        "--title",
+        "Release lock of this host",
+        "--body",
+        "The release lock is taken before a deploy.",
+    ]);
+    let say = |session: usize| {
+        machine.hook([
+            ("hook_event_name", Value::from("UserPromptSubmit")),
+            (
+                "prompt",
+                Value::from("Who holds the release lock before the deploy?"),
+            ),
+            ("cwd", path_value(&place)),
+            ("session_id", Value::from(format!("s{session}"))),
+        ])
+    };
+    for session in 0..5 {
+        assert!(say(session).contains("host.lock"), "{session}");
+    }
+    assert_eq!(say(5), "");
+    // Recall asked for on purpose still finds it, and reading it makes it
+    // worth naming again.
+    assert_eq!(
+        machine.recalled(&["who holds the release lock"]),
+        ["host.lock"]
+    );
+    assert_eq!(say(6), "");
+    machine.ok(&["get", "host.lock"]);
+    assert!(say(7).contains("host.lock"));
+}
+
+#[test]
+fn names_agents_guess_reach_the_command_they_meant() {
+    let machine = Machine::new();
+    let file = machine.root.join("body.txt");
+    fs::write(&file, "The lock is short.").expect("body");
+    machine.ok(&[
+        "remember",
+        "--key",
+        "host.lock",
+        "--title",
+        "Lock",
+        "--kind",
+        "lesson",
+        "--body-file",
+        file.to_str().expect("utf8"),
+    ]);
+    let shown = machine.ok(&["show", "host.lock"]);
+    assert!(shown.contains("(experience, r1, "), "{shown}");
+    assert!(
+        machine
+            .ok(&["search", "short lock"])
+            .contains("[host.lock]")
+    );
+    assert!(machine.ok(&["list", "host."]).contains("host.lock — Lock"));
+    // Help on one command is about that command, and changes nothing.
+    let help = machine.ok(&["remember", "host.lock", "--help"]);
+    assert!(help.contains("--replace <old text>"), "{help}");
+    assert!(help.contains("kinds: fact"), "{help}");
+    assert!(!help.contains("ake recall <task"), "{help}");
+    assert!(!help.contains("backup create"), "{help}");
+    let (code, out) = machine.run(&["fetch", "host.lock"], None);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("ake get <key>"), "{out}");
+    let (code, out) = machine.run(
+        &["remember", "host.lock", "--read-only", "--body", "x"],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("ake.cli.read_only_command_required"), "{out}");
+}
+
+#[test]
+fn a_page_that_barely_fits_is_named_and_not_shown() {
+    let machine = Machine::new();
+    for (key, title, body) in [
+        (
+            "a.fits",
+            "Harbor",
+            "The amber crane lifts granite at the pier.",
+        ),
+        ("a.barely", "Pier", "Tickets for the pier are sold online."),
+        ("a.c", "Garden", "Roses need water."),
+        ("a.d", "Kitchen", "Bread needs salt."),
+        ("a.e", "Library", "Novels stand upstairs."),
+        ("a.f", "Museum", "Closed on Mondays."),
+    ] {
+        machine.ok(&["remember", key, "--title", title, "--body", body]);
+    }
+    let shown = machine.ok(&["recall", "amber crane granite pier"]);
+    assert!(shown.contains("[a.fits]"), "{shown}");
+    assert!(shown.contains("also: a.barely"), "{shown}");
+    assert!(!shown.contains("Tickets"), "{shown}");
+    assert!(!shown.contains("no page fits"), "{shown}");
+    // Nothing better: the nearest is shown, and called that.
+    let shown = machine.ok(&["recall", "zebra quartz violin roses"]);
+    assert!(shown.starts_with("no page fits this closely"), "{shown}");
+    assert!(shown.contains("Roses need water."), "{shown}");
 }

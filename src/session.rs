@@ -52,8 +52,9 @@ const ALLOWED_ABOVE: usize = 8;
 /// What the name of a tool that can create a file holds: `Write`,
 /// `MultiEdit`, `search_replace`, `create_file`.
 const WRITERS: &[&str] = &["write", "edit", "replace", "create"];
-/// Pages named to the agent beside a prompt.
-const HINTS: usize = 4;
+/// Pages named to the agent beside a prompt. In a week of use the first was
+/// opened in 14% of the cases, the second in 6%, a third or fourth in 1%.
+const HINTS: usize = 2;
 
 struct Engine {
     config: Config,
@@ -156,19 +157,17 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
         }
         "handoff" if arguments.done => close(&engine, &work)?,
         "handoff" => {
-            let body = agent_cli::body_of(arguments)?;
             let title = format!("State of work at {}", work.place.display());
+            // The state is a page: it is written whole, or one section of
+            // it or an addition as `remember` takes them.
+            let page = arguments.for_page(work.page("state"), &truncate(&title, 200));
+            let mut payload = agent_cli::payload_of(&page)?;
+            if let Value::Object(fields) = &mut payload {
+                fields.retain(|(name, _)| name != "space");
+                fields.push(("space".to_string(), Value::from(SPACE)));
+            }
             engine
-                .tell(
-                    "remember",
-                    &Value::object([
-                        ("space", Value::from(SPACE)),
-                        ("key", Value::from(work.page("state"))),
-                        ("title", Value::from(truncate(&title, 200))),
-                        ("kind", Value::from("experience")),
-                        ("body", Value::from(body)),
-                    ]),
-                )?
+                .tell("remember", &payload)?
                 .map(|receipt| agent_cli::render("remember", &receipt))
         }
         _ => {
@@ -1099,7 +1098,7 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
         &Value::object([
             ("queries", Value::Array(asked(&asking))),
             ("budget", Value::from(200)),
-            ("max_pages", Value::from(i64::try_from(HINTS).unwrap_or(4))),
+            ("max_pages", Value::from(i64::try_from(HINTS).unwrap_or(2))),
             ("strategy", Value::from("hint")),
             (
                 "session",
@@ -1123,7 +1122,7 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
         .iter()
         .chain(items(&found, "more"))
         .take(HINTS)
-        .map(|page| format!("{} — {}", field(page, "key"), field(page, "title")))
+        .map(agent_cli::named)
         .collect::<Vec<_>>();
     if hints.is_empty() {
         return Ok(String::new());

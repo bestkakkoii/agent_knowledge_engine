@@ -31,6 +31,14 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
         (Code::InvalidInput, "cli", "Give --body or --file, not both.") => {
             "ake.cli.give_body_file_not_both"
         }
+        (Code::InvalidInput, "remember", "A status is one line of at most 120 characters.") => {
+            "ake.remember.status_too_long"
+        }
+        (
+            Code::InvalidInput,
+            "cli",
+            "Give a page key and its status, in quotes when it has spaces.",
+        ) => "ake.cli.status_operands",
         (Code::InvalidInput, "cli", "Give exactly one page key.") => {
             "ake.cli.give_exactly_one_page_key"
         }
@@ -105,9 +113,11 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
         (Code::InvalidInput, "restore", "backup_path must be absolute.") => {
             "ake.restore.backup_path_must_absolute"
         }
-        (Code::InvalidInput, "cli", "Command is not recognized.") => {
-            "ake.cli.command_not_recognized"
-        }
+        (
+            Code::InvalidInput,
+            "cli",
+            "Command is not recognized. Agents use: ake recall <question>, ake get <key>, ake index <prefix>, ake remember <key>.",
+        ) => "ake.cli.command_not_recognized",
         (Code::InvalidInput, "config", "Configuration path must be absolute.") => {
             "ake.config.configuration_path_must_absolute"
         }
@@ -854,6 +864,12 @@ fn dynamic(_stage: &str, message: &str) -> Option<&'static str> {
     }
     if message.contains("kind is one of:") {
         return Some("ake.remember.kind_rejected");
+    }
+    if message.contains(" has no section \"") {
+        return Some("ake.section.heading_missing");
+    }
+    if message.contains(" sections for \"") {
+        return Some("ake.section.heading_repeated");
     }
     if message.contains(" does not hold the text to replace.") {
         return Some("ake.remember.replace_missing");
@@ -2368,6 +2384,26 @@ pub static ALL: &[Registered] = &[
         code: "ake.remember.kind_rejected",
         exit: 2,
         meaning: "A page kind is not one of the known kinds.",
+    },
+    Registered {
+        code: "ake.remember.status_too_long",
+        exit: 2,
+        meaning: "A status is one line of at most 120 characters.",
+    },
+    Registered {
+        code: "ake.cli.status_operands",
+        exit: 2,
+        meaning: "Give a page key and its status, in quotes when it has spaces.",
+    },
+    Registered {
+        code: "ake.section.heading_missing",
+        exit: 2,
+        meaning: "No heading of the page fits the section asked for. detail.text lists the headings.",
+    },
+    Registered {
+        code: "ake.section.heading_repeated",
+        exit: 2,
+        meaning: "Several headings of the page fit the section asked for. detail.text lists them.",
     },
     Registered {
         code: "ake.remember.replace_missing",

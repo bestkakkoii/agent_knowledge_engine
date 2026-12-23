@@ -312,7 +312,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         });
     }
     if !COMMANDS.contains(&command.as_str()) {
-        return Err(invalid("cli", "Command is not recognized."));
+        return Err(invalid(
+            "cli",
+            "Command is not recognized. Agents use: ake recall <question>, ake get <key>, ake index <prefix>, ake remember <key>.",
+        ));
     }
     Ok(Invocation {
         config,

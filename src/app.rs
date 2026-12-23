@@ -54,11 +54,40 @@ pub struct Service {
 #[derive(Default)]
 pub struct Hinted {
     sessions: HashMap<String, (Instant, HashSet<String>)>,
+    /// How often a page was named since an agent last read or wrote it, by
+    /// (space, key).
+    unread: HashMap<(String, String), u32>,
 }
 
 impl Hinted {
     /// Sessions remembered at once; the longest idle is let go first.
     const SESSIONS: usize = 1024;
+    /// A page named this often with no agent reading it is not named again
+    /// until one does. In a week of use a page named five times before was
+    /// opened in 2% of the cases, a new one in 16%, and such pages were 61%
+    /// of all pages named.
+    const IGNORED: u32 = 5;
+
+    /// Pages of a space that agents were pointed to and left unread.
+    pub fn ignored(&self, space: &str) -> HashSet<String> {
+        self.unread
+            .iter()
+            .filter(|((at, _), times)| at == space && **times >= Self::IGNORED)
+            .map(|((_, key), _)| key.clone())
+            .collect()
+    }
+
+    pub fn named(&mut self, space: &str, key: &str) {
+        *self
+            .unread
+            .entry((space.to_string(), key.to_string()))
+            .or_insert(0) += 1;
+    }
+
+    /// An agent read or wrote the page: it may be named again.
+    pub fn used(&mut self, space: &str, key: &str) {
+        self.unread.remove(&(space.to_string(), key.to_string()));
+    }
 
     pub fn shown(&self, session: &str) -> HashSet<String> {
         self.sessions

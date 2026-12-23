@@ -33,12 +33,16 @@ by itself; commands answer in plain text sized for your context.
    So "why does `cargo build` fail with os error 5 while the broker runs" beats
    both "build problem" and the bare error code.
 
-3. Read the cards. Each one is `[key] title (kind, revision, date)`, then the
-   page or its most relevant paragraphs, then its links.
+3. Read the cards. Each one is `[key] title (kind, revision, date; status)`,
+   then the page or its most relevant paragraphs, then the links it states.
+   - the status is what its writer wants you to know before reading: `draft`,
+     `settled`, `stale`. `superseded by <key>` means: read that page instead.
    - `(excerpt; whole page is ~N tokens: ake get <key>)` — run that when the
      excerpt is not enough.
-   - `also: key — title | …` — more pages that matched; `ake get` the ones whose
-     title fits.
+   - `also: key — title | …` — pages that matched less well; `ake get` the ones
+     whose title fits.
+   - `no page fits this closely; the nearest:` — take it as no answer unless a
+     page plainly is one.
    - `<- linked from <key>` — this page came along because that one depends on it.
    - `gone from this host: <path>` — the page cites a path that no longer
      exists; correct the page once you know where it went.
@@ -56,8 +60,14 @@ version, path or running state your next step depends on, with the one
 command that shows it. When what you observe contradicts a page, write the
 correction to its key.
 
-`--budget <tokens>` sets the size of the answer (default 1500), `--pages <n>`
-the most pages (default 8), `--scope <key prefix>` keeps to one branch of keys.
+A question about one project: add `--scope <key prefix>`, and pages of other
+projects stay out. `--budget <tokens>` sets the size of the answer (default
+1500), `--pages <n>` the most pages (default 8). They already bound the output,
+so read it whole: piped through `head` or `grep` it loses the lines above.
+
+A long page is read in parts: `ake get <key> --outline` lists its headings with
+their sizes, `ake get <key> --section <heading>` prints one. Part of the heading
+is enough when no other heading holds it.
 
 ## Remember what was confirmed
 
@@ -107,11 +117,20 @@ the next `--help` already says stays there.
    - `--source <url or path>` when the knowledge came from one.
    An update keeps the title, kind, aliases, links and source it does not
    state; `--no-aliases` and `--no-links` remove them.
-5. To change part of a page, give only the change: `--replace "<old text>"
-   --with "<new text>"` (the old text must occur once) or `--append "<text>"`.
-   With either edit, `--alias` and `--link` add to the existing sets.
+5. To change part of a page, give only the change:
+   - `--replace "<old text>" --with "<new text>"`: the old text must occur
+     once. Repeat the pair to change several places in one revision; if one
+     does not fit, nothing is written.
+   - `--section <heading>` with a body: new text under that heading.
+   - `--append "<text>"`.
+
+   With each of these, `--alias` and `--link` add to the existing sets.
    Use `--no-aliases` or `--no-links` to clear the corresponding set.
    When you move or delete a path or file a page cites, change the page too.
+   `ake status <key> "<text>"` sets the one line readers see beside the title
+   (up to 120 characters; `""` clears it). When a page of yours goes out of
+   date and you cannot rewrite it now, say so there. A new page that takes its
+   place links `supersedes:<old key>`, and the old one shows it.
 6. The write is done when `ake` prints `created`, `updated` or `unchanged`
    with the key. A failure is stderr
    `error code=ake.<domain>.<reason> trace_id=<id> op=<op>`, then one `cause`
@@ -135,8 +154,8 @@ command to use instead:
   the like);
 - outside every repository (a build output directory, a home or bot
   directory), any new document (`.md` and the like) but a README-type file;
-  `.txt` and `.log` there are taken for a program's output unless named as
-  knowledge.
+  `.txt` there is taken for a program's output unless named as knowledge, and
+  `.log` always.
 
 A report, notes, findings or a plan stay pages when a spec or another agent
 asks for them as a file: write the pages and answer with their keys. Outside
@@ -158,7 +177,8 @@ an agent received in the last weeks is kept word for word in space `work`: `ake 
 work "<message id or subject>"` finds an earlier verdict or brief. For a handoff that
 needs more than that, `ake handoff` takes a state on standard input: the
 goal, the user's standing instructions, decisions with reasons, what is done,
-what is next. `ake handoff --done` closes the work.
+what is next. `--replace`, `--section` and `--append` change part of it.
+`ake handoff --done` closes the work.
 
 ## Commands
 
@@ -167,16 +187,22 @@ ake recall <question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>
 ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --file <path>]
              [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
              [--no-aliases] [--no-links]
-ake remember <key> --replace <old text> --with <new text> | --append <text>   (--append - reads stdin)
+ake remember <key> --replace <old text> --with <new text> [--replace ... --with ...]...
+ake remember <key> --append <text>    (- reads stdin)
+ake remember <key> --section <heading> [--body <text> | --file <path>]
+ake status <key> <text>
 ake get <key>...                      (<key>@r<n> reads revision n, e.g. a revision another page cites)
+ake get <key> --outline | --section <heading>
 ake index [<key prefix>] [--budget <tokens>]
 ake forget <key> --reason <text>
 ake resume [--budget <tokens>]
 ake handoff [--body <text> | --file <path>] [--done]
+ake handoff --replace <old text> --with <new text> | --section <heading> | --append <text>
 ake allow <path> --reason <text>
 ```
 
-Every command takes `--space <name>`; the default space `main` is the shared
+`ake <command> --help` prints the lines about that command. Every command
+takes `--space <name>`; the default space `main` is the shared
 one, and another space is for knowledge the user asked to keep apart. `--json`
 gives the same result as JSON.
 

@@ -16,14 +16,18 @@ use crate::json::{self, Value};
 use crate::time_utc;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable};
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Most jobs one journal append may carry.
 const MAX_GROUP: usize = 256;
-const CACHE_BYTES: u64 = 32 * 1024 * 1024;
+/// Must hold the filter and index blocks of every table file, about 1.7 MB
+/// each, beside the data blocks. Below the top levels they are read through
+/// this cache, and with 32 MB each lookup read them from disk again: one
+/// recall over 29,000 pages read 40 GB.
+const CACHE_BYTES: u64 = 128 * 1024 * 1024;
 const JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
 
 pub fn request_deadline(deadline_ms: i64) -> Instant {
@@ -520,6 +524,17 @@ pub trait Reader {
         limit: usize,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>>;
 
+    /// The last `limit` entries whose key starts with `prefix`, in key order.
+    fn raw_last(
+        &self,
+        space: Space,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut all = self.raw_scan(space, prefix, usize::MAX)?;
+        Ok(all.split_off(all.len().saturating_sub(limit)))
+    }
+
     fn get(&self, table: &'static Table, key: &[&str]) -> Result<Option<Row>> {
         self.raw_get(table.space, &key_of(table.tag, key))?
             .map(|bytes| Row::decode(table, &bytes))
@@ -598,6 +613,25 @@ pub trait Reader {
             .map_or(Ok(0), |bytes| number(&bytes))
     }
 
+    /// The length of every record of a namespace, in one pass over the
+    /// index. A common word is in thousands of records, and one lookup for
+    /// each of them took seconds.
+    fn doc_lens(&self, namespace_id: &str) -> Result<HashMap<String, i64>> {
+        self.raw_scan(
+            Space::Index,
+            &prefix_of(DOC_LEN, &[namespace_id]),
+            usize::MAX,
+        )?
+        .iter()
+        .map(|(key, value)| {
+            let record_id = parts_of(key)?
+                .pop()
+                .ok_or_else(|| corrupt("storage", "A length key is malformed."))?;
+            Ok((record_id, number(value)?))
+        })
+        .collect()
+    }
+
     fn len_total(&self, namespace_id: &str) -> Result<i64> {
         self.raw_get(Space::Index, &key_of(LEN_TOTAL, &[namespace_id]))?
             .map_or(Ok(0), |bytes| number(&bytes))
@@ -647,15 +681,19 @@ pub trait Reader {
     ) -> Result<Vec<(String, Value)>> {
         // No closing separator: the last part is a prefix.
         let prefix = key_of(CATALOG, &[namespace_id, starts]);
-        self.raw_scan(Space::Index, &prefix, limit)?
-            .iter()
-            .map(|(key, bytes)| {
-                let page = parts_of(key)?
-                    .pop()
-                    .ok_or_else(|| corrupt("storage", "A catalog key is malformed."))?;
-                Ok((page, json::parse(bytes)?))
-            })
-            .collect()
+        catalog_entries(&self.raw_scan(Space::Index, &prefix, limit)?)
+    }
+
+    /// The last `limit` entries of `catalog`, read from its end: a log of
+    /// thousands of pages is asked for its newest few at every prompt.
+    fn catalog_last(
+        &self,
+        namespace_id: &str,
+        starts: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, Value)>> {
+        let prefix = key_of(CATALOG, &[namespace_id, starts]);
+        catalog_entries(&self.raw_last(Space::Index, &prefix, limit)?)
     }
 
     fn catalog_entry(&self, namespace_id: &str, key: &str) -> Result<Option<Value>> {
@@ -680,6 +718,17 @@ pub trait Reader {
         })
         .collect()
     }
+}
+
+fn catalog_entries(raw: &[(Vec<u8>, Vec<u8>)]) -> Result<Vec<(String, Value)>> {
+    raw.iter()
+        .map(|(key, bytes)| {
+            let page = parts_of(key)?
+                .pop()
+                .ok_or_else(|| corrupt("storage", "A catalog key is malformed."))?;
+            Ok((page, json::parse(bytes)?))
+        })
+        .collect()
 }
 
 struct Spaces {
@@ -722,6 +771,22 @@ impl Reader for Snapshot {
             let (key, value) = guard.into_inner().map_err(storage)?;
             out.push((key.to_vec(), value.to_vec()));
         }
+        Ok(out)
+    }
+
+    fn raw_last(
+        &self,
+        space: Space,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut out = Vec::new();
+        let newest = self.view.prefix(self.spaces.of(space), prefix).rev();
+        for guard in newest.take(limit) {
+            let (key, value) = guard.into_inner().map_err(storage)?;
+            out.push((key.to_vec(), value.to_vec()));
+        }
+        out.reverse();
         Ok(out)
     }
 }

@@ -14,6 +14,7 @@ mod failure_codes;
 pub mod guard;
 pub mod json;
 pub mod platform;
+mod section;
 pub mod service;
 mod session;
 pub mod stage;

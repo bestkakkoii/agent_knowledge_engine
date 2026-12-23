@@ -46,8 +46,8 @@ event as JSON, and the engine answers where the agent is:
   `findings`, `handoff` or `plan`, or a data file named `evidence`,
   `receipt`, `report`, `findings` or `audit`. Outside every repository, in a
   build output directory or an agent's or bot's home, any new document is
-  stray but a README-type file, a `.txt` or a `.log` (run results, unless
-  named as knowledge): nobody looking in a project finds
+  stray but a README-type file, a `.log`, or a `.txt` that is not named as
+  knowledge (run results): nobody looking in a project finds
   it there, and no other agent does. The refusal names the command
   that stores the content instead, which is how the agent learns the rule;
   it is short because Grok shows a model 256 characters of a refusal.
@@ -138,6 +138,10 @@ job that fails or panics is dropped alone. The group is then committed as one
 atomic batch with one flush and every job is answered. There are no write
 conflicts and no retries. Readers use snapshots and are never blocked.
 
+The block cache is 128 MB. It must hold the filter and index blocks of every
+table file, which below the top levels are read through it; a cache too small
+for them reads them from disk again for each lookup.
+
 Tables are static layouts over ordered keys (`tag \0 part \0 part`), with rows
 stored as JSON arrays and secondary indexes maintained on write. Derived
 entries per record are rebuilt from rows on restore:
@@ -221,7 +225,7 @@ meaning alone finds the page for 35% of questions and words for 100%.
 
 ## Pages named beside a prompt
 
-The prompt hook names up to four pages beside what the user said: keys and
+The prompt hook names up to two pages beside what the user said: keys and
 titles, one line. Most prompts in real use are not questions. They are
 mail from other agents, task briefs, text the harness puts in, a pasted
 log: long, and about everything a little. A long page holds some word of
@@ -240,8 +244,18 @@ pages become many: it is the sum divided by the number of pages plus eight.
 
 A page is named when this cosine is at least 0.35 and half that of the
 nearest page, or when the prompt holds its key. Linked pages do not follow.
-Without a model the words decide. What this misses, a question in another
+Without a model the words decide. A page another page `supersedes` is not
+named. A page named to five prompts in a row that nobody then reads is left
+out until an agent reads or writes it; the count is per space, in the
+broker's memory. What this misses, a question in another
 language that scores 0.2 to 0.35, the agent finds with `ake recall`.
+
+## Pages named instead of shown
+
+A recall page that holds under a fifth of its question's words and is not
+near it in meaning (under 0.5) goes to the `also` line, and the pages that
+fit get its room. When no page fits better, they are shown and the answer
+opens by saying so (`loose` in JSON). A page a fitting page depends on stays.
 
 ## Tried and dropped
 

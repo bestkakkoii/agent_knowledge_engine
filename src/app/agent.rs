@@ -10,6 +10,7 @@ use crate::domain;
 use crate::embed::{self, Model};
 use crate::error::{Result, invalid, missing};
 use crate::json::{self, Value};
+use crate::section;
 use crate::store::{self, EVIDENCE, NAMESPACES, RECORDS, REVISIONS, Reader, Row, SPACES, WriteTxn};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -29,6 +30,8 @@ const KINDS: &[&str] = &[
     "research",
     "concept",
 ];
+/// Kinds agents wrote that the list does not hold, and the one they meant.
+const KIND_NAMES: &[(&str, &str)] = &[("finding", "fact"), ("lesson", "experience")];
 const RELATIONS: &[&str] = &["depends_on", "contradicts", "supersedes", "related_to"];
 
 /// BM25 term saturation and length normalization.
@@ -51,6 +54,11 @@ const NEAR: f32 = 0.2;
 /// returns one page instead of seven.
 const COVER: f32 = 0.35;
 const COVER_WORDS_ONLY: f32 = 0.15;
+/// A page with less of the question's words than this, and less near in
+/// meaning, is named instead of shown. Over 200 real questions such pages were
+/// 18% of the pages shown and 4% of those opened afterwards.
+const WEAK_WORDS: f32 = 0.2;
+const WEAK_MEANING: f32 = 0.5;
 /// A page this close in meaning, with the middle of the space taken out
 /// of both, is named beside a prompt that did not ask for it. Mail and
 /// briefs that agents really got scored under 0.35 against pages they had
@@ -296,8 +304,8 @@ pub fn remember(
     json::reject_unknown(
         payload,
         &[
-            "space", "key", "title", "kind", "body", "replace", "append", "aliases", "links",
-            "source", "reason", "checked",
+            "space", "key", "title", "kind", "body", "replace", "append", "section", "aliases",
+            "links", "source", "reason", "checked", "status",
         ],
         "remember",
     )?;
@@ -318,24 +326,49 @@ pub fn remember(
     {
         return Err(invalid("remember", "A title is 1 to 200 characters."));
     }
-    // A body is given whole, or as one change to the body the page has:
-    // a passage replaced, or text added at the end.
+    // A body is given whole, or as a change to the body the page has:
+    // passages replaced, one section renewed, or text added at the end.
+    let part = text("section");
+    // What a reader must know before the text: `draft`, `settled: option 1`,
+    // `stale: see <key>`. Kept until it is stated again; empty clears it.
+    let status = text("status").map(|status| status.trim().to_string());
+    if status
+        .as_ref()
+        .is_some_and(|status| status.chars().count() > 120 || status.contains('\n'))
+    {
+        return Err(invalid(
+            "remember",
+            "A status is one line of at most 120 characters.",
+        ));
+    }
     let change = match (text("body"), payload.get("replace"), text("append")) {
-        (Some(body), None, None) => Change::Whole(body.trim().to_string()),
-        (None, Some(Value::Array(pair)), None) => match pair.as_slice() {
-            [Value::String(old), Value::String(new)] if !old.is_empty() => {
-                Change::Replace(old.replace("\r\n", "\n"), new.replace("\r\n", "\n"))
-            }
-            _ => {
+        (Some(body), None, None) => match part {
+            Some(heading) => Change::Section(heading, body.trim().to_string()),
+            None => Change::Whole(body.trim().to_string()),
+        },
+        (None, Some(Value::Array(texts)), None) if part.is_none() => {
+            let pairs = texts
+                .chunks(2)
+                .map(|pair| match pair {
+                    [Value::String(old), Value::String(new)] if !old.is_empty() => {
+                        Some((old.replace("\r\n", "\n"), new.replace("\r\n", "\n")))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|pairs| !pairs.is_empty());
+            let Some(pairs) = pairs else {
                 return Err(invalid(
                     "remember",
                     "replace is [old text, new text], and the old text is not empty.",
                 ));
-            }
-        },
-        (None, None, Some(added)) if !added.trim().is_empty() => {
+            };
+            Change::Replace(pairs)
+        }
+        (None, None, Some(added)) if part.is_none() && !added.trim().is_empty() => {
             Change::Append(added.trim().to_string())
         }
+        (None, None, None) if status.is_some() && part.is_none() => Change::Keep,
         _ => {
             return Err(invalid(
                 "remember",
@@ -351,7 +384,11 @@ pub fn remember(
     // them, with an explicitly empty set clearing the existing values.
     let kind = match payload.get("kind") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_str().unwrap_or_default().to_string()),
+        Some(value) => {
+            let given = value.as_str().unwrap_or_default();
+            let known = KIND_NAMES.iter().find(|(name, _)| *name == given);
+            Some(known.map_or(given, |(_, kind)| kind).to_string())
+        }
     };
     if kind
         .as_ref()
@@ -418,6 +455,7 @@ pub fn remember(
         _ => "Remembered by an agent.".to_string(),
     };
     let caller = Caller::new(service, session, request_id);
+    let (named_space, named_key) = (space.clone(), key.clone());
     let (outcome, unresolved) =
         service
             .store
@@ -472,24 +510,11 @@ pub fn remember(
                     .map(|body| body.replace("\r\n", "\n"));
                 let body = match (change, had) {
                     (Change::Whole(body), _) => body,
-                    (Change::Replace(old, new), Some(had)) => match had.matches(&old).count() {
-                        1 => had.replacen(&old, &new, 1).trim().to_string(),
-                        0 => {
-                            return Err(invalid(
-                                "remember",
-                                format!("{key} does not hold the text to replace."),
-                            ));
-                        }
-                        count => {
-                            return Err(invalid(
-                                "remember",
-                                format!(
-                                    "{key} holds the text to replace {count} times; give more \
-                                     of it, so it is found once."
-                                ),
-                            ));
-                        }
-                    },
+                    (Change::Replace(pairs), Some(had)) => replaced(&key, had, &pairs)?,
+                    (Change::Section(heading, new), Some(had)) => {
+                        renewed(&key, &had, &heading, &new)?
+                    }
+                    (Change::Keep, Some(had)) => had,
                     (Change::Append(added), Some(had)) => format!("{}\n\n{added}", had.trim_end()),
                     (_, None) => {
                         return Err(invalid(
@@ -521,6 +546,12 @@ pub fn remember(
                     (None, Some(document)) => source_of(&*txn, &namespace_id, document)?,
                     (None, None) => None,
                 };
+                let status = status.unwrap_or_else(|| {
+                    field("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                });
                 let mut classification =
                     namespace_row(&*txn, &namespace_id)?.text("default_classification")?;
                 let (record_id, number, parent) = match (&existing, &previous) {
@@ -530,6 +561,8 @@ pub fn remember(
                                 == Some(title.as_str())
                             && document.get("body").and_then(Value::as_str) == Some(body.as_str())
                             && document.get("kind").and_then(Value::as_str) == Some(kind.as_str())
+                            && document.get("status").and_then(Value::as_str).unwrap_or("")
+                                == status
                             && aliases_of(document) == aliases
                             && edge_pairs(document) == edges
                             && source_of(&*txn, &namespace_id, document)? == source
@@ -583,7 +616,7 @@ pub fn remember(
                     ("created_at", Value::from(now.as_str())),
                     ("encoding", Value::from("utf8")),
                 ]);
-                let revision = Value::object([
+                let mut revision = Value::object([
                     ("schema_version", Value::from(1)),
                     ("object_type", Value::from("revision")),
                     ("namespace_id", Value::from(namespace_id.as_str())),
@@ -650,6 +683,9 @@ pub fn remember(
                         ),
                     ),
                 ]);
+                if let (false, Value::Object(fields)) = (status.is_empty(), &mut revision) {
+                    fields.push(("status".to_string(), Value::from(status)));
+                }
                 commit(
                     txn,
                     &caller,
@@ -668,6 +704,10 @@ pub fn remember(
                     unresolved,
                 ))
             })?;
+    // A page that changed is worth naming again.
+    if let Ok(mut hinted) = service.hinted.lock() {
+        hinted.used(&named_space, &named_key);
+    }
     Ok(match outcome {
         Value::Object(mut fields) if !unresolved.is_empty() => {
             fields.push((
@@ -683,10 +723,70 @@ pub fn remember(
 /// How a write states the body of a page.
 enum Change {
     Whole(String),
-    /// A passage of the body the page has, found once, and its new text.
-    Replace(String, String),
+    /// Passages of the body the page has, each found once, and their new
+    /// text, applied in order and all or none.
+    Replace(Vec<(String, String)>),
+    /// The heading of a section and the text that replaces what is under it.
+    Section(String, String),
     /// Text added at the end of the body the page has.
     Append(String),
+    /// The body as it is, for a write that only states the status.
+    Keep,
+}
+
+fn replaced(key: &str, had: String, pairs: &[(String, String)]) -> Result<String> {
+    let mut body = had;
+    for (number, (old, new)) in pairs.iter().enumerate() {
+        // Which of several pairs failed; nothing to say about a single one.
+        let which = if pairs.len() > 1 {
+            format!(
+                " (pair {} of {}; nothing was written)",
+                number + 1,
+                pairs.len()
+            )
+        } else {
+            String::new()
+        };
+        body = match body.matches(old.as_str()).count() {
+            1 => body.replacen(old.as_str(), new, 1),
+            0 => {
+                return Err(invalid(
+                    "remember",
+                    format!("{key} does not hold the text to replace.{which}"),
+                ));
+            }
+            count => {
+                return Err(invalid(
+                    "remember",
+                    format!(
+                        "{key} holds the text to replace {count} times; give more of it, so it \
+                         is found once.{which}"
+                    ),
+                ));
+            }
+        };
+    }
+    Ok(body.trim().to_string())
+}
+
+/// `had` with the text under one heading replaced. The heading stays, so a
+/// new text that repeats it as its first line says it once.
+fn renewed(key: &str, had: &str, heading: &str, new: &str) -> Result<String> {
+    let section = section::find(key, had, heading)?;
+    let line = had[section.whole.start..section.text].trim_end();
+    let new = match new.split_once('\n') {
+        Some((first, rest)) if first.trim() == line => rest,
+        None if new.trim() == line => "",
+        _ => new,
+    };
+    let after = &had[section.whole.end..];
+    Ok(format!(
+        "{}{line}\n{}\n\n{after}",
+        &had[..section.whole.start],
+        new.trim(),
+    )
+    .trim()
+    .to_string())
 }
 
 fn check_body(body: &str) -> Result<()> {
@@ -869,6 +969,9 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
         ("via", Value::Null),
         ("links", Value::Array(links_of(view, namespace_id, page)?)),
     ]);
+    if let (false, Value::Object(fields)) = (page.field("status").is_empty(), &mut card) {
+        fields.push(("status".to_string(), Value::from(page.field("status"))));
+    }
     if let (Some((at, method)), Value::Object(fields)) = (checked_of(&page.document), &mut card) {
         fields.push((
             "checked".to_string(),
@@ -945,7 +1048,11 @@ fn earlier_revision(
 /// Full pages by key, and the last pages in key order under a prefix: a
 /// log whose keys end in the time is read from its newest end.
 pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
-    json::reject_unknown(payload, &["space", "keys", "under", "last"], "get")?;
+    json::reject_unknown(
+        payload,
+        &["space", "keys", "under", "last", "section", "outline"],
+        "get",
+    )?;
     let space = space_of(payload)?;
     let keys = text_list(payload, "keys", "get")?;
     let under = payload.get("under").and_then(Value::as_str);
@@ -953,6 +1060,8 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
         return Err(invalid("get", "Give 1 to 32 page keys."));
     }
     let last = count_field(payload, "last", 10, 1, 32)?;
+    let part = payload.get("section").and_then(Value::as_str);
+    let outline = payload.get("outline").and_then(Value::as_bool) == Some(true);
     let view = service.store.snapshot();
     let mut pages = Vec::new();
     let mut absent = Vec::new();
@@ -970,8 +1079,16 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
             let Some(page) = found else {
                 return Ok(None);
             };
-            let body = page.field("body").to_string();
-            let mut shown = card(&view, &namespace_id, &page, body)?;
+            let body = page.field("body");
+            let text = match part {
+                Some(wanted) => {
+                    let found = section::find(&page.key, body, wanted)?;
+                    body[found.whole].trim_end().to_string()
+                }
+                None if outline => outline_of(body),
+                None => body.to_string(),
+            };
+            let mut shown = card(&view, &namespace_id, &page, text)?;
             let source = source_of(&view, &namespace_id, &page.document)?;
             if let Value::Object(fields) = &mut shown {
                 fields.push((
@@ -998,13 +1115,18 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
             }
         }
         if let Some(under) = under {
-            let mut entries = view.catalog(&namespace_id, under, usize::MAX)?;
-            for (_, entry) in entries.split_off(entries.len().saturating_sub(last)) {
+            for (_, entry) in view.catalog_last(&namespace_id, under, last)? {
                 pages.extend(whole(Some(entry), None)?);
             }
         }
     } else {
         absent = keys.iter().map(|key| Value::from(key.as_str())).collect();
+    }
+    if let Ok(mut hinted) = service.hinted.lock() {
+        for page in &pages {
+            let key = page.get("key").and_then(Value::as_str).unwrap_or("");
+            hinted.used(&space, revision_suffix(key).0);
+        }
     }
     Ok(Value::object([
         ("object_type", Value::from("pages")),
@@ -1012,6 +1134,22 @@ pub fn page_get(service: &Service, session: &Session, payload: &Value) -> Result
         ("pages", Value::Array(pages)),
         ("missing", Value::Array(absent)),
     ]))
+}
+
+/// The headings of a body, each with the size of its section.
+fn outline_of(body: &str) -> String {
+    section::sections(body)
+        .iter()
+        .map(|section| {
+            format!(
+                "{} {} (~{} tokens)",
+                "#".repeat(section.level),
+                section.heading,
+                estimate_tokens(&body[section.whole.clone()])
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn segment_end(rest: &str) -> Option<usize> {
@@ -1165,17 +1303,30 @@ struct Loaded<'a> {
     avoid: &'a [String],
     /// Keys left out because the asker has seen them.
     seen: &'a HashSet<String>,
+    /// Leave out a page that another page replaced. For a page named
+    /// unasked: a recall brings the newer page along instead.
+    current: bool,
     pages: HashMap<String, Option<Page>>,
 }
 
 impl Loaded<'_> {
     fn fetch(&mut self, record_id: &str) -> Result<bool> {
         if !self.pages.contains_key(record_id) {
-            let page = load_page(self.view, self.namespace_id, record_id)?.filter(|page| {
+            let mut page = load_page(self.view, self.namespace_id, record_id)?.filter(|page| {
                 page.key.starts_with(self.scope)
                     && !self.seen.contains(&page.key)
                     && !of_projects(&page.key, self.avoid)
             });
+            if self.current
+                && page.is_some()
+                && self
+                    .view
+                    .edges_in(self.namespace_id, record_id)?
+                    .iter()
+                    .any(|(relation, _)| relation == "supersedes")
+            {
+                page = None;
+            }
             self.pages.insert(record_id.to_string(), page);
         }
         Ok(self.page(record_id).is_some())
@@ -1384,7 +1535,7 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         .iter()
         .map(|name| project_name(name))
         .collect::<Vec<_>>();
-    let seen = session_id
+    let mut seen = session_id
         .map(|id| service.hinted.lock().map(|hinted| hinted.shown(id)))
         .transpose()
         .map_err(|_| invalid("recall", "The hint memory is unavailable."))?
@@ -1403,13 +1554,23 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         Some("hint") => (false, true),
         Some(_) => return Err(invalid("recall", "strategy is auto, topk or hint.")),
     };
+    if hint {
+        seen.extend(
+            service
+                .hinted
+                .lock()
+                .map_err(|_| invalid("recall", "The hint memory is unavailable."))?
+                .ignored(&space),
+        );
+    }
     let view = service.store.snapshot();
-    let result = |hits: Vec<Value>, more: Vec<Value>, used: usize| {
+    let result = |hits: Vec<Value>, more: Vec<Value>, used: usize, loose: bool| {
         Value::object([
             ("object_type", Value::from("recall_result")),
             ("space", Value::from(space.as_str())),
             ("hits", Value::Array(hits)),
             ("more", Value::Array(more)),
+            ("loose", Value::Bool(loose)),
             (
                 "used_tokens",
                 Value::from(i64::try_from(used).unwrap_or(i64::MAX)),
@@ -1421,7 +1582,7 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         ])
     };
     let Some(namespace_id) = namespace_of(&view, &space)? else {
-        return Ok(result(Vec::new(), Vec::new(), 0));
+        return Ok(result(Vec::new(), Vec::new(), 0, false));
     };
     authorize(&view, session, &namespace_id, "read")?;
     // Identifiers are searched by their words, even with a model.
@@ -1437,13 +1598,21 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     let namespace = namespace_row(&view, &namespace_id)?;
     let pages = namespace.integer("active_records")?.max(1) as f32;
     let average = (view.len_total(&namespace_id)? as f32 / pages).max(1.0);
-    let mut lengths: HashMap<String, f32> = HashMap::new();
+    let lengths = if meaning_hint {
+        HashMap::new()
+    } else {
+        view.doc_lens(&namespace_id)?
+    };
     let cover = if service.model.is_some() && !plain {
         COVER
     } else {
         COVER_WORDS_ONLY
     };
     let mut facets = Vec::new();
+    // How well each page fits its best question: the share of the words it
+    // holds, and its nearness in meaning.
+    let mut held: HashMap<String, f32> = HashMap::new();
+    let mut near: HashMap<String, f32> = HashMap::new();
     for query in &queries {
         let terms = query_terms(&view, &namespace_id, query, pages)?;
         // Semantic hints only use these words for excerpts. Their lexical
@@ -1457,15 +1626,10 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         for term in &terms {
             for (record_id, tf) in view.postings(&namespace_id, &term.text)? {
                 *covered.entry(record_id.clone()).or_insert(0.0) += term.weight;
-                let length = match lengths.get(&record_id) {
-                    Some(length) => *length,
-                    None => {
-                        let stored = view.doc_len(&namespace_id, &record_id)? as f32;
-                        let length = if stored > 0.0 { stored } else { average };
-                        lengths.insert(record_id.clone(), length);
-                        length
-                    }
-                };
+                let length = lengths
+                    .get(&record_id)
+                    .filter(|length| **length > 0)
+                    .map_or(average, |length| *length as f32);
                 let tf = tf as f32;
                 *scores.entry(record_id).or_insert(0.0) +=
                     term.weight * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * length / average));
@@ -1474,6 +1638,10 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         // A page that holds too little of the question is not an answer to
         // it, however often it repeats the part it holds.
         scores.retain(|record_id, _| covered.get(record_id).is_some_and(|share| *share >= cover));
+        for (record_id, share) in covered {
+            let best = held.entry(record_id).or_insert(0.0);
+            *best = best.max(share);
+        }
         facets.push(Facet::new(terms, scores.into_iter().collect(), CUTOFF, 0.0));
     }
     // Every query's terms, for choosing which paragraphs of a page to show.
@@ -1544,7 +1712,12 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
         // Meaning goes first: with few pages allowed, it is the ranking
         // that more often holds the page a question is about.
-        facets = by_meaning.chain(facets).collect();
+        let by_meaning = by_meaning.collect::<Vec<_>>();
+        for (record_id, score) in by_meaning.iter().flat_map(|facet| &facet.ranked) {
+            let best = near.entry(record_id.clone()).or_insert(0.0);
+            *best = best.max(*score);
+        }
+        facets = by_meaning.into_iter().chain(facets).collect();
     }
 
     let mut loaded = Loaded {
@@ -1553,6 +1726,7 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         scope,
         avoid: &avoid,
         seen: &seen,
+        current: hint,
         pages: HashMap::new(),
     };
 
@@ -1643,11 +1817,39 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
     let mut hits = Vec::new();
     let mut more = Vec::new();
     let brief = |page: &Page| {
-        Value::object([
+        let mut brief = Value::object([
             ("key", Value::from(page.key.as_str())),
             ("title", Value::from(page.field("title"))),
-        ])
+        ]);
+        if let (false, Value::Object(fields)) = (page.field("status").is_empty(), &mut brief) {
+            fields.push(("status".to_string(), Value::from(page.field("status"))));
+        }
+        brief
     };
+    // A page that barely fits is named, not shown, and the pages that fit
+    // get its room. When none fits better, all are shown and the answer
+    // says so.
+    let weak = |record_id: &String| {
+        held.get(record_id).is_none_or(|share| *share < WEAK_WORDS)
+            && near
+                .get(record_id)
+                .is_none_or(|score| *score < WEAK_MEANING)
+    };
+    let fits = |(record_id, parent): &(String, Option<String>)| {
+        !weak(parent.as_ref().unwrap_or(record_id))
+    };
+    let loose = !hint && !selected.is_empty() && !selected.iter().any(fits);
+    if !hint && !loose {
+        let (kept, named): (Vec<_>, Vec<_>) = selected.into_iter().partition(fits);
+        selected = kept;
+        more.extend(
+            named
+                .iter()
+                .filter_map(|(record_id, _)| loaded.page(record_id))
+                .map(brief),
+        );
+        more.reverse();
+    }
     let mut packed = selected
         .iter()
         .filter_map(|(record_id, parent)| {
@@ -1702,6 +1904,8 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         {
             links.retain(|link| {
                 link.get("direction").and_then(Value::as_str) != Some("in")
+                    // The title line of a replaced page says what replaced it.
+                    || link.get("relation").and_then(Value::as_str) == Some("supersedes")
                     || !link
                         .get("key")
                         .and_then(Value::as_str)
@@ -1739,19 +1943,27 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             .filter_map(|record_id| loaded.page(record_id))
             .map(brief),
     );
-    if let Some(id) = session_id {
+    if hint || session_id.is_some() {
         let named = hits
             .iter()
             .chain(&more)
             .take(max_pages)
-            .filter_map(|page| page.get("key").and_then(Value::as_str).map(str::to_string));
-        service
+            .filter_map(|page| page.get("key").and_then(Value::as_str).map(str::to_string))
+            .collect::<Vec<_>>();
+        let mut hinted = service
             .hinted
             .lock()
-            .map_err(|_| invalid("recall", "The hint memory is unavailable."))?
-            .add(id, named);
+            .map_err(|_| invalid("recall", "The hint memory is unavailable."))?;
+        if hint {
+            for key in &named {
+                hinted.named(&space, key);
+            }
+        }
+        if let Some(id) = session_id {
+            hinted.add(id, named);
+        }
     }
-    Ok(result(hits, more, used))
+    Ok(result(hits, more, used, loose))
 }
 
 /// The paths of this host that shown text names and that are gone: a page

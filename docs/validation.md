@@ -153,7 +153,39 @@ The tasks were written by the developer of the engine from the documents'
 descriptions, which favours a ranking by names; agents asking in their own
 words have not been measured.
 
+These rows predate the rule that names a weak page instead of showing it;
+its effect is measured on real questions, next.
+
+### A store grown to 30,000 pages, and pages that barely fit
+
+A file copy of the development host's store (723 shared pages, 29,371 work
+pages, 960 MB), release builds, whole command, median of up to 7:
+
+| Call | 678664d | with a 128 MB cache and one length scan |
+| --- | --- | --- |
+| recall, shared space | 2,963 ms | 241 ms |
+| recall, work space | 44,291 ms | 437 ms |
+| get | 177 ms | 62 ms |
+| index | 99 ms | 51 ms |
+
+One recall in the work space read 40 GB in 23,213 reads before. The store
+restored from a backup, whose tables are newly written, was fast with either
+build: time a build on a file copy, not on a restored store. The broker holds
+about 430 MB with both.
+
+200 recalls agents made on this host, repeated on the copy: 1,735 pages shown,
+246 of them opened later in the same session. The 314 that held under a fifth
+of the question's words and scored under 0.5 by meaning were opened 10 times.
+Named instead of shown, over 60 other questions: median answer 8,480 to 7,425
+characters, pages shown 530 to 476, opened pages among them 83 and 84.
+
 ### Pages named beside the prompts agents really got
+
+Eight days of use, later (1,506 prompts, 3,493 pages named), 8% of the pages
+named were opened: 14% in first place, 6% in second, 1% after. Pages already
+named to five prompts and never read were opened 1 to 5% of the time. Hence two pages at
+most, and silence for a page five prompts left unread.
+
 
 The prompt hook names pages beside a prompt. Measured on the 61 prompts the
 hooks kept on this host in one day, in 12 places, against the 60 pages the
@@ -285,7 +317,7 @@ as it stands, and the row above is the run after that change.
 | What | Why |
 | --- | --- |
 | Behaviour on power loss | No pulled-plug rig on the development host. The journal is flushed on every group. |
-| A store of 100,000 pages or more, where the vector comparison is the first thing expected to slow down | The stores in use hold about 1,500 pages. |
+| A store of 100,000 pages or more, where the vector comparison is the first thing expected to slow down | The largest space in use holds about 29,000 pages. |
 | The Unix socket transport | Linux is not verified for now; only the Windows named pipe is exercised. |
 | Whether an agent acts on the one-line page hint; how often the stray-document rule refuses a file a project needs and an agent then uses `ake allow` correctly; the comparison above over many runs and tasks, with the agent choosing what to remember | Each needs many paid runs of real agents; the single runs above are what is known. |
 
@@ -306,7 +338,7 @@ Measured by the merge expert with `ake hook` write events on 1dfa9d8,
 | New file | Result | Decision, and what the owner does |
 | --- | --- | --- |
 | `<output dir>\<project>\merge_ready_development\package_new.md` | refused, never allowable | Intended. Merge bodies go by `--body-file -` or the session temp dir; the merge-expert skill says so. |
-| `<output dir>\<study>\results\raw\run_new.txt` | let through | `.txt` and `.log` outside a repository are taken for run results (1,727 such files there); a `.txt` named as knowledge (`findings.txt`) is still refused and never allowable. |
+| `<output dir>\<study>\results\raw\run_new.txt` | let through | `.log`, and `.txt` outside a repository, are taken for run results (1,727 such files there); a `.txt` named as knowledge (`findings.txt`) is still refused and never allowable. |
 | `<host governance dir>\new_policy.md` | refused, allowable | Host policy is written rarely and by its owner, who allows the directory once (`ake allow <host governance dir> --reason ...`); the record says who did. |
 | `<bot home>\items_new.md` | refused, allowable | Intended. A bot keeps knowledge as pages; only its `MEMORY.md` and memory topic files belong in its home, and those are mirrored into the store. |
 | a `.log` in `<output dir>`; a body file in a session scratchpad; a file under `<installed skills dir>`; `<archive dir>\...\README_new.txt`; a bot's `memory\new_fact.md`; `docs\new-design.md` in a repository | let through | Outputs, scratch, installed skills, archives, bot memory and project documents. |
@@ -321,8 +353,8 @@ fixed and leaves this table.
 | --- | --- | --- |
 | `schema migrate` accepts only version 1 to 1 and changes nothing. | Only schema version 1 exists; the migration is written with version 2. | `src/app/work.rs` `schema_migrate` |
 | `query` never returns a continuation cursor. | No caller pages through it; agents use `recall`, `get` and `index`, which take a budget. | `src/app/work.rs` `query` |
-| A question the store cannot answer still gets a page that shares enough of it (1.4 pages, 937 tokens at a 1500-token budget, above). | Telling a near match from an answer takes a judgment recall does not make. The prompt hook, which runs unasked, uses the stricter rule and names titles only. | `src/app/agent.rs` `recall` |
-| The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | Linear in pages; at the 1,500 pages in use a whole command takes 33 to 42 ms. | `src/app/agent.rs` `recall` |
+| A question the store cannot answer still gets a page that shares enough of it (1.4 pages, 937 tokens at a 1500-token budget, above). | Telling a near match from an answer takes a judgment recall does not make; it only says when no page fits closely. The prompt hook, which runs unasked, uses the stricter rule and names titles only. | `src/app/agent.rs` `recall` |
+| The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | Linear in pages; at 29,000 pages a whole command takes 0.44 s. | `src/app/agent.rs` `recall` |
 | A question in another language than its page scores 0.2 to 0.35 by meaning and is given no hint. | A limit of the static model; recall asked for on purpose still finds such pages by their aliases. | `src/session.rs` `prompted` |
 | Each prompt is a page in the `work` space, kept until `maintain run` with `expire_days` removes the work pages left alone that long; nothing runs it unless the deployment schedules it. Allowances are kept whatever their age, and space `main` is never expired. A page still changing keeps every revision: a state or summary revised daily grows by that much. Text an orchestrator injects as a prompt, other than Orca mail and the harness notices, is kept as what the user said. | Schedule `maintain run` with `expire_days` on the work namespace, for example daily with 30. Work pages lie outside the space recall searches and are read by key prefix, so their number costs no recall time. A run removes at most 2,000 pages and says `more` when another run has work. | `src/session.rs` `prompted`; `src/app/agent.rs` `commit` |
 | A page chosen by meaning is excerpted by the question's words, which it may not contain. | Its key and title are shown, and `ake get` gives the whole page. | `src/app/agent.rs` `excerpt` |

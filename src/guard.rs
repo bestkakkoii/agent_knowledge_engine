@@ -6,7 +6,8 @@ use crate::crypto;
 use std::path::{Component, Path, PathBuf};
 
 /// Extensions of files written to be read.
-const PROSE: &[&str] = &["md", "markdown", "mdx", "txt", "rst", "adoc", "org", "log"];
+/// A `.log` is what a program writes, whatever its name.
+const PROSE: &[&str] = &["md", "markdown", "mdx", "txt", "rst", "adoc", "org"];
 /// Extensions that hold a by-product only under some of the names below.
 const DATA: &[&str] = &["json", "jsonl", "yaml", "yml", "csv", "html"];
 /// Names of what work leaves behind, as opposed to what a project ships.
@@ -109,7 +110,7 @@ pub fn stray(path: &Path) -> Option<&'static str> {
 /// Whether a new document lies outside every repository, whatever its name:
 /// a document there, such as one in a build output directory or an agent's
 /// home, is found by no one who looks in a project and by no other agent.
-/// A `.log` or `.txt` file there is taken for what a program writes (results
+/// A `.txt` file there is taken for what a program writes (results
 /// of a run), and a project's conventional files may come before its
 /// repository.
 pub fn outside(path: &Path) -> bool {
@@ -117,9 +118,8 @@ pub fn outside(path: &Path) -> bool {
 }
 
 fn outside_of(path: &Path, repository: impl Fn(&Path) -> bool) -> bool {
-    let document = extension_of(path).is_some_and(|extension| {
-        PROSE.contains(&extension.as_str()) && !matches!(extension.as_str(), "log" | "txt")
-    });
+    let document = extension_of(path)
+        .is_some_and(|extension| PROSE.contains(&extension.as_str()) && extension != "txt");
     let conventional = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -497,6 +497,7 @@ mod tests {
         assert!(knowledge(Path::new("/ake-guard-none/output/findings.txt")));
         assert!(!knowledge(Path::new("/ake-guard-none/output/report.json")));
         assert!(!knowledge(Path::new("/ake-guard-none/output/result.txt")));
+        assert!(!knowledge(Path::new("/ake-guard-none/output/audit.log")));
         assert!(!beyond_of(
             Path::new("/work/project/findings.txt"),
             repository
