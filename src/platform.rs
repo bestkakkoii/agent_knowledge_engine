@@ -598,9 +598,7 @@ pub mod pipe {
                 fs::set_permissions(parent, permissions)?;
             }
             let _ = fs::remove_file(path);
-            let listener = Self {
-                listener: UnixListener::bind(path)?,
-            };
+            let listener = UnixListener::bind(path)?;
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = fs::metadata(path)?.permissions();
             permissions.set_mode(0o600);
@@ -682,7 +680,9 @@ pub mod pipe {
                 fs::set_permissions(parent, permissions)?;
             }
             let _ = fs::remove_file(path);
-            let listener = UnixListener::bind(path)?;
+            let listener = Self {
+                listener: UnixListener::bind(path)?,
+            };
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = fs::metadata(path)?.permissions();
             permissions.set_mode(0o600);
