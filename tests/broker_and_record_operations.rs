@@ -1,5 +1,5 @@
 //! Integration tests for the authenticated local broker.
-//! Unix sockets are not executed by this file.
+//! Uses named pipes on Windows and Unix domain sockets on Linux.
 
 use ake::hashes_and_random_ids::{self, hex_encode, sha256};
 use ake::json::{self, Value};

@@ -301,7 +301,7 @@ pub mod pipe {
         }
     }
 
-    fn finish_io(
+    fn finish_io_or_cancel_and_wait_for_buffer_release(
         file: RawHandle,
         operation: *mut Overlapped,
         milliseconds: u32,
@@ -313,6 +313,7 @@ pub mod pipe {
             return Ok(count as usize);
         }
         let error = io::Error::last_os_error();
+        // SAFETY: cancellation can race completion. Wait until the kernel releases the operation and its buffer before either leaves scope.
         unsafe {
             CancelIoEx(file, operation);
             GetOverlappedResult(file, operation, &mut count, 1);
@@ -391,7 +392,9 @@ pub mod pipe {
                 match error.raw_os_error() {
                     Some(ERROR_PIPE_CONNECTED) => {}
                     Some(ERROR_IO_PENDING) => {
-                        finish_io(handle, operation, INFINITE)?;
+                        finish_io_or_cancel_and_wait_for_buffer_release(
+                            handle, operation, INFINITE,
+                        )?;
                     }
                     _ => return Err(error),
                 }
@@ -449,7 +452,7 @@ pub mod pipe {
                 return Err(error);
             }
         }
-        finish_io(file, operation, wait_ms)
+        finish_io_or_cancel_and_wait_for_buffer_release(file, operation, wait_ms)
     }
 
     fn wait_millis(duration: Duration) -> u32 {
@@ -1192,7 +1195,7 @@ pub fn utc_offset_seconds() -> i64 {
     const TICKS: i64 = 10_000_000;
     let (mut now, mut there) = (0_u64, 0_u64);
     let (mut utc, mut local) = ([0_u16; 8], [0_u16; 8]);
-    // SAFETY: each pointer is to a local of the size the call documents:
+    // SAFETY: FILETIME has two 32-bit fields and SYSTEMTIME has eight 16-bit fields. The pointers refer to those layouts, and a null zone selects the current time zone.
     let known = unsafe {
         GetSystemTimeAsFileTime(&mut now);
         now -= now % TICKS.unsigned_abs();

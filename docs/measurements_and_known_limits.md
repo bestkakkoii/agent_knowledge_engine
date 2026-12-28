@@ -310,7 +310,7 @@ as it stands, and the row above is the run after that change.
 | --- | --- |
 | Behaviour on power loss | No pulled-plug rig on the development host. The journal is flushed on every group. |
 | A store of 100,000 pages or more, where the vector comparison is the first thing expected to slow down | The largest space in use holds about 29,000 pages. |
-| The Unix socket transport | Linux is not verified for now; only the Windows named pipe is exercised. |
+| Unix socket throughput and latency | Linux CI exercises authentication, frame timeouts, broker restart and credential recovery over Unix sockets. The performance measurements above use Windows named pipes. |
 | Whether an agent acts on the one-line page hint; how often the stray-document rule refuses a file a project needs and an agent then uses `ake allow` correctly; the comparison above over many runs and tasks, with the agent choosing what to remember | Each needs many paid runs of real agents; the single runs above are what is known. |
 
 When a harness or model changes, run a fresh session with the active profile

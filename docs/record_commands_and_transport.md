@@ -109,10 +109,11 @@ stack trace, credential or secret. The detail text is the one line an agent can 
 
 Windows uses a local-only named pipe restricted to the intended OS identity and
 explicit credentials; reject remote pipe clients. Unix-like systems use a Unix
-domain socket in an owner-controlled directory with restricted permissions and
-peer-credential checks. The Unix implementation is present in source. The
-[repository workflow](../.github/workflows/ci.yml) runs the Rust build and engine
-tests on Windows only. Paths are explicit. Do not expose an unauthenticated TCP
+domain socket in an owner-controlled directory with restricted permissions.
+The broker authenticates the caller's credential over either transport.
+The [repository workflow](../.github/workflows/ci.yml) exercises authentication,
+request framing and timeouts, broker stop and restart, and credential recovery
+on Windows and Linux. Paths are explicit. Do not expose an unauthenticated TCP
 fallback when a pipe is unavailable.
 
 Each frame is an unsigned 32-bit big-endian length followed by that many UTF-8

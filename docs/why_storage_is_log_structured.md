@@ -61,5 +61,5 @@ build takes under a minute instead of about thirteen.
 One process owns the store directory. Every other process goes through the
 broker. PostgreSQL was not measured and is not needed for one host; it remains
 the candidate if the store must be shared across machines. Power-loss
-behaviour, a 100k-record run, idle memory and the Unix transport are not yet
-measured.
+behaviour, a 100k-record run, idle memory and Unix socket performance remain
+unmeasured. Linux CI exercises the Unix socket transport in integration tests.

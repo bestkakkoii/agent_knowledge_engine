@@ -31,6 +31,15 @@ RUST_TOKEN = re.compile(
     re.DOTALL,
 )
 BLOCK_MARK = re.compile(r"/\*|\*/")
+TOML_TOKEN = re.compile(
+    r'""".*?(?<!\\)(?:\\\\)*"""{1,3}|\'\'\'.*?\'\'\'{1,3}'
+    r'|"(?:\\.|[^"\\])*"|\'[^\'\n]*\'|(?P<comment>\#[^\n]*)',
+    re.DOTALL,
+)
+YAML_TOKEN = re.compile(
+    r"""(?<![\w])"(?:\\.|[^"\\])*"|(?<![\w])'(?:''|[^'])*'|(?P<comment>(?<!\S)\#.*)"""
+)
+YAML_BLOCK = re.compile(r"(?:^|:\s+|-\s+)[>|]([1-9]?[+-]?|[+-][1-9])\s*$")
 FILES_IN_TEXT = re.compile(
     r"(?<![\w./:@-])[\w.-]+(?:/[\w.-]+)*\.(?:md|py|rs|json|toml|yml|yaml|txt|lock|in)\b"
 )
@@ -85,9 +94,34 @@ def rust_findings(name: str, text: str) -> list[str]:
         for (token, line), (separator, _), (dependency, _) in zip(
             tokens, tokens[1:], tokens[2:], strict=False
         ):
-            if token == "crate" and separator == "::" and dependency not in STORAGE_DEPENDENCIES:
+            if (
+                token in {"crate", "super"}
+                and separator == "::"
+                and dependency not in STORAGE_DEPENDENCIES
+                and (token, dependency) != ("super", "*")
+            ):
                 findings.append(f"{name}:{line}: wrong_import_direction: {dependency}")
     return findings
+
+
+def yaml_comments(text: str) -> list[int]:
+    comments: list[int] = []
+    block_indent = 0
+    for line_number, line in enumerate(text.splitlines(), 1):
+        content = line.lstrip()
+        indent = len(line) - len(content)
+        if block_indent and (not content or indent >= block_indent):
+            continue
+        block_indent = 0
+        tokens = list(YAML_TOKEN.finditer(line))
+        comment = next((token for token in tokens if token.lastgroup == "comment"), None)
+        if comment is not None:
+            comments.append(line_number)
+        header = line if comment is None else line[: comment.start()]
+        if block := YAML_BLOCK.search(header):
+            indicators = block[1].strip("+-")
+            block_indent = indent + (int(indicators) if indicators else 1)
+    return comments
 
 
 def source_findings(name: str, text: str) -> list[str]:
@@ -100,11 +134,13 @@ def source_findings(name: str, text: str) -> list[str]:
             for token in tokenize.generate_tokens(io.StringIO(text).readline)
             if token.type == tokenize.COMMENT and (name, token.string) not in PYTHON_DIRECTIVES
         ]
-    if suffix in {".yml", ".yaml", ".toml"}:
+    if suffix in {".yml", ".yaml"}:
+        return [f"{name}:{line}: ordinary_comment" for line in yaml_comments(text)]
+    if suffix == ".toml":
         return [
-            f"{name}:{line}: ordinary_comment"
-            for line, value in enumerate(text.splitlines(), 1)
-            if value.lstrip().startswith("#")
+            f"{name}:{text.count(chr(10), 0, token.start()) + 1}: ordinary_comment"
+            for token in TOML_TOKEN.finditer(text)
+            if token.lastgroup == "comment"
         ]
     return []
 

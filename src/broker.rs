@@ -98,7 +98,12 @@ fn authenticated_broker(config: &Config) -> Result<bool> {
     };
     let mut client = match pipe::connect(&config.endpoint) {
         Ok(client) => client,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || (cfg!(unix) && error.kind() == std::io::ErrorKind::ConnectionRefused) =>
+        {
+            return Ok(false);
+        }
         Err(error) => {
             return Err(conflict(
                 "broker",
