@@ -28,7 +28,7 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
         (Code::InvalidInput, "config", "--read-only needs the configuration beside ake.") => {
             "ake.config.installed_config_required"
         }
-        (Code::InvalidInput, "cli", "Give --body or --file, not both.") => {
+        (Code::InvalidInput, "cli", "Give --body or --body-file, not both.") => {
             "ake.cli.give_body_file_not_both"
         }
         (Code::InvalidInput, "remember", "A status is one line of at most 120 characters.") => {
@@ -854,7 +854,7 @@ fn dynamic(_stage: &str, message: &str) -> Option<&'static str> {
     if message.contains(" takes a whole number.") {
         return Some("ake.cli.not_integer");
     }
-    if message.contains("--file could not be read:") {
+    if message.contains("--body-file could not be read:") {
         return Some("ake.cli.file_unreadable");
     }
     if message.contains(" is outside the allowed range.") {
@@ -1064,7 +1064,7 @@ pub static ALL: &[Registered] = &[
     Registered {
         code: "ake.cli.give_body_file_not_both",
         exit: 2,
-        meaning: "Give --body or --file, not both.",
+        meaning: "Give --body or --body-file, not both.",
     },
     Registered {
         code: "ake.cli.give_exactly_one_page_key",
@@ -2379,7 +2379,7 @@ pub static ALL: &[Registered] = &[
     Registered {
         code: "ake.cli.file_unreadable",
         exit: 2,
-        meaning: "The --file path could not be read.",
+        meaning: "The --body-file path could not be read.",
     },
     Registered {
         code: "ake.config.out_of_range",

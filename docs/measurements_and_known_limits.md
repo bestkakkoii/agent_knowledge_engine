@@ -62,7 +62,7 @@ evidence a kept page's older revision cites kept, an allowance kept whatever
 its age, space `main` refused, a second run finding nothing, and the space
 exported and imported into an empty namespace afterwards, with its revisions
 listed in either order; each reply a page of its own, the newest shown; a
-page written with `--checked` showing when and how, a revision without it
+page written with `--verification` showing when and how, a revision without it
 unchecked, and the same text checked again, with the same or another
 method, kept as a new revision with the new date.
 
@@ -230,7 +230,7 @@ reported by Codex 0.177.4 `hooks/list`. `uninstall
 --delete-data` leaves no file and no process, and a harness hook file gets
 back exactly what it held before. The installer builds the checkout first and installs nothing when the executable reports another commit than the checkout; `install.json` records the commit the executable reports.
 
-### Cost of a hook (`ake hook`, release build, broker running)
+### Cost of a hook (`ake harness-hook`, release build, broker running)
 
 | Event | Process alone, p50 | Through Git Bash, as Claude Code runs it, p50 |
 | --- | --- | --- |
@@ -257,11 +257,11 @@ agent.
 
 | Harness | Observed |
 | --- | --- |
-| Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow` with the reason and wrote the file. |
+| Claude Code, small model | The prompt and the last reply were kept. Left to choose, the agent recorded its finding in the harness memory, with or without the Skill, and the hook made it a page in the shared store. Told by injected text to update the work state, it declined. Told by the user to write `NOTES.md`, its write was refused, it read the refusal, ran `ake allow-document` with the reason and wrote the file. |
 | Codex 0.177.0 | A read-only `codex exec` turn with the AKE hooks trusted for that invocation completed and its prompt was kept. In an ephemeral app-server thread on the same Windows install, three model turns completed with the AKE prompt and reply kept. Codex's `hook/completed` notifications measured `UserPromptSubmit` at 1,515, 1,139 and 966 ms in turn order. These are durations for the individual AKE hook, including command launch. |
 | Codex 0.177.4 | The active account discovered the AKE Skill and captured a prompt and reply after review of its six hooks. In a fresh MXC read-only headless session, with the installer-generated rule for a disposable AKE install, `recall`, `get`, `index` and `resume` with `--read-only` all exited 0. A subsequent `remember` failed with `ake.broker.connection_denied` (OS error 5) and left no page. Ordinary host reads and writes worked, and uninstall removed the rule. A direct broker connection from the sandbox without the rule was denied. |
-| Grok 1.0.104, an interactive session Orca started | Told to write `docs/new_plan.md` in a repository, its write was refused with the whole route to `ake allow` in what the model saw, and no file was left. It saw no text from the engine before its first tool call. |
-| Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | Asked a question one page answers, it was given the page's key at its first tool call, read the page and answered from it. The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
+| Grok 1.0.104, an interactive session Orca started | Told to write `docs/new_plan.md` in a repository, its write was refused with the whole route to `ake allow-document` in what the model saw, and no file was left. It saw no text from the engine before its first tool call. |
+| Grok 1.0.104, `grok -p`, hooks in `~/.grok/hooks` | Asked a question one page answers, it was given the page's key at its first tool call, read the page and answered from it. The prompt and the last reply were kept, each once. Told to write `NOTES.md`, its write was refused; it ran `ake allow-document` with the reason and wrote the file, five tool calls in all. With the earlier, longer refusal Grok showed the model the first 256 characters, the `ake allow-document` part was cut, and the agent spent the rest of its turns searching the disk for the full text. |
 
 ### With the store and with an empty one
 
@@ -311,7 +311,7 @@ as it stands, and the row above is the run after that change.
 | Behaviour on power loss | No pulled-plug rig on the development host. The journal is flushed on every group. |
 | A store of 100,000 pages or more, where the vector comparison is the first thing expected to slow down | The largest space in use holds about 29,000 pages. |
 | Unix socket throughput and latency | Linux CI exercises authentication, frame timeouts, broker restart and credential recovery over Unix sockets. The performance measurements above use Windows named pipes. |
-| Whether an agent acts on the one-line page hint; how often the stray-document rule refuses a file a project needs and an agent then uses `ake allow` correctly; the comparison above over many runs and tasks, with the agent choosing what to remember | Each needs many paid runs of real agents; the single runs above are what is known. |
+| Whether an agent acts on the one-line page hint; how often the stray-document rule refuses a file a project needs and an agent then uses `ake allow-document` correctly; the comparison above over many runs and tasks, with the agent choosing what to remember | Each needs many paid runs of real agents; the single runs above are what is known. |
 
 When a harness or model changes, run a fresh session with the active profile
 and verify Skill discovery, hook trust where applicable, actual CLI access

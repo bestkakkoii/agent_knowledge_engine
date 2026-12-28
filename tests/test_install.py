@@ -65,7 +65,7 @@ class installer(unittest.TestCase):
         self.assertEqual(install.wire("claude", home, binary), (settings, "hooks"))
         install.wire("claude", home, binary)
         after = json.loads(settings.read_text(encoding="utf-8"))
-        command = f"{binary.as_posix()} hook"
+        command = f"{binary.as_posix()} harness-hook"
         self.assertEqual(after["model"], "any")
         self.assertEqual(
             [group["hooks"][0]["command"] for group in after["hooks"]["SessionStart"]],
@@ -285,15 +285,15 @@ class installer(unittest.TestCase):
         command = {
             harness: install.handler_of(harness, spaced).get("command") for harness in install.HOOKS
         }
-        self.assertEqual(command["claude"], f'"{spaced.as_posix()}" hook')
-        self.assertEqual(command["codex"], f'"{spaced}" hook')
+        self.assertEqual(command["claude"], f'"{spaced.as_posix()}" harness-hook')
+        self.assertEqual(command["codex"], f'"{spaced}" harness-hook')
         self.assertEqual(command["grok"], spaced.as_posix())
-        self.assertEqual(install.handler_of("grok", spaced)["args"], ["hook"])
+        self.assertEqual(install.handler_of("grok", spaced)["args"], ["harness-hook"])
         for harness in install.HOOKS:
             self.assertTrue(install.is_ours(install.handler_of(harness, spaced)), harness)
-        self.assertTrue(install.is_ours({"command": f'& "{spaced}" hook'}))
-        self.assertTrue(install.is_ours({"command": f"{spaced} hook"}))
-        self.assertFalse(install.is_ours({"command": "orca", "args": ["hook"]}))
+        self.assertTrue(install.is_ours({"command": f'& "{spaced}" harness-hook'}))
+        self.assertTrue(install.is_ours({"command": f"{spaced} harness-hook"}))
+        self.assertFalse(install.is_ours({"command": "orca", "args": ["harness-hook"]}))
         self.assertFalse(install.is_ours({"command": "orca hook"}))
 
     def test_a_relative_root_is_refused(self) -> None:

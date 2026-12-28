@@ -315,13 +315,13 @@ fn each_part_of_a_task_gets_a_page() {
         "sign the release",
         "upload through the proxy",
     ];
-    let mut turns = vec!["--pages", "3"];
+    let mut turns = vec!["--max-pages", "3"];
     turns.extend_from_slice(&parts);
     let chosen = machine.recalled(&turns);
     assert_eq!(chosen.len(), 3, "{chosen:?}");
     assert!(chosen[0].starts_with("build.cache."), "{chosen:?}");
     assert_eq!(chosen[1..], ["release.signing", "net.proxy"], "{chosen:?}");
-    let mut merged = vec!["--pages", "3", "--strategy", "topk"];
+    let mut merged = vec!["--max-pages", "3", "--ranking", "topk"];
     merged.extend_from_slice(&parts);
     let plain = machine.recalled(&merged);
     assert!(!plain.iter().any(|key| key == "net.proxy"), "{plain:?}");
@@ -355,7 +355,7 @@ fn a_page_is_found_by_meaning_when_no_word_is_shared() {
     ]);
     assert_eq!(machine.recalled(&["msg_5f3a9c21"]), ["home.shed"]);
     assert_eq!(machine.recalled(&["部署"]), ["ops.release"]);
-    assert_eq!(machine.recalled(&["--strategy", "topk", "部署"]), [""; 0]);
+    assert_eq!(machine.recalled(&["--ranking", "topk", "部署"]), [""; 0]);
     assert_eq!(machine.ok(&["recall", "zeppelin"]), "no pages match\n");
 }
 
@@ -512,7 +512,7 @@ fn a_long_page_is_cut_to_its_relevant_part_and_the_listing_folds() {
         "--body",
         &body,
     ]);
-    let out = machine.ok(&["recall", "zeppelin hangar code", "--budget", "300"]);
+    let out = machine.ok(&["recall", "zeppelin hangar code", "--token-budget", "300"]);
     assert!(out.contains("The zeppelin hangar code is 4417."), "{out}");
     assert!(out.contains("(excerpt; whole page is ~"), "{out}");
     assert!(out.len() < 2400, "{}", out.len());
@@ -529,12 +529,12 @@ fn a_long_page_is_cut_to_its_relevant_part_and_the_listing_folds() {
             ]);
         }
     }
-    let out = machine.ok(&["index", "--budget", "200"]);
+    let out = machine.ok(&["index", "--token-budget", "200"]);
     assert!(out.starts_with("81 pages\n"), "{out}");
     assert!(out.contains("alpha.* (40 pages)\n"), "{out}");
     assert!(out.contains("beta.* (40 pages)\n"), "{out}");
     assert!(out.contains("site.long — Site notes\n"), "{out}");
-    let out = machine.ok(&["index", "alpha.", "--budget", "2000"]);
+    let out = machine.ok(&["index", "alpha.", "--token-budget", "2000"]);
     assert!(out.starts_with("40 pages\nalpha.item00 — "), "{out}");
 }
 
@@ -576,7 +576,11 @@ impl Machine {
 
     /// What the hook answers to an event a harness would send.
     fn hook<const N: usize>(&self, fields: [(&str, Value); N]) -> String {
-        self.run_in(&self.root, &["hook"], &Value::object(fields).canonical())
+        self.run_in(
+            &self.root,
+            &["harness-hook"],
+            &Value::object(fields).canonical(),
+        )
     }
 }
 
@@ -705,7 +709,7 @@ fn work_is_resumed_by_whoever_comes_next() {
         "A line of a report.\n".repeat(400)
     );
     say(&long);
-    let out = machine.run_in(&place, &["resume", "--budget", "200"], "");
+    let out = machine.run_in(&place, &["resume", "--token-budget", "200"], "");
     assert!(
         out.contains("Stop before the backfill and show me the plan first.\n"),
         "{out}"
@@ -720,7 +724,7 @@ fn work_is_resumed_by_whoever_comes_next() {
         pause();
         say(&format!("{mail}\n{}", "A line of a report.\n".repeat(400)));
     }
-    let out = machine.run_in(&place, &["resume", "--budget", "200"], "");
+    let out = machine.run_in(&place, &["resume", "--token-budget", "200"], "");
     assert!(
         out.contains("Stop before the backfill and show me the plan first.\n"),
         "{out}"
@@ -743,7 +747,7 @@ fn work_is_resumed_by_whoever_comes_next() {
 
     assert!(
         machine
-            .run_in(&place, &["handoff", "--done"], "")
+            .run_in(&place, &["handoff", "--close-work"], "")
             .starts_with("closed ake-agent-")
     );
     let out = machine.run_in(&place, &["resume"], "");
@@ -765,7 +769,7 @@ fn a_resume_shows_the_dispatch_task_and_keeps_the_original_prompt() {
         ("prompt", Value::from(prompt.as_str())),
         ("cwd", path_value(&place)),
     ]);
-    let shown = machine.run_in(&place, &["resume", "--budget", "200"], "");
+    let shown = machine.run_in(&place, &["resume", "--token-budget", "200"], "");
     assert!(
         shown.contains(&format!("Orca dispatch task: {task}")),
         "{shown}"
@@ -817,7 +821,7 @@ fn resume_and_handoff_keep_the_brokers_refusal() {
     let config_path = machine.root.join("unissued.json");
     fs::write(&config_path, config.canonical()).expect("unissued config");
     let trace = "0123456789abcdef0123456789abcdef";
-    for command in [vec!["resume"], vec!["handoff", "--done"]] {
+    for command in [vec!["resume"], vec!["handoff", "--close-work"]] {
         let mut args = command;
         args.extend([
             "--config",
@@ -961,7 +965,12 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         reason.chars().take(256).collect::<String>()
     };
     let shown = grok(&ours, "echo x > docs/report.md");
-    for needed in ["ake remember", "ake handoff", "ake allow", "write it again"] {
+    for needed in [
+        "ake remember",
+        "ake handoff",
+        "ake allow-document",
+        "write it again",
+    ] {
         assert!(shown.contains(needed), "{needed}: {shown}");
     }
     let shown = grok(&place, "echo x > report.md");
@@ -971,21 +980,33 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
 
     let named = notes.to_str().expect("utf8");
     let reason = "A coordinator spec names this file.";
-    let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
+    let out = machine.run_in(
+        &machine.root,
+        &["allow-document", named, "--reason", reason],
+        "",
+    );
     assert!(out.contains("no allowance"), "{out}");
     assert!(write(&notes).contains("\"deny\""));
 
     let layout = place.join("console-layout.md");
     let named = layout.to_str().expect("utf8");
-    let out = machine.run_in(&machine.root, &["allow", named], "");
+    let out = machine.run_in(&machine.root, &["allow-document", named], "");
     assert!(out.contains("--reason"), "{out}");
     let reason = "The owner asked for console-layout.md by name.";
-    let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
+    let out = machine.run_in(
+        &machine.root,
+        &["allow-document", named, "--reason", reason],
+        "",
+    );
     assert!(out.starts_with("allowed "), "{out}");
     assert_eq!(write(&layout), "");
     let ours_notes = ours.join("docs").join("NOTES.md");
     let named = ours_notes.to_str().expect("utf8");
-    let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
+    let out = machine.run_in(
+        &machine.root,
+        &["allow-document", named, "--reason", reason],
+        "",
+    );
     assert!(out.starts_with("allowed "), "{out}");
     assert_eq!(write(&ours_notes), "");
     assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
@@ -995,7 +1016,7 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     let out = machine.run_in(
         &machine.root,
         &[
-            "allow",
+            "allow-document",
             docs.to_str().expect("utf8"),
             "--reason",
             "The project ships its documentation here.",
@@ -1029,7 +1050,7 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     for whole in [real.as_path(), machine.root.as_path(), above] {
         let named = whole.to_str().expect("utf8");
         let reason = "The project ships all of it.";
-        let out = machine.run_in(&inside, &["allow", named, "--reason", reason], "");
+        let out = machine.run_in(&inside, &["allow-document", named, "--reason", reason], "");
         assert!(out.contains("not allowed as a whole"), "{out}");
     }
 }
@@ -1532,7 +1553,14 @@ impl Machine {
 
     /// Keys of a space's pages.
     fn keys(&self, space: &str) -> Vec<String> {
-        let out = self.ok(&["index", "--space", space, "--json", "--budget", "20000"]);
+        let out = self.ok(&[
+            "index",
+            "--space",
+            space,
+            "--json",
+            "--token-budget",
+            "20000",
+        ]);
         let value = json::parse(out.trim().as_bytes()).expect("json");
         let value = data_of(&value);
         let mut keys = value
@@ -1744,6 +1772,15 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
     refused("main", Value::from(30));
     refused("work", Value::from(0));
     refused("work", Value::from(3651));
+    refused("work", Value::Null);
+    let (code, out) = restored.engine(
+        &["jobs", "close"],
+        &Value::object([
+            ("space", Value::from("work")),
+            ("expire_days", Value::from(30)),
+        ]),
+    );
+    assert_eq!(code, 2, "{out:?}");
     let expire = || {
         let (code, out) = restored.engine(
             &["space", "expire"],
@@ -1753,6 +1790,7 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
             ]),
         );
         assert_eq!(code, 0, "{out:?}");
+        assert_eq!(out.get("processed"), Some(&Value::from(0)));
         out.get("expired").cloned().expect("expired")
     };
     let expired = expire();
@@ -2117,7 +2155,7 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
         "Release tests pass",
         "--body",
         "The release suite passes.",
-        "--checked",
+        "--verification",
         method,
     ]);
     let out = machine.ok(&["get", "build.release-tests"]);
@@ -2152,7 +2190,7 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
         "build.release-tests",
         "--body",
         "The release suite passes.\n\nIt also passes in debug.",
-        "--checked",
+        "--verification",
         "cargo test and cargo test --release: all passed",
     ]);
     assert!(out.contains("r3"), "{out}");
@@ -2186,7 +2224,7 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
         "build.release-tests",
         "--body",
         "The release suite passes.\n\nIt also passes in debug.",
-        "--checked",
+        "--verification",
         "cargo test and cargo test --release: all passed",
     ]);
     assert!(out.contains("r4"), "{out}");
@@ -2197,7 +2235,7 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
             "build.release-tests",
             "--append",
             "x",
-            "--checked",
+            "--verification",
             " ",
         ],
         None,
@@ -2415,13 +2453,55 @@ fn a_page_agents_leave_unread_is_not_named_forever() {
 }
 
 #[test]
-fn names_agents_guess_reach_the_command_they_meant() {
+fn retired_cli_names_are_usage_errors_even_with_help() {
+    for retired in [
+        "show",
+        "search",
+        "list",
+        "allow",
+        "hook",
+        "doctor",
+        "serve start",
+        "serve status",
+        "serve stop",
+        "query",
+        "compile prepare",
+        "compile commit",
+        "operation get",
+        "lint",
+        "maintain run",
+        "schema migrate",
+        "rag context",
+        "handoff --done",
+        "recall --budget 200",
+        "recall --pages 2",
+        "recall --scope x",
+        "recall --strategy auto",
+        "remember --file x",
+        "resume --work x",
+        "remember --checked x",
+        "remember --key x",
+        "capabilities --quiet",
+        "capabilities --input x",
+        "capabilities --namespace x",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ake"))
+            .args(retired.split_whitespace())
+            .arg("--help")
+            .env_remove("AKE_CONFIG_PATH")
+            .output()
+            .expect("usage");
+        assert_eq!(output.status.code(), Some(2), "{retired}: {output:?}");
+    }
+}
+
+#[test]
+fn page_commands_use_positional_keys_and_body_files() {
     let machine = Machine::new();
     let file = machine.root.join("body.txt");
     fs::write(&file, "The lock is short.").expect("body");
     machine.ok(&[
         "remember",
-        "--key",
         "host.lock",
         "--title",
         "Lock",
@@ -2430,14 +2510,14 @@ fn names_agents_guess_reach_the_command_they_meant() {
         "--body-file",
         file.to_str().expect("utf8"),
     ]);
-    let shown = machine.ok(&["show", "host.lock"]);
+    let shown = machine.ok(&["get", "host.lock"]);
     assert!(shown.contains("(experience, r1, "), "{shown}");
     assert!(
         machine
-            .ok(&["search", "short lock"])
+            .ok(&["recall", "short lock"])
             .contains("[host.lock]")
     );
-    assert!(machine.ok(&["list", "host."]).contains("host.lock — Lock"));
+    assert!(machine.ok(&["index", "host."]).contains("host.lock — Lock"));
     let help = machine.ok(&["remember", "host.lock", "--help"]);
     assert!(help.contains("--replace <old text>"), "{help}");
     assert!(help.contains("kinds: fact"), "{help}");

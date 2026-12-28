@@ -164,7 +164,7 @@ def main() -> int:
             )
             for strategy in arguments.strategies.split(","):
                 options = [
-                    "--strategy", strategy, "--budget", arguments.token_budget, "--pages", arguments.max_pages
+                    "--ranking", strategy, "--token-budget", arguments.token_budget, "--max-pages", arguments.max_pages
                 ]  # fmt: skip
                 outcomes = [
                     ask(binary, config, item["task"], item["needs"], options) for item in tasks

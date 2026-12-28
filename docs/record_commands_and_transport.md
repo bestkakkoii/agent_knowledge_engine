@@ -83,7 +83,7 @@ and a malformed one is replaced and logged as `ake.trace.replaced`.
 Engine commands always print that one JSON envelope on stdout. Agent commands print
 plain text on success. Their failures go to stderr as `error code=<code> trace_id=<id> op=<op> version=<version>`,
 then one `cause` line per entry, unless `--json` is set, in which case stdout is the envelope.
-`ake hook` prints the same stderr lines and then exits 0, because a non-zero hook exit
+`ake harness-hook` prints the same stderr lines and then exits 0, because a non-zero hook exit
 stops the harness. A harness deny decision is the harness JSON on stdout, not an envelope.
 
 `ake broker diagnose` includes up to 32 background failure codes from the current broker.

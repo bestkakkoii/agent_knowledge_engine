@@ -37,7 +37,7 @@ if sys.platform == "win32":
         )
         if mode == "detached":
             with subprocess.Popen(
-                [executable, "hook"],
+                [executable, "harness-hook"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

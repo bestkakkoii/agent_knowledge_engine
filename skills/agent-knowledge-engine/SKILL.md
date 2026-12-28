@@ -60,9 +60,9 @@ version, path or running state your next step depends on, with the one
 command that shows it. When what you observe contradicts a page, write the
 correction to its key.
 
-A question about one project: add `--scope <key prefix>`, and pages of other
-projects stay out. `--budget <tokens>` sets the size of the answer (default
-1500), `--pages <n>` the most pages (default 8). They already bound the output,
+A question about one project: add `--key-prefix <key prefix>`, and pages of other
+projects stay out. `--token-budget <tokens>` sets the size of the answer (default
+1500), `--max-pages <n>` the most pages (default 8). They already bound the output,
 so read it whole: piped through `head` or `grep` it loses the lines above.
 
 A long page is read in parts: `ake get <key> --outline` lists its headings with
@@ -104,7 +104,7 @@ the next `--help` already says stays there.
    Say how each claim is known: the owner's words (quoted, with the date),
    observed (the command and what it showed), or inferred (from what). Write
    an inference as one, never as a fact. When you ran the check yourself,
-   also pass `--checked "<the command and what it showed>"`; a later revision
+   also pass `--verification "<the command and what it showed>"`; a later revision
    without it reads as unchecked.
 4. Make it findable by people who word it differently:
    - `--alias` for every other name: the term in the language the user
@@ -164,7 +164,7 @@ to another agent is the message: give it with `--body`, or write it under
 your temporary directory, which is emptied anyway, and pass that file. Build
 products, deploy artifacts, evidence bundles and archives are outputs, not
 documents. A deliverable is a document the owner named, a file the project
-ships, or the index of an evidence bundle: `ake allow <path> --reason
+ships, or the index of an evidence bundle: `ake allow-document <path> --reason
 "<why>"`, then write it. Allowing a directory covers what is created in it;
 the command prints the allowance's key and how to take it back.
 
@@ -178,27 +178,27 @@ work "<message id or subject>"` finds an earlier verdict or brief. For a handoff
 needs more than that, `ake handoff` takes a state on standard input: the
 goal, the user's standing instructions, decisions with reasons, what is done,
 what is next. `--replace`, `--section` and `--append` change part of it.
-`ake handoff --done` closes the work.
+`ake handoff --close-work` closes the work.
 
 ## Commands
 
 ```
-ake recall <question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
-ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --file <path>]
+ake recall <question>... [--token-budget <tokens>] [--max-pages <n>] [--key-prefix <key prefix>]
+ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --body-file <path>]
              [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
              [--no-aliases] [--no-links]
 ake remember <key> --replace <old text> --with <new text> [--replace ... --with ...]...
 ake remember <key> --append <text>    (- reads stdin)
-ake remember <key> --section <heading> [--body <text> | --file <path>]
+ake remember <key> --section <heading> [--body <text> | --body-file <path>]
 ake status <key> <text>
 ake get <key>...                      (<key>@r<n> reads revision n, e.g. a revision another page cites)
 ake get <key> --outline | --section <heading>
-ake index [<key prefix>] [--budget <tokens>]
+ake index [<key prefix>] [--token-budget <tokens>]
 ake forget <key> --reason <text>
-ake resume [--budget <tokens>]
-ake handoff [--body <text> | --file <path>] [--done]
+ake resume [--token-budget <tokens>]
+ake handoff [--body <text> | --body-file <path>] [--close-work]
 ake handoff --replace <old text> --with <new text> | --section <heading> | --append <text>
-ake allow <path> --reason <text>
+ake allow-document <path> --reason <text>
 ```
 
 `ake <command> --help` prints the lines about that command. Every command

@@ -8,7 +8,7 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.cli.read_only_command_required` | 2 | --read-only requires recall, get, index or resume. |
 | `ake.cli.read_only_config_override` | 2 | --read-only uses the installed configuration. |
 | `ake.config.installed_config_required` | 2 | --read-only needs the configuration beside ake. |
-| `ake.cli.give_body_file_not_both` | 2 | Give --body or --file, not both. |
+| `ake.cli.give_body_file_not_both` | 2 | Give --body or --body-file, not both. |
 | `ake.cli.give_exactly_one_page_key` | 2 | Give exactly one page key. |
 | `ake.cli.say_what_task_question` | 2 | Say what the task or question is. |
 | `ake.cli.give_least_one_page_key` | 2 | Give at least one page key. |
@@ -271,7 +271,7 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.cli.flag_unknown` | 2 | A flag is not recognized. |
 | `ake.cli.flag_missing_value` | 2 | A flag that takes a value was given none. |
 | `ake.cli.not_integer` | 2 | A numeric flag was not a whole number. |
-| `ake.cli.file_unreadable` | 2 | The --file path could not be read. |
+| `ake.cli.file_unreadable` | 2 | The --body-file path could not be read. |
 | `ake.config.out_of_range` | 2 | A configuration integer is outside its range. |
 | `ake.config.path_not_absolute` | 2 | A configuration path is not absolute. |
 | `ake.input.not_integer` | 2 | A field was not an integer. |

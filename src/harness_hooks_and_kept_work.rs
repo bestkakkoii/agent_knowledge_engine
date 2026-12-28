@@ -17,7 +17,7 @@ use crate::trace_id;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-pub const COMMANDS: &[&str] = &["resume", "handoff", "allow", "hook"];
+pub const COMMANDS: &[&str] = &["resume", "handoff", "allow-document", "harness-hook"];
 
 /// The space that holds work in progress, apart from knowledge.
 const SPACE: &str = "work";
@@ -128,7 +128,7 @@ fn print(text: &str) {
 }
 
 pub fn run(arguments: &Arguments) -> Result<i32> {
-    if arguments.command == "hook" {
+    if arguments.command == "harness-hook" {
         match hook(arguments) {
             Ok(text) => print(&text),
             Err(error) => {
@@ -138,10 +138,10 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
         return Ok(0);
     }
     let engine = Engine::open(arguments)?;
-    let work = Work::at(&here()?, arguments.flag("--work"));
+    let work = Work::at(&here()?, arguments.flag("--work-name"));
     let outcome = match arguments.command.as_str() {
         "resume" => {
-            let budget = page_commands::number(arguments, "--budget")?
+            let budget = page_commands::number(arguments, "--token-budget")?
                 .and_then(|value| value.as_i64())
                 .unwrap_or(BUDGET);
             resume(
@@ -525,7 +525,7 @@ fn hook(arguments: &Arguments) -> Result<String> {
         "" => here()?,
         cwd => PathBuf::from(cwd),
     };
-    let work = Work::at(&directory, arguments.flag("--work"));
+    let work = Work::at(&directory, arguments.flag("--work-name"));
     let name = event.name();
     let text = answer(arguments, &event, &directory, &work, &name)?;
     if !event.camel {
@@ -995,7 +995,7 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
             format!(
                 "{name} is a stray document ({why}). Knowledge, also a file a spec asks for: \
                  `{ake} remember <key>`, reply with the key; work state: `{ake} handoff`. Only \
-                 a file the owner named or the project ships: `{ake} allow <path>`, then write \
+                 a file the owner named or the project ships: `{ake} allow-document <path>`, then write \
                  it again. A message body or draft: your temporary directory; an allowed \
                  directory covers its files; an evidence bundle's index is allowed like a \
                  shipped file."

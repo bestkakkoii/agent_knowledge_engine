@@ -26,7 +26,7 @@ A change that serves none of these is not worth making.
 The engine runs: a broker, a log-structured store with one group-committing
 writer, the record-level commands, the agent commands `recall`,
 `remember`, `get`, `index`, `forget` and `status`, the work commands `resume`,
-`handoff` and `allow`, and `hook`, which agent harnesses call. It is not
+`handoff` and `allow-document`, and `harness-hook`, which agent harnesses call. It is not
 released and
 `production_release_allowed` stays false. What was measured, how to measure it
 again and what is still open are in [validation](docs/measurements_and_known_limits.md). That

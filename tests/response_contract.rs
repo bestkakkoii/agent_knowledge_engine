@@ -120,7 +120,7 @@ fn an_agent_flag_failure_is_stderr_unless_json_is_asked() {
 fn a_hook_failure_stays_on_stderr_and_exits_zero() {
     let mut command = Command::new(bin());
     command
-        .arg("hook")
+        .arg("harness-hook")
         .env_remove("TRACE_ID")
         .env_remove("AKE_CONFIG_PATH")
         .stdin(Stdio::null())

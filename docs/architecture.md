@@ -6,7 +6,7 @@ How `ake` works and why. Numbers quoted here come from
 ## Shape
 
 ```text
-harness ── hooks ── ake hook  what the agent is about to write, what the user
+harness ── hooks ── ake harness-hook  what the agent is about to write, what the user
   │                           said, what a compaction or a turn left behind
 agent ── Skill (when to recall, how to remember)
   │
@@ -34,7 +34,7 @@ reader is a model paying per token; `--json` exists for programs.
 
 ## Rules an agent runs into
 
-An agent reads no rule in advance. A harness hook calls `ake hook` with the
+An agent reads no rule in advance. A harness hook calls `ake harness-hook` with the
 event as JSON, and the engine answers where the agent is:
 
 - **A prompt** is answered with the keys and titles of the pages that may
@@ -53,14 +53,14 @@ event as JSON, and the engine answers where the agent is:
   it is short because Grok shows a model 256 characters of a refusal.
   The same holds whichever tool creates the file: a write tool, a patch, a
   shell redirection, `tee`, `Out-File`. Existing files, temporary
-  directories and a harness's own directories are left alone. `ake allow
+  directories and a harness's own directories are left alone. `ake allow-document
   <path> --reason <text>` lets one file through, or everything created in a
   directory inside the place of work (never the place itself or a directory
   above one), and leaves the reason on record: for a document the owner
   named, the documents a project ships, and an evidence bundle's index. It
   prints the allowance's key, which `ake forget --space work` takes back.
   Outside every repository a file named as knowledge (`notes`, `report`,
-  `findings` and the like) is refused even when allowed, and `ake allow`
+  `findings` and the like) is refused even when allowed, and `ake allow-document`
   refuses it: a live recheck showed agents allowing a findings file because
   a coordinator's spec asked for it.
 - **A file written into a harness's private memory**, the `memory`
@@ -93,7 +93,7 @@ the summary a compaction made (`<place>.summary`) and the reply that ends each
 turn (`<place>.reply.<time>`; a place written before keeps one `<place>.last`). An agent may also write a state itself with `ake
 handoff`. A session that starts in the place is given these within a budget,
 marked as context and not as a request; a session that was only compacted or
-resumed is given one line that names `ake resume`. `ake handoff --done`
+resumed is given one line that names `ake resume`. `ake handoff --close-work`
 closes the work.
 
 A state the agent wrote carries the instructions given before it, so only

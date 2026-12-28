@@ -21,7 +21,7 @@ only rebuilds what changed), and places, recording each in
 `$XDG_DATA_HOME/ake` or `~/.local/share/ake` elsewhere. The harnesses are
 Claude Code (`settings.json`), Codex (`hooks.json`) and Grok
 (`hooks/ake.json`); each is wired when its home directory exists. The hooks
-call `ake hook`, which refuses stray documents, keeps what the user said and
+call `ake harness-hook`, which refuses stray documents, keeps what the user said and
 gives a new session the state of the work in its directory. Grok's own
 memory is turned off, unless its configuration already sets it or
 `--keep-grok-memory` is given: no other harness reads it, and it spends
@@ -284,10 +284,12 @@ def handler_of(harness: str, binary: Path) -> dict[str, object]:
     event, which takes twenty times as long as the hook."""
     handler: dict[str, object] = {"type": "command"}
     if harness == "grok":
-        handler |= {"command": binary.as_posix(), "args": ["hook"]}
+        handler |= {"command": binary.as_posix(), "args": ["harness-hook"]}
     else:
         program = str(binary) if harness == "codex" else binary.as_posix()
-        handler["command"] = f'"{program}" hook' if " " in program else f"{program} hook"
+        handler["command"] = (
+            f'"{program}" harness-hook' if " " in program else f"{program} harness-hook"
+        )
     return handler | {"timeout": HOOK_SECONDS}
 
 
@@ -295,10 +297,10 @@ def is_ours(handler: object) -> bool:
     if not isinstance(handler, dict):
         return False
     command = str(handler.get("command", ""))
-    if handler.get("args") == ["hook"]:
+    if handler.get("args") == ["harness-hook"]:
         return Path(command).stem == "ake"
-    program = command.removeprefix("& ").removesuffix(" hook").strip('"')
-    return command.endswith(" hook") and Path(program).stem == "ake"
+    program = command.removeprefix("& ").removesuffix(" harness-hook").strip('"')
+    return command.endswith(" harness-hook") and Path(program).stem == "ake"
 
 
 def without_ours(document: dict[str, object], keep: frozenset[str] = frozenset()) -> None:
@@ -714,7 +716,7 @@ def install(arguments: argparse.Namespace) -> int:
 
     environment = {name: value for name, value in os.environ.items() if name != "AKE_CONFIG_PATH"}
     check = subprocess.run(
-        [str(binary), "index", "--budget", "200"],
+        [str(binary), "index", "--token-budget", "200"],
         capture_output=True,
         text=True,
         encoding="utf-8",

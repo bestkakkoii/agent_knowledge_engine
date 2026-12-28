@@ -14,42 +14,51 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 const COMMANDS: &[&str] = &[
-    "recall", "remember", "get", "index", "forget", "status", "resume", "handoff", "allow", "hook",
+    "recall",
+    "remember",
+    "get",
+    "index",
+    "forget",
+    "status",
+    "resume",
+    "handoff",
+    "allow-document",
+    "harness-hook",
 ];
-/// Names agents reached for first, and the command they meant.
-const OTHER_NAMES: &[(&str, &str)] = &[("show", "get"), ("search", "recall"), ("list", "index")];
 const READ_ONLY_COMMANDS: &[&str] = &["recall", "get", "index", "resume"];
 
 pub const HELP: &str = "\
 Agent commands (plain text out, --json for JSON):
-  ake recall <task or question>... [--budget <tokens>] [--pages <n>] [--scope <key prefix>]
-               --scope keeps to one branch of keys, such as one project.
-  ake remember <key> --title <text> [--kind <kind>] [--body <text> | --file <path>]
+  ake recall <task or question>... [--token-budget <tokens>] [--max-pages <n>] [--key-prefix <key prefix>]
+               [--ranking <auto|topk|hint>]
+               --key-prefix keeps to one branch of keys, such as one project.
+  ake remember <key> --title <text> [--kind <kind>] [--body <text> | --body-file <path>]
                [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
-               [--checked <the command you ran and what it showed>] [--no-aliases] [--no-links]
+               [--verification <the command you ran and what it showed>] [--no-aliases] [--no-links]
                The body replaces the page's body. A revision keeps the title, kind, aliases,
                links and source it does not state. To change part of a page instead:
   ake remember <key> --replace <old text> --with <new text>    old text found exactly once; the pair repeats
-  ake remember <key> --section <heading> [--body <text> | --file <path>]    new text under one heading
+  ake remember <key> --section <heading> [--body <text> | --body-file <path>]    new text under one heading
   ake remember <key> --append <text>                           added as a new paragraph (- reads stdin)
                With --replace, --section or --append, --alias and --link add to the existing sets.
                With a whole body, stated sets replace the old sets. Use --no-aliases or --no-links to clear a set.
   ake get <key>...                     <key>@r<n> reads an earlier revision
   ake get <key> --outline               the headings of a long page with their sizes
   ake get <key> --section <heading>     one section; a part of the heading is enough
-  ake index [<key prefix>] [--budget <tokens>]
+  ake index [<key prefix>] [--token-budget <tokens>]
   ake status <key> <text>              one line shown beside the title: draft, settled, stale: see <key>; \"\" clears it
   ake forget <key> --reason <text>
-  ake resume [--budget <tokens>]        the state of work in this directory's repository
+  ake resume [--work-name <name>] [--token-budget <tokens>]        the state of work in this directory's repository
   ake <recall|get|index|resume> --read-only ...   use the installed config and running broker
-  ake handoff [--body <text> | --file <path>] [--done]     write that state, or close the work
+  ake handoff [--work-name <name>] [--body <text> | --body-file <path>] [--close-work]     write that state, or close the work
                --section <heading>, --append and --replace change part of it, as for remember.
-  ake allow <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
-  ake hook                              answer an agent harness hook read from standard input
+  ake allow-document <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
+  ake harness-hook [--work-name <name>]                              answer an agent harness hook read from standard input
+  Use -- before literal operands. Use --help for usage.
   Every command takes [--space <name>] (default: main), [--json] and [--trace-id <id>].
   TRACE_ID names the call when --trace-id is absent. A failure on stderr is
   `error code=ake.<domain>.<reason> trace_id=<id> op=<op>`.
-  The body of `remember` is read from standard input when neither --body nor --file is given, or with --body -.
+  The body of `remember` is read from standard input when neither --body nor --body-file is given, or with --body -.
   Space work keeps every message an agent received, word for word:
   ake recall --space work \"<message id or subject>\"
   kinds: fact procedure decision experience failed_approach constraint research concept
@@ -110,10 +119,6 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
         index += 1;
         if literal || !arg.starts_with("--") {
             if parsed.command.is_empty() {
-                let arg = OTHER_NAMES
-                    .iter()
-                    .find(|(name, _)| *name == arg)
-                    .map_or(arg, |(_, command)| command);
                 if !COMMANDS.contains(&arg) {
                     return Ok(None);
                 }
@@ -141,17 +146,17 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
                 }
                 index += 1;
             }
-            "--done" => parsed.done = true,
+            "--close-work" => parsed.done = true,
             "--no-aliases" => parsed.no_aliases = true,
             "--no-links" => parsed.no_links = true,
             "--outline" => parsed.outline = true,
             "--read-only" if !parsed.command.is_empty() => parsed.read_only = true,
             "--help" if parsed.command.is_empty() => return Ok(None),
             "--help" => parsed.help = true,
-            "--config" | "--space" | "--budget" | "--pages" | "--scope" | "--strategy"
-            | "--title" | "--kind" | "--body" | "--file" | "--source" | "--reason" | "--alias"
-            | "--link" | "--work" | "--replace" | "--with" | "--append" | "--checked"
-            | "--section" | "--body-file" | "--key" => {
+            "--config" | "--space" | "--token-budget" | "--max-pages" | "--key-prefix"
+            | "--ranking" | "--title" | "--kind" | "--body" | "--body-file" | "--source"
+            | "--reason" | "--alias" | "--link" | "--work-name" | "--replace" | "--with"
+            | "--append" | "--verification" | "--section" => {
                 let Some(value) = args.get(index) else {
                     if parsed.command.is_empty() {
                         return Ok(None);
@@ -165,8 +170,6 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
                     "--link" => parsed.links.push(value.clone()),
                     "--replace" => parsed.replaced.push(value.clone()),
                     "--with" => parsed.replacing.push(value.clone()),
-                    "--key" => parsed.operands.push(value.clone()),
-                    "--body-file" => parsed.single.push(("--file".to_string(), value.clone())),
                     _ => parsed.single.push((arg.to_string(), value.clone())),
                 }
             }
@@ -364,15 +367,15 @@ pub(crate) fn again_after_loss(
     }
 }
 
-/// The text given with `--body`, in `--file`, or on standard input, which
+/// The text given with `--body`, in `--body-file`, or on standard input, which
 /// `--body -` also names.
 pub(crate) fn body_of(arguments: &Arguments) -> Result<String> {
-    match (arguments.flag("--body"), arguments.flag("--file")) {
-        (Some(_), Some(_)) => Err(invalid("cli", "Give --body or --file, not both.")),
+    match (arguments.flag("--body"), arguments.flag("--body-file")) {
+        (Some(_), Some(_)) => Err(invalid("cli", "Give --body or --body-file, not both.")),
         (Some(body), None) if body != "-" => Ok(body.to_string()),
         (None, Some(path)) => {
             std::fs::read_to_string(crate::harness_hooks_and_kept_work::local(path))
-                .map_err(|error| invalid("cli", format!("--file could not be read: {error}")))
+                .map_err(|error| invalid("cli", format!("--body-file could not be read: {error}")))
         }
         _ => {
             let mut body = String::new();
@@ -423,10 +426,10 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
                 return Err(invalid("cli", "Say what the task or question is."));
             }
             put("queries", Some(operands()));
-            put("budget", number(arguments, "--budget")?);
-            put("max_pages", number(arguments, "--pages")?);
-            put("scope", text("--scope"));
-            put("strategy", text("--strategy"));
+            put("budget", number(arguments, "--token-budget")?);
+            put("max_pages", number(arguments, "--max-pages")?);
+            put("scope", text("--key-prefix"));
+            put("strategy", text("--ranking"));
         }
         "get" => {
             if arguments.operands.is_empty() {
@@ -447,7 +450,7 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
                     .first()
                     .map(|prefix| Value::from(prefix.as_str())),
             );
-            put("budget", number(arguments, "--budget")?);
+            put("budget", number(arguments, "--token-budget")?);
         }
         "status" => {
             let [key, status] = arguments.operands.as_slice() else {
@@ -466,7 +469,8 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
         }
         _ => {
             put("key", Some(one_key()?));
-            let whole = arguments.flag("--body").is_some() || arguments.flag("--file").is_some();
+            let whole =
+                arguments.flag("--body").is_some() || arguments.flag("--body-file").is_some();
             let (old, new) = (&arguments.replaced, &arguments.replacing);
             let section = arguments.flag("--section");
             match (old.len(), new.len(), arguments.flag("--append")) {
@@ -521,7 +525,7 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
                 _ => {
                     return Err(invalid(
                         "cli",
-                        "Give the body (--body, --file or standard input; with --section for one \
+                        "Give the body (--body, --body-file or standard input; with --section for one \
                          section), --replace <old> --with <new>, or --append <text>: one of them.",
                     ));
                 }
@@ -529,7 +533,7 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
             put("kind", text("--kind"));
             put("source", text("--source"));
             put("reason", text("--reason"));
-            put("checked", text("--checked"));
+            put("checked", text("--verification"));
             if arguments.no_aliases && !arguments.aliases.is_empty()
                 || arguments.no_links && !arguments.links.is_empty()
             {
