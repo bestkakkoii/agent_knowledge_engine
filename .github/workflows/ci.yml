@@ -1,4 +1,4 @@
-name: foundation
+name: repository_checks
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: foundation-${{ github.ref }}
+  group: repository_checks-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  foundation:
+  python_and_contract_checks:
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +26,7 @@ jobs:
       PYTHONWARNINGS: error
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - name: Check out the proposed foundation
+      - name: Check out the repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           persist-credentials: false
@@ -72,7 +72,7 @@ jobs:
           check-latest: false
 
       - name: Check the source lock offline
-        run: python tools/resolve_sources.py --check
+        run: python tools/lock_verification_sources.py --check
 
       - name: Prepare exact source verification tools
         shell: python
@@ -83,7 +83,7 @@ jobs:
           import sys
           print(sys.version)
           subprocess.run([
-              sys.executable, "-m", "dependencies.prepare_tools",
+              sys.executable, "-m", "verification_tools.create_verification_environment",
               "--destination", str(Path(os.environ["RUNNER_TEMP"]) / "ake_verification_tools"),
               "--github-env",
           ], check=True)
@@ -91,29 +91,29 @@ jobs:
       - name: Validate contracts and examples
         run: python tools/check_contracts.py
 
-      - name: Exercise security and lifecycle conformance
+      - name: Run the Python tests
         run: python -m unittest discover -s tests -v
 
       - name: Check Python syntax
-        run: python -m compileall -q tools tests dependencies
+        run: python -m compileall -q tools tests verification_tools
 
       - name: Check formatting
-        run: python -m ruff format --check tools tests dependencies
+        run: python -m ruff format --check tools tests verification_tools
 
       - name: Check static diagnostics
-        run: python -m ruff check tools tests dependencies
+        run: python -m ruff check tools tests verification_tools
 
       - name: Check strict Python types
-        run: python -m mypy tools tests dependencies
+        run: python -m mypy tools tests verification_tools
 
-  native:
+  engine_checks_windows:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
       CARGO_BUILD_JOBS: "3"
     steps:
-      - name: Check out the proposed foundation
+      - name: Check out the repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           persist-credentials: false
@@ -130,5 +130,5 @@ jobs:
       - name: Check static diagnostics
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Exercise the engine
+      - name: Run the engine tests
         run: cargo test --locked

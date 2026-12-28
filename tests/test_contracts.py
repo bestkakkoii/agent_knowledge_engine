@@ -42,7 +42,7 @@ class contract_tests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.schema = read_document(repository_root / "contracts" / "engine_schema.json")
+        cls.schema = read_document(repository_root / "contracts" / "wire_record_schema.json")
         cls.checker = contract_checker(cls.schema)
         cls.fixture = object_value(
             read_document(repository_root / "examples" / "knowledge_bundle.json")

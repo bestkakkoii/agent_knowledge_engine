@@ -1,16 +1,16 @@
 use super::{INSTANCE_SCOPE, Service, Session, authorize, credential_live};
 use crate::config::Config;
+use crate::credential_stage;
 use crate::crypto::{self, random_id};
-use crate::domain;
-use crate::embed::{self, Model};
 use crate::error::{Code, Error, Result, conflict, denied, invalid, missing};
 use crate::json::{self, Value};
 use crate::platform;
-use crate::stage;
+use crate::record_field_checks;
 use crate::store::{
     self, BRIDGES, CITATIONS, CREDENTIALS, EVIDENCE, IDEMPOTENCY, JOBS, NAMESPACES, PLANS, RECORDS,
     REVISIONS, Reader, Row, SPACES, Store, WITHDRAWALS, WriteTxn,
 };
+use crate::text_embedding_model::{self, Model};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -93,7 +93,7 @@ pub fn policy_apply(service: &Service, session: &Session, payload: &Value) -> Re
         .as_i64()
         .ok_or_else(|| invalid("policy", "expected_policy_revision must be an integer."))?;
     let epoch = json::string_field(payload, "expected_generation_epoch", "policy")?.to_string();
-    domain::id(&epoch, "policy")?;
+    record_field_checks::id(&epoch, "policy")?;
     let policy = json::require(payload, "policy", "policy")?;
     validate_policy(policy, true)?;
     let namespace_id = json::string_field(policy, "namespace_id", "policy")?.to_string();
@@ -169,11 +169,11 @@ pub fn credential_issue(service: &Service, session: &Session, payload: &Value) -
     )?;
     let key = required_key(payload)?;
     let principal_id = json::string_field(payload, "principal_id", "credential")?.to_string();
-    domain::id(&principal_id, "credential")?;
+    record_field_checks::id(&principal_id, "credential")?;
     let namespace_id = match json::require(payload, "namespace_id", "credential")? {
         Value::Null => None,
         Value::String(value) => {
-            domain::id(value, "credential")?;
+            record_field_checks::id(value, "credential")?;
             Some(value.clone())
         }
         _ => {
@@ -239,7 +239,7 @@ pub fn credential_issue(service: &Service, session: &Session, payload: &Value) -
         }
     }
     let staged_id = credential_id.clone();
-    stage::write_stage(&root, &staged_id, &output, &token)?;
+    credential_stage::write_stage(&root, &staged_id, &output, &token)?;
     let output_text = output.to_string_lossy().into_owned();
     let issue = service
         .store
@@ -311,13 +311,13 @@ fn publish_issued(root: &Path, own: Option<&str>, receipt: Value) -> Result<Valu
     if let Some(own) = own
         && own != committed
     {
-        stage::discard_stage(root, own)?;
+        credential_stage::discard_stage(root, own)?;
     }
     // A concurrent replay may finish the same publication first. Only a
     // stage that is still pending afterwards is a failure.
-    if stage::list_ids(root)?.contains(&committed)
-        && let Err(error) = stage::publish_stage(root, &committed)
-        && stage::list_ids(root)?.contains(&committed)
+    if credential_stage::list_ids(root)?.contains(&committed)
+        && let Err(error) = credential_stage::publish_stage(root, &committed)
+        && credential_stage::list_ids(root)?.contains(&committed)
     {
         return Err(crate::error::unavailable(
             "credential",
@@ -332,7 +332,7 @@ pub fn credential_revoke(service: &Service, session: &Session, payload: &Value) 
     service.require_admin(session)?;
     let key = required_key(payload)?;
     let credential_id = json::string_field(payload, "credential_id", "credential")?.to_string();
-    domain::id(&credential_id, "credential")?;
+    record_field_checks::id(&credential_id, "credential")?;
     let actor = session.principal_id.clone();
     let hash = json::canonical_hash(payload);
     service
@@ -461,7 +461,7 @@ pub fn compile_commit(
     payload: &Value,
 ) -> Result<Value> {
     let plan_id = json::string_field(payload, "plan_id", "compile")?.to_string();
-    domain::id(&plan_id, "compile")?;
+    record_field_checks::id(&plan_id, "compile")?;
     let batch = json::require(payload, "batch", "compile")?;
     let namespace_id = json::string_field(batch, "namespace_id", "compile")?.to_string();
     {
@@ -538,12 +538,12 @@ pub fn compile_prepare(service: &Service, session: &Session, payload: &Value) ->
     authorize(&view, session, &namespace_id, "read")?;
     authorize(&view, session, &namespace_id, "compile")?;
     let rules = json::string_field(payload, "rules_sha256", "compile")?.to_string();
-    domain::sha256_hex(&rules, "compile")?;
+    record_field_checks::sha256_hex(&rules, "compile")?;
     for source in array_field(payload, "source_evidence_ids", "compile")? {
         let id = source
             .as_str()
             .ok_or_else(|| invalid("compile", "Evidence id must be a string."))?;
-        domain::id(id, "compile")?;
+        record_field_checks::id(id, "compile")?;
         let current = view
             .get(&EVIDENCE, &[&namespace_id, id])?
             .is_some_and(|row| row.integer("withdrawn").ok() == Some(0));
@@ -557,7 +557,7 @@ pub fn compile_prepare(service: &Service, session: &Session, payload: &Value) ->
         let id = record
             .as_str()
             .ok_or_else(|| invalid("compile", "Record id must be a string."))?;
-        domain::id(id, "compile")?;
+        record_field_checks::id(id, "compile")?;
         let revision_id = view
             .get(&RECORDS, &[&namespace_id, id])?
             .map(|row| row.text("head_revision_id"))
@@ -743,7 +743,7 @@ pub(super) fn write_batch(
         authorize(&*txn, session, namespace_id, action)?;
     }
     let epoch = json::string_field(batch, "expected_generation_epoch", "commit")?.to_string();
-    domain::id(&epoch, "commit")?;
+    record_field_checks::id(&epoch, "commit")?;
     let policy_revision = json::require(batch, "policy_revision", "commit")?
         .as_i64()
         .ok_or_else(|| invalid("commit", "policy_revision must be an integer."))?;
@@ -759,7 +759,7 @@ pub(super) fn write_batch(
     let mut id_map = BTreeMap::new();
     let mut stored_evidence = Vec::new();
     for value in array_field(batch, "evidence", "commit")? {
-        let document = domain::parse_evidence(value, namespace_id)?;
+        let document = record_field_checks::parse_evidence(value, namespace_id)?;
         let content_sha = crypto::hex_encode(&crypto::sha256(&document.raw));
         if let Some(existing) = find_duplicate(&*txn, namespace_id, &content_sha)? {
             id_map.insert(document.evidence_id.clone(), existing.clone());
@@ -880,9 +880,9 @@ fn withdraw_one(txn: &mut WriteTxn<'_>, namespace_id: &str, value: &Value) -> Re
     let digest = json::string_field(value, "body_sha256", "withdrawal")?.to_string();
     let reason = json::string_field(value, "reason", "withdrawal")?.to_string();
     let recorded = json::string_field(value, "recorded_at", "withdrawal")?.to_string();
-    domain::id(&evidence_id, "withdrawal")?;
-    domain::id(&event_id, "withdrawal")?;
-    domain::sha256_hex(&digest, "withdrawal")?;
+    record_field_checks::id(&evidence_id, "withdrawal")?;
+    record_field_checks::id(&event_id, "withdrawal")?;
+    record_field_checks::sha256_hex(&digest, "withdrawal")?;
     time_utc::parse(&recorded)?;
     if reason.is_empty() {
         return Err(invalid("withdrawal", "Withdrawal reason is required."));
@@ -1024,10 +1024,11 @@ fn write_revision(
                 "Citation digest is not current evidence.",
             ));
         }
-        strongest = domain::strongest(&strongest, cited.str("classification")?)?.to_string();
+        strongest =
+            record_field_checks::strongest(&strongest, cited.str("classification")?)?.to_string();
         evidence_ids.push(evidence_id);
     }
-    if domain::rank(&classification)? < domain::rank(&strongest)? {
+    if record_field_checks::rank(&classification)? < record_field_checks::rank(&strongest)? {
         return Err(invalid(
             "revision",
             "Revision classification is weaker than its sources.",
@@ -1039,7 +1040,7 @@ fn write_revision(
             .ok_or_else(|| conflict("revision", "Parent revision is missing."))?;
         let document = json::parse(parent_row.str("document_json")?.as_bytes())?;
         let parent_class = json::string_field(&document, "classification", "revision")?;
-        if domain::rank(&classification)? < domain::rank(parent_class)? {
+        if record_field_checks::rank(&classification)? < record_field_checks::rank(parent_class)? {
             return Err(invalid(
                 "revision",
                 "Revision classification is weaker than its parent.",
@@ -1112,11 +1113,11 @@ fn index_record(
     let mut counts = BTreeMap::new();
     let mut edges = Vec::new();
     if eligible {
-        for token in crate::analyzer::tokens(body) {
+        for token in crate::text_tokens::tokens(body) {
             *counts.entry(token).or_insert(0) += 1;
         }
         for name in [key, title].into_iter().chain(aliases_of(document)) {
-            for token in crate::analyzer::tokens(name) {
+            for token in crate::text_tokens::tokens(name) {
                 *counts.entry(token).or_insert(0) += NAME_WEIGHT;
             }
         }
@@ -1134,7 +1135,7 @@ fn index_record(
     txn.replace_terms(namespace_id, record_id, &counts)?;
     txn.replace_edges(namespace_id, record_id, &edges)?;
     let entry = eligible.then(|| {
-        let tokens = crate::analyzer::estimate_tokens(body);
+        let tokens = crate::text_tokens::estimate_tokens(body);
         Value::object([
             ("id", Value::from(record_id)),
             ("title", Value::from(title)),
@@ -1184,8 +1185,8 @@ fn validate_dependencies(
     for dependency in dependencies {
         let relation = json::string_field(dependency, "relation", "revision")?;
         let target = json::string_field(dependency, "record_id", "revision")?.to_string();
-        domain::id(&target, "revision")?;
-        domain::id(
+        record_field_checks::id(&target, "revision")?;
+        record_field_checks::id(
             json::string_field(dependency, "revision_id", "revision")?,
             "revision",
         )?;
@@ -1437,7 +1438,7 @@ fn ranked(scores: BTreeMap<String, f32>) -> Vec<String> {
 
 fn lexical_ranking(view: &dyn Reader, namespace_id: &str, text: &str) -> Result<Vec<String>> {
     let mut scores: BTreeMap<String, f32> = BTreeMap::new();
-    for token in crate::analyzer::tokens(text) {
+    for token in crate::text_tokens::tokens(text) {
         let postings = view.postings(namespace_id, &token)?;
         if postings.is_empty() {
             continue;
@@ -1462,7 +1463,7 @@ fn semantic_ranking(
     let scores = view
         .vectors(namespace_id)?
         .into_iter()
-        .map(|(record_id, vector)| (record_id, embed::similarity(&query, &vector)))
+        .map(|(record_id, vector)| (record_id, text_embedding_model::similarity(&query, &vector)))
         .collect();
     Ok(ranked(scores))
 }
@@ -1991,7 +1992,7 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
             .text("namespace_id")?,
         None => json::string_field(payload, "namespace_id", "maintain")?.to_string(),
     };
-    domain::id(&namespace_id, "maintain")?;
+    record_field_checks::id(&namespace_id, "maintain")?;
     let expire_days = match payload.get("expire_days") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -2843,7 +2844,7 @@ fn finish_idempotent(
 }
 fn required_key(payload: &Value) -> Result<String> {
     let key = json::string_field(payload, "idempotency_key", "idempotency")?.to_string();
-    domain::id(&key, "idempotency")?;
+    record_field_checks::id(&key, "idempotency")?;
     Ok(key)
 }
 
@@ -2860,10 +2861,10 @@ fn validate_policy(policy: &Value, existing_namespace: bool) -> Result<()> {
         ],
         "policy",
     )?;
-    domain::require_version(policy, "policy")?;
-    domain::require_type(policy, "namespace_policy")?;
+    record_field_checks::require_version(policy, "policy")?;
+    record_field_checks::require_type(policy, "namespace_policy")?;
     if existing_namespace {
-        domain::id(
+        record_field_checks::id(
             json::string_field(policy, "namespace_id", "policy")?,
             "policy",
         )?;
@@ -2879,7 +2880,7 @@ fn validate_policy(policy: &Value, existing_namespace: bool) -> Result<()> {
         .as_array()
         .ok_or_else(|| invalid("policy", "grants must be an array."))?;
     for grant in grants {
-        domain::id(
+        record_field_checks::id(
             json::string_field(grant, "principal_id", "policy")?,
             "policy",
         )?;
@@ -2894,8 +2895,8 @@ fn validate_policy(policy: &Value, existing_namespace: bool) -> Result<()> {
 }
 
 fn validate_revision_shape(revision: &Value, namespace_id: &str) -> Result<()> {
-    domain::require_version(revision, "revision")?;
-    domain::require_type(revision, "revision")?;
+    record_field_checks::require_version(revision, "revision")?;
+    record_field_checks::require_type(revision, "revision")?;
     if json::string_field(revision, "namespace_id", "revision")? != namespace_id {
         return Err(invalid(
             "revision",

@@ -4,14 +4,14 @@
 //! one hook command: files about to be created, what the user said, the
 //! summary a compaction made.
 
-use crate::agent_cli::{self, Arguments, field, items};
-use crate::analyzer::{estimate_tokens, fill_level};
+use crate::broker::CallResult;
 use crate::config::Config;
 use crate::crypto;
 use crate::error::{Result, invalid, truncate};
-use crate::guard;
 use crate::json::{self, Value};
-use crate::service::CallResult;
+use crate::page_commands::{self, Arguments, field, items};
+use crate::stray_document_rules;
+use crate::text_tokens::{estimate_tokens, fill_level};
 use crate::time_utc;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -71,7 +71,7 @@ impl Engine {
     /// the harness's decision or context on stdout.
     fn ask(&self, operation: &str, payload: &Value) -> Result<Option<Value>> {
         Ok(
-            match agent_cli::call(&self.config, self.path.as_deref(), operation, payload)? {
+            match page_commands::call(&self.config, self.path.as_deref(), operation, payload)? {
                 CallResult::Done(value) => Some(value),
                 CallResult::Rejected(envelope) => {
                     crate::error::present(&envelope, false);
@@ -84,7 +84,7 @@ impl Engine {
     /// The answer, or the refusal as the line an agent reads.
     fn tell(&self, operation: &str, payload: &Value) -> Result<std::result::Result<Value, Value>> {
         Ok(
-            match agent_cli::call(&self.config, self.path.as_deref(), operation, payload)? {
+            match page_commands::call(&self.config, self.path.as_deref(), operation, payload)? {
                 CallResult::Done(value) => Ok(value),
                 CallResult::Rejected(envelope) => Err(envelope),
             },
@@ -100,10 +100,10 @@ struct Work {
 
 impl Work {
     fn at(directory: &Path, name: Option<&str>) -> Self {
-        let place = guard::place_of(directory);
+        let place = stray_document_rules::place_of(directory);
         let key = match name {
-            Some(name) => guard::slug(name),
-            None => guard::work_key(&place),
+            Some(name) => stray_document_rules::slug(name),
+            None => stray_document_rules::work_key(&place),
         };
         Self { key, place }
     }
@@ -139,7 +139,7 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
     let work = Work::at(&here()?, arguments.flag("--work"));
     let outcome = match arguments.command.as_str() {
         "resume" => {
-            let budget = agent_cli::number(arguments, "--budget")?
+            let budget = page_commands::number(arguments, "--budget")?
                 .and_then(|value| value.as_i64())
                 .unwrap_or(BUDGET);
             resume(
@@ -161,14 +161,14 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
             // The state is a page: it is written whole, or one section of
             // it or an addition as `remember` takes them.
             let page = arguments.for_page(work.page("state"), &truncate(&title, 200));
-            let mut payload = agent_cli::payload_of(&page)?;
+            let mut payload = page_commands::payload_of(&page)?;
             if let Value::Object(fields) = &mut payload {
                 fields.retain(|(name, _)| name != "space");
                 fields.push(("space".to_string(), Value::from(SPACE)));
             }
             engine
                 .tell("remember", &payload)?
-                .map(|receipt| agent_cli::render("remember", &receipt))
+                .map(|receipt| page_commands::render("remember", &receipt))
         }
         _ => {
             let [path] = arguments.operands.as_slice() else {
@@ -186,14 +186,14 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
             let path = here()?.join(local(path));
             // One allowance must not switch the rule off for a whole place
             // of work or for more than one.
-            let place = guard::place_of(&here()?);
+            let place = stray_document_rules::place_of(&here()?);
             let names = path
                 .components()
                 .filter(|part| matches!(part, Component::Normal(_)))
                 .count();
             if path.join(".git").exists()
-                || guard::path_id(&path) == guard::path_id(&place)
-                || guard::within(&place, &path)
+                || stray_document_rules::path_id(&path) == stray_document_rules::path_id(&place)
+                || stray_document_rules::within(&place, &path)
                 || names < 2
             {
                 return Err(invalid(
@@ -202,7 +202,7 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
                      Allow the file, or a directory inside the place.",
                 ));
             }
-            if guard::knowledge(&path) {
+            if stray_document_rules::knowledge(&path) {
                 return Err(invalid(
                     "cli",
                     "That name is knowledge and the path is outside any repository: no \
@@ -255,7 +255,7 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
 }
 
 fn allowance(path: &Path) -> String {
-    format!("allow.{}", guard::path_id(path))
+    format!("allow.{}", stray_document_rules::path_id(path))
 }
 
 /// A path as this system spells it: Git Bash on Windows writes `C:\x` as
@@ -550,7 +550,7 @@ fn hook(arguments: &Arguments) -> Result<String> {
     // gives a model what a tool-call hook returns as context. What those
     // two have to say waits in a page for the next tool call of the session.
     let part = |part: &str| {
-        let session = guard::slug(event.text("session_id", "sessionId"));
+        let session = stray_document_rules::slug(event.text("session_id", "sessionId"));
         format!("pending.{session}.{part}")
     };
     match name.as_str() {
@@ -748,7 +748,7 @@ fn project_of(place: &Path) -> Option<String> {
             .to_path_buf()
     };
     let name = root.file_name()?.to_str()?;
-    Some(guard::slug(&name.replace('_', "-")))
+    Some(stray_document_rules::slug(&name.replace('_', "-")))
 }
 
 /// The projects whose pages an agent working at `place` is not pointed to:
@@ -864,9 +864,11 @@ fn memory_of(path: &Path) -> Option<String> {
     let kept = path.extension()? == "md"
         && !stem.eq_ignore_ascii_case("memory")
         && matches!(directory.file_name()?.to_str()?, "memory" | "memories")
-        && (harness_homes().iter().any(|home| guard::within(path, home))
+        && (harness_homes()
+            .iter()
+            .any(|home| stray_document_rules::within(path, home))
             || owner.join("MEMORY.md").is_file());
-    kept.then(|| guard::slug(owner.file_name()?.to_str()?).into())
+    kept.then(|| stray_document_rules::slug(owner.file_name()?.to_str()?).into())
         .flatten()
 }
 
@@ -898,7 +900,7 @@ fn written(event: &Event) -> Vec<String> {
 /// leaves the file, and so the page, as it was.
 fn recorded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<String> {
     let targets = if event.text("tool_name", "toolName") == "apply_patch" {
-        guard::patched_by(given(event, "command"))
+        stray_document_rules::patched_by(given(event, "command"))
     } else {
         written(event)
     };
@@ -940,7 +942,10 @@ fn mirrored(arguments: &Arguments, owner: &str, path: &Path, content: &str) -> R
         &Value::object([
             (
                 "key",
-                Value::from(format!("memory.{owner}.{}", guard::slug(stem))),
+                Value::from(format!(
+                    "memory.{owner}.{}",
+                    stray_document_rules::slug(stem)
+                )),
             ),
             (
                 "title",
@@ -957,16 +962,16 @@ fn mirrored(arguments: &Arguments, owner: &str, path: &Path, content: &str) -> R
 fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<String> {
     let command = given(event, "command");
     let targets = if event.text("tool_name", "toolName") == "apply_patch" {
-        guard::added_by(command)
+        stray_document_rules::added_by(command)
     } else if !command.is_empty() {
-        guard::written_by(command)
+        stray_document_rules::written_by(command)
     } else {
         written(event)
     };
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let path = directory.join(local(target));
-        let word = guard::stray(&path);
-        let outside = guard::outside(&path);
+        let word = stray_document_rules::stray(&path);
+        let outside = stray_document_rules::outside(&path);
         let why = match word {
             Some(word) => format!("`{word}`"),
             None if outside => "outside any repository".to_string(),
@@ -978,7 +983,7 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
         let engine = Engine::open(arguments)?;
         // Named as knowledge and outside every repository, it is knowledge
         // whoever asked for the file: no allowance lets it through.
-        let knowledge = guard::knowledge(&path);
+        let knowledge = stray_document_rules::knowledge(&path);
         // Otherwise the file, or a directory it lies in, may have been
         // allowed. Without an engine to ask, the file is let through.
         if !knowledge {
@@ -1122,7 +1127,7 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
         .iter()
         .chain(items(&found, "more"))
         .take(HINTS)
-        .map(agent_cli::named)
+        .map(page_commands::named)
         .collect::<Vec<_>>();
     if hints.is_empty() {
         return Ok(String::new());

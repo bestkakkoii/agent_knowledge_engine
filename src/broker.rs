@@ -1,11 +1,11 @@
 //! Authenticated local broker. Each accepted connection uses its own
 //! current-thread runtime. A blocked session never delays another one.
 
-use crate::app::{self, Service};
 use crate::config::Config;
 use crate::crypto;
 use crate::error::{self, Code, Error, Result, conflict, invalid, unavailable};
 use crate::json::{self, Value};
+use crate::operations::{self, Service};
 use crate::platform::{self, pipe};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -92,7 +92,7 @@ fn authenticated_broker(config: &Config) -> Result<bool> {
     if !config.credential_file.is_file() {
         return Ok(false);
     }
-    let Ok(token) = app::read_token(&config.credential_file) else {
+    let Ok(token) = operations::read_token(&config.credential_file) else {
         return Ok(false);
     };
     let mut client = match pipe::connect(&config.endpoint) {
@@ -203,7 +203,7 @@ fn lock_modified_ms(path: &Path) -> Result<u128> {
 }
 
 pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallResult> {
-    let token = app::read_token(&config.credential_file)?;
+    let token = operations::read_token(&config.credential_file)?;
     let connected = pipe::connect(&config.endpoint);
     if connected.is_err() {
         // No broker answers. While the store volume is gone a new one cannot
@@ -282,7 +282,7 @@ pub fn serve(config: &Config) -> Result<i32> {
             error::internal("broker", "The broker runtime could not start.")
                 .with_io("build_runtime", &error)
         })?;
-    let service = runtime.block_on(app::open_service(config))?;
+    let service = runtime.block_on(operations::open_service(config))?;
     let lock = acquire_lock(&config.data_root)?;
     let trace = crypto::current_or_new();
     // No connection is accepted yet, so no credential issue is in flight.
@@ -332,9 +332,11 @@ pub fn serve(config: &Config) -> Result<i32> {
         let service = service.clone();
         std::thread::spawn(move || {
             let trace = crypto::current_or_new();
-            if let Err(error) =
-                app::embed_missing(&service.store, service.model.clone(), service.deadline_ms)
-            {
+            if let Err(error) = operations::embed_missing(
+                &service.store,
+                service.model.clone(),
+                service.deadline_ms,
+            ) {
                 service.record_background_failure("embed_missing", &trace, error.stable);
             }
         });
@@ -518,7 +520,7 @@ fn fresh_trace() -> String {
     crypto::trace_id()
 }
 
-async fn authenticate_frame(service: &Service, frame: &Value) -> Result<app::Session> {
+async fn authenticate_frame(service: &Service, frame: &Value) -> Result<operations::Session> {
     json::reject_unknown(
         frame,
         &["schema_version", "operation", "token", "trace_id"],
@@ -536,7 +538,7 @@ async fn authenticate_frame(service: &Service, frame: &Value) -> Result<app::Ses
 
 async fn dispatch_frame(
     service: &Service,
-    session: &app::Session,
+    session: &operations::Session,
     frame: &Value,
     trace_id: &str,
 ) -> Result<Value> {

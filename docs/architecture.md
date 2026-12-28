@@ -1,7 +1,7 @@
 # Architecture
 
 How `ake` works and why. Numbers quoted here come from
-[validation](validation.md), which says how each was measured.
+[validation](measurements_and_known_limits.md), which says how each was measured.
 
 ## Shape
 
@@ -70,7 +70,7 @@ event as JSON, and the engine answers where the agent is:
   the file as it then reads, so a call that was denied or failed leaves the
   page as it was.
 
-`src/guard.rs` holds the name rules and reads no store, so the check costs a
+`src/stray_document_rules.rs` holds the name rules and reads no store, so the check costs a
 process start. A hook that fails lets the agent continue.
 
 Grok drops what a prompt hook or a session-start hook prints and gives a
@@ -130,7 +130,7 @@ append. Page-oriented engines pay that on every commit: the SQLite-family
 engine used first reached 35 writes/s at 32 clients, and a B-tree engine about
 140. A log-structured store appends, and one writer thread turns the writes of
 many clients into one journal batch and one flush. The decision record is
-[adr/0001](adr/0001-production-storage.md).
+[log-structured storage decision](why_storage_is_log_structured.md).
 
 Every mutation is a job sent to the writer thread. A job runs against an
 overlay that shows its own writes and those of earlier jobs in the group; a
@@ -211,7 +211,7 @@ paraphrase. The model is
 used as published and never trained here. It is a static embedding: one
 vector per token of a 200,000-token multilingual vocabulary, and the vector
 of a text is the mean of its tokens' vectors. There is no network to run, so
-`src/embed.rs` is the tokenizer and a table lookup with no inference runtime;
+`src/text_embedding_model.rs` is the tokenizer and a table lookup with no inference runtime;
 the table is 103 MB at 512 dimensions in int8 and loads in 0.3 s.
 
 A page's vector covers its key, title, aliases and the first 80 tokens of its

@@ -1,5 +1,5 @@
 fn main() {
-    let code = match ake::cli::run() {
+    let code = match ake::record_and_admin_commands::run() {
         Ok(code) => code,
         Err(error) => {
             let trace = ake::crypto::current_or_new();

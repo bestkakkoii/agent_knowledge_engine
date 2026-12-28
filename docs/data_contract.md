@@ -1,6 +1,6 @@
 # Data and lifecycle contract
 
-JSON Schema in contracts/engine_schema.json owns structural validation. This
+JSON Schema in contracts/wire_record_schema.json owns structural validation. This
 document owns cross-record semantics, transaction rules and derived behavior.
 Schema conformance alone never establishes authorization or truth.
 

@@ -2,7 +2,7 @@
 
 This document owns product/toolchain policy. The concrete verifier bootstrap,
 source-lock format, exact versions/hashes and command instructions are owned by
-[dependencies/readme.md](../dependencies/readme.md).
+[verification_tools/README.md](../verification_tools/README.md).
 
 ## Product resolution contract
 
@@ -66,7 +66,7 @@ Current native rpds/Ruff and mypy's native closure cannot be built here without
 a Rust toolchain. The owner's policy forbids forcing that large installation.
 Therefore the verifier records a narrow, reproducible exception for compatible
 verification binaries/installed packages, while retaining separately observed
-main source pins. Exact scope and artifact hashes are in dependencies/readme.md
+main source pins. Exact scope and artifact hashes are in verification_tools/README.md
 and its lock files. This exception is not permission to use registry releases as
 production dependencies or to claim those verifier binaries were built from main.
 

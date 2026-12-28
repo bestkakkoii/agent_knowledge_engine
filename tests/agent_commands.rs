@@ -34,7 +34,7 @@ impl Machine {
     }
 
     /// A machine whose embedding model knows the given subjects; see
-    /// `ake::embed::write_fixture`. No subjects, no model.
+    /// `ake::text_embedding_model::write_fixture`. No subjects, no model.
     fn with_model(subjects: &[&[&str]]) -> Self {
         let id = crypto::random_id().expect("id");
         let root = std::env::temp_dir().join(format!("ake-agent-{id}"));
@@ -47,7 +47,7 @@ impl Machine {
         };
         let model = root.join("model.bin");
         if !subjects.is_empty() {
-            ake::embed::write_fixture(&model, subjects).expect("model");
+            ake::text_embedding_model::write_fixture(&model, subjects).expect("model");
         }
         let document = Value::object([
             ("schema_version", Value::from(1)),

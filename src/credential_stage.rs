@@ -21,9 +21,9 @@
 //! covered. Power loss is not claimed.
 
 use crate::crypto;
-use crate::domain;
 use crate::error::{self, Result, conflict, invalid, unavailable};
 use crate::platform;
+use crate::record_field_checks;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -54,7 +54,7 @@ pub fn stage_dir(root: &Path) -> PathBuf {
 }
 
 fn stage_path(root: &Path, credential_id: &str) -> Result<PathBuf> {
-    domain::id(credential_id, "credential")?;
+    record_field_checks::id(credential_id, "credential")?;
     Ok(stage_dir(root).join(credential_id))
 }
 
@@ -157,7 +157,7 @@ pub fn list_ids(root: &Path) -> Result<Vec<String>> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if domain::id(&name, "credential").is_ok() {
+        if record_field_checks::id(&name, "credential").is_ok() {
             ids.push(name);
         }
     }

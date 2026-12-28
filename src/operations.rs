@@ -1,19 +1,19 @@
 //! Authorization, transactions and retrieval. One code path serves the CLI and the broker.
 
-mod agent;
-mod work;
+mod pages;
+mod records;
 
-pub use work::{embed_missing, restore_backup};
+pub use records::{embed_missing, restore_backup};
 
 use crate::config::Config;
+use crate::credential_stage;
 use crate::crypto::{self, random_id};
-use crate::domain;
-use crate::embed::Model;
 use crate::error::{Result, conflict, denied, invalid, missing, unavailable};
 use crate::json::{self, Value};
 use crate::platform;
-use crate::stage;
+use crate::record_field_checks;
 use crate::store::{self, CREDENTIALS, NAMESPACES, Reader, Row, Store};
+use crate::text_embedding_model::Model;
 use crate::time_utc;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -147,14 +147,14 @@ pub async fn initialize(config: &Config) -> Result<Value> {
             .map_err(|error| invalid("store", error.to_string()))?;
         for entry in entries {
             let entry = entry.map_err(|error| invalid("store", error.to_string()))?;
-            if stage::stage_dir(&config.data_root).file_name()
+            if credential_stage::stage_dir(&config.data_root).file_name()
                 != Some(entry.file_name().as_os_str())
             {
                 return Err(conflict("store", "The data root is not empty."));
             }
         }
-        for id in stage::list_ids(&config.data_root)? {
-            stage::discard_stage(&config.data_root, &id)?;
+        for id in credential_stage::list_ids(&config.data_root)? {
+            credential_stage::discard_stage(&config.data_root, &id)?;
         }
     } else {
         std::fs::create_dir_all(&config.data_root)
@@ -179,7 +179,7 @@ pub async fn initialize(config: &Config) -> Result<Value> {
     let receipt_credential = credential_id.clone();
     let receipt_principal = principal_id.clone();
     let receipt_expires = expires.clone();
-    stage::write_stage(
+    credential_stage::write_stage(
         &config.data_root,
         &receipt_credential,
         &config.credential_file,
@@ -188,7 +188,7 @@ pub async fn initialize(config: &Config) -> Result<Value> {
     let store = match Store::create(&database) {
         Ok(store) => store,
         Err(error) => {
-            let _ = stage::discard_stage(&config.data_root, &receipt_credential);
+            let _ = credential_stage::discard_stage(&config.data_root, &receipt_credential);
             return Err(error);
         }
     };
@@ -218,7 +218,7 @@ pub async fn initialize(config: &Config) -> Result<Value> {
         discard_uncommitted_stage(&config.data_root, &store, &receipt_credential);
         return Err(error);
     }
-    stage::publish_stage(&config.data_root, &receipt_credential)?;
+    credential_stage::publish_stage(&config.data_root, &receipt_credential)?;
     drop(store);
     Ok(Value::object([
         ("schema_version", Value::from(1)),
@@ -323,7 +323,7 @@ fn resume_initialize(config: &Config) -> Result<Value> {
 /// before the first connection is accepted.
 fn settle_stages(root: &Path, view: &dyn Reader) -> Result<StageReport> {
     let mut report = StageReport::default();
-    for id in stage::list_ids(root)? {
+    for id in credential_stage::list_ids(root)? {
         match settle_stage(root, view, &id) {
             Ok(Some(destination)) => report.published.push((id, destination)),
             Ok(None) => {}
@@ -336,29 +336,29 @@ fn settle_stages(root: &Path, view: &dyn Reader) -> Result<StageReport> {
 fn settle_stage(root: &Path, view: &dyn Reader, id: &str) -> Result<Option<PathBuf>> {
     let Some(row) = view.get(&CREDENTIALS, &[id])? else {
         // The row never committed, so the token never became valid.
-        stage::discard_stage(root, id)?;
+        credential_stage::discard_stage(root, id)?;
         return Ok(None);
     };
     if !row.is_null("revoked_at")? {
         // A revoked token is not worth publishing.
-        stage::discard_stage(root, id)?;
+        credential_stage::discard_stage(root, id)?;
         return Ok(None);
     }
-    let staged = stage::read_stage(root, id)?;
+    let staged = credential_stage::read_stage(root, id)?;
     if row.str("token_hash")? != staged.token_hash {
         return Err(crate::error::corrupt(
             "credential",
             "Stored credential digest does not match the stage.",
         ));
     }
-    Ok(Some(stage::publish_stage(root, id)?))
+    Ok(Some(credential_stage::publish_stage(root, id)?))
 }
 
 /// After a failed commit, drop the stage only when the credential row is
 /// provably absent. An unreadable outcome keeps the stage for the next settle.
 pub(crate) fn discard_uncommitted_stage(root: &Path, store: &Store, id: &str) {
     if matches!(store.snapshot().exists(&CREDENTIALS, &[id]), Ok(false)) {
-        let _ = stage::discard_stage(root, id);
+        let _ = credential_stage::discard_stage(root, id);
     }
 }
 
@@ -475,7 +475,7 @@ impl Service {
         request_id: &str,
         payload: &Value,
     ) -> Result<Value> {
-        domain::id(request_id, "request")?;
+        record_field_checks::id(request_id, "request")?;
         let view = self.store.snapshot();
         let live = session_of(
             &view
@@ -486,32 +486,32 @@ impl Service {
             "doctor" => self.doctor(&view),
             "serve_status" => Ok(self.status_document()),
             "serve_stop" => self.serve_stop(&live),
-            "namespace_create" => work::namespace_create(self, &live, payload),
-            "policy_apply" => work::policy_apply(self, &live, payload),
-            "credential_issue" => work::credential_issue(self, &live, payload),
-            "credential_revoke" => work::credential_revoke(self, &live, payload),
-            "evidence_put" => work::evidence_put(self, &live, request_id, payload),
-            "evidence_withdraw" => work::evidence_withdraw(self, &live, request_id, payload),
-            "record_get" => work::record_get(self, &live, payload),
-            "query" => work::query(self, &live, request_id, payload),
-            "compile_prepare" => work::compile_prepare(self, &live, payload),
-            "compile_commit" => work::compile_commit(self, &live, request_id, payload),
-            "record_revise" => work::record_revise(self, &live, request_id, payload),
-            "record_revoke" => work::record_revoke(self, &live, request_id, payload),
-            "record_generalize" => work::record_generalize(self, &live, request_id, payload),
-            "operation_get" => work::operation_get(self, &live, payload),
-            "lint" => work::lint(self, &live, payload),
-            "maintain_run" => work::maintain_run(self, &live, payload),
-            "bundle_export" => work::bundle_export(self, &live, payload),
-            "bundle_import" => work::bundle_import(self, &live, request_id, payload),
-            "backup_create" => work::backup_create(self, &live, payload),
-            "schema_migrate" => work::schema_migrate(self, &live, payload),
-            "rag_context" => work::rag_context(self, &live, request_id, payload),
-            "remember" => agent::remember(self, &live, request_id, payload),
-            "forget" => agent::forget(self, &live, request_id, payload),
-            "recall" => agent::recall(self, &live, payload),
-            "get" => agent::page_get(self, &live, payload),
-            "index" => agent::index(self, &live, payload),
+            "namespace_create" => records::namespace_create(self, &live, payload),
+            "policy_apply" => records::policy_apply(self, &live, payload),
+            "credential_issue" => records::credential_issue(self, &live, payload),
+            "credential_revoke" => records::credential_revoke(self, &live, payload),
+            "evidence_put" => records::evidence_put(self, &live, request_id, payload),
+            "evidence_withdraw" => records::evidence_withdraw(self, &live, request_id, payload),
+            "record_get" => records::record_get(self, &live, payload),
+            "query" => records::query(self, &live, request_id, payload),
+            "compile_prepare" => records::compile_prepare(self, &live, payload),
+            "compile_commit" => records::compile_commit(self, &live, request_id, payload),
+            "record_revise" => records::record_revise(self, &live, request_id, payload),
+            "record_revoke" => records::record_revoke(self, &live, request_id, payload),
+            "record_generalize" => records::record_generalize(self, &live, request_id, payload),
+            "operation_get" => records::operation_get(self, &live, payload),
+            "lint" => records::lint(self, &live, payload),
+            "maintain_run" => records::maintain_run(self, &live, payload),
+            "bundle_export" => records::bundle_export(self, &live, payload),
+            "bundle_import" => records::bundle_import(self, &live, request_id, payload),
+            "backup_create" => records::backup_create(self, &live, payload),
+            "schema_migrate" => records::schema_migrate(self, &live, payload),
+            "rag_context" => records::rag_context(self, &live, request_id, payload),
+            "remember" => pages::remember(self, &live, request_id, payload),
+            "forget" => pages::forget(self, &live, request_id, payload),
+            "recall" => pages::recall(self, &live, payload),
+            "get" => pages::page_get(self, &live, payload),
+            "index" => pages::index(self, &live, payload),
             _ => Err(invalid("request", "Operation is not recognized.")),
         }
     }
@@ -594,7 +594,8 @@ impl Service {
             (
                 "pending_credential_stages",
                 Value::from(
-                    i64::try_from(stage::list_ids(&self.data_root)?.len()).unwrap_or(i64::MAX),
+                    i64::try_from(credential_stage::list_ids(&self.data_root)?.len())
+                        .unwrap_or(i64::MAX),
                 ),
             ),
         ]))
@@ -627,7 +628,7 @@ pub(crate) fn authorize(
     namespace_id: &str,
     action: &str,
 ) -> Result<()> {
-    domain::id(namespace_id, "namespace")?;
+    record_field_checks::id(namespace_id, "namespace")?;
     // The owner can issue itself any grant, so asking it to do so first
     // would add a step and no protection.
     if session.owner_admin {

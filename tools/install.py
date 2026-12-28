@@ -105,7 +105,8 @@ GROK_MEMORY_OFF = (
 )
 PIPES = chr(92) * 2 + "." + chr(92) + "pipe" + chr(92)
 MODEL = "https://huggingface.co/hotchpotch/bekko-static-embedding-v1/resolve/c18167b8f244c1bc6de21ce9b710bac8a29c4615/"
-# name in the model directory: (path under MODEL, bytes, SHA-256); see docs/dependencies.md
+# name in the model directory: (path under MODEL, bytes, SHA-256)
+# See docs/dependency_pinning_policy.md.
 TOKENIZER = (
     "tokenizer.json",
     5_104_874,

@@ -144,7 +144,8 @@ fn write_config(path: &Path, data_root: &Path, endpoint: &str, credential: &Path
     // A model of two subjects stands in for the real embedding table.
     let model = path.with_file_name("model.bin");
     if semantic && !model.exists() {
-        ake::embed::write_fixture(&model, &[&["unique", "phrase"], &["other"]]).expect("model");
+        ake::text_embedding_model::write_fixture(&model, &[&["unique", "phrase"], &["other"]])
+            .expect("model");
     }
     let document = Value::object([
         ("schema_version", Value::from(1)),
@@ -1350,7 +1351,7 @@ type GoldQuery = (&'static str, Vec<&'static str>);
 fn load_gold() -> (Vec<GoldDoc>, Vec<GoldQuery>) {
     let mut docs = Vec::new();
     let mut queries = Vec::new();
-    for line in include_str!("fixtures/lexical_gold.txt").lines() {
+    for line in include_str!("fixtures/word_search_relevance_judgments.txt").lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -1394,7 +1395,7 @@ fn hit_ids(value: &Value) -> HashSet<String> {
 
 #[cfg(windows)]
 #[test]
-fn gate_lexical_gold_recall_at_20() {
+fn word_search_relevance_gate_at_20() {
     let (docs, queries) = load_gold();
     assert!(queries.len() >= 100, "gold queries {}", queries.len());
     let (scratch, broker, worker, namespace_id, epoch) = provision(false);

@@ -12,12 +12,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test                                  # unit, agent commands, broker round trip
 python tools/check_contracts.py             # record-level schema, example bundle, Skill metadata
 python -m unittest discover -s tests
-python tools/resolve_sources.py --check
-python -m ruff format --check tools tests dependencies
-python -m ruff check tools tests dependencies
-python -m mypy tools tests dependencies
+python tools/lock_verification_sources.py --check
+python -m ruff format --check tools tests verification_tools
+python -m ruff check tools tests verification_tools
+python -m mypy tools tests verification_tools
 gitleaks git --no-banner --redact .         # every commit; no finding is allowed
-python tools/upgrade_check.py --old <ake of main> --new <ake of the candidate>   # a change to how a store is read or written
+python tools/check_store_compatibility.py --old <ake of main> --new <ake of the candidate>   # a change to how a store is read or written
 ```
 
 CI runs the Python checks on Windows and Linux and the cargo steps on
@@ -94,7 +94,7 @@ build, clients are separate `ake` processes.
 | 100 random 4 KiB pages | 18 ms |
 | 1000 random 4 KiB pages | 140 ms |
 
-### Writes through the broker (`tools/workload.py`)
+### Writes through the broker (`tools/measure_broker_load.py`)
 
 Each write is one record revision with its evidence, about 70 keys.
 
@@ -113,7 +113,7 @@ development host, with the 512-dimension model loaded and 1,476 pages in two
 spaces, held a working set of 274 MB and 366 MB of private memory
 (2026-12-08).
 
-### Reading a store an earlier build wrote (`tools/upgrade_check.py`)
+### Reading a store an earlier build wrote (`tools/check_store_compatibility.py`)
 
 From the build of 539196a to the candidate of 2026-12-08: the pages, the
 recall, a revision, emptied aliases and links, and a backup restored as a
@@ -122,7 +122,7 @@ A 39.9 MB backup of the development host's store, written by the build of
 539196a, restored by the candidate: 155 shared pages, and recall from a cold
 start gave the same pages as the live store for each of 8 questions.
 
-### Recall on a real corpus (`tools/recall_eval.py`)
+### Recall on a real corpus (`tools/measure_recall_quality.py`)
 
 Corpus: 287 real instruction documents, 2.5 MB, English with some Chinese,
 most of them long. Four sets of questions, eight pages at most:
@@ -215,7 +215,7 @@ host.
 covering English, Traditional Chinese, multiple topics, an identifier and an
 unrelated question. Compare installed build `4eb5eda` and the candidate in
 alternating blocks on the same disposable store. Use the persistent IPC session from
-`tools/workload.py` and time `recall` with `strategy: "hint"`, budget 200
+`tools/measure_broker_load.py` and time `recall` with `strategy: "hint"`, budget 200
 and up to four pages. Report the same queries using `auto` and `topk` as
 output controls.
 
@@ -351,20 +351,20 @@ fixed and leaves this table.
 
 | Limit | Why it stays | Where |
 | --- | --- | --- |
-| `schema migrate` accepts only version 1 to 1 and changes nothing. | Only schema version 1 exists; the migration is written with version 2. | `src/app/work.rs` `schema_migrate` |
-| `query` never returns a continuation cursor. | No caller pages through it; agents use `recall`, `get` and `index`, which take a budget. | `src/app/work.rs` `query` |
-| A question the store cannot answer still gets a page that shares enough of it (1.4 pages, 937 tokens at a 1500-token budget, above). | Telling a near match from an answer takes a judgment recall does not make; it only says when no page fits closely. The prompt hook, which runs unasked, uses the stricter rule and names titles only. | `src/app/agent.rs` `recall` |
-| The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | Linear in pages; at 29,000 pages a whole command takes 0.44 s. | `src/app/agent.rs` `recall` |
-| A question in another language than its page scores 0.2 to 0.35 by meaning and is given no hint. | A limit of the static model; recall asked for on purpose still finds such pages by their aliases. | `src/session.rs` `prompted` |
-| Each prompt is a page in the `work` space, kept until `maintain run` with `expire_days` removes the work pages left alone that long; nothing runs it unless the deployment schedules it. Allowances are kept whatever their age, and space `main` is never expired. A page still changing keeps every revision: a state or summary revised daily grows by that much. Text an orchestrator injects as a prompt, other than Orca mail and the harness notices, is kept as what the user said. | Schedule `maintain run` with `expire_days` on the work namespace, for example daily with 30. Work pages lie outside the space recall searches and are read by key prefix, so their number costs no recall time. A run removes at most 2,000 pages and says `more` when another run has work. | `src/session.rs` `prompted`; `src/app/agent.rs` `commit` |
-| A page chosen by meaning is excerpted by the question's words, which it may not contain. | Its key and title are shown, and `ake get` gives the whole page. | `src/app/agent.rs` `excerpt` |
-| Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. Agents other than the owner credential cannot use a space until a grant is written by hand. | One owner credential serves every agent of a host; spaces keep shared knowledge apart from work state. | `src/app/agent.rs` |
+| `schema migrate` accepts only version 1 to 1 and changes nothing. | Only schema version 1 exists; the migration is written with version 2. | `src/operations/records.rs` `schema_migrate` |
+| `query` never returns a continuation cursor. | No caller pages through it; agents use `recall`, `get` and `index`, which take a budget. | `src/operations/records.rs` `query` |
+| A question the store cannot answer still gets a page that shares enough of it (1.4 pages, 937 tokens at a 1500-token budget, above). | Telling a near match from an answer takes a judgment recall does not make; it only says when no page fits closely. The prompt hook, which runs unasked, uses the stricter rule and names titles only. | `src/operations/pages.rs` `recall` |
+| The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | Linear in pages; at 29,000 pages a whole command takes 0.44 s. | `src/operations/pages.rs` `recall` |
+| A question in another language than its page scores 0.2 to 0.35 by meaning and is given no hint. | A limit of the static model; recall asked for on purpose still finds such pages by their aliases. | `src/harness_hooks_and_kept_work.rs` `prompted` |
+| Each prompt is a page in the `work` space, kept until `maintain run` with `expire_days` removes the work pages left alone that long; nothing runs it unless the deployment schedules it. Allowances are kept whatever their age, and space `main` is never expired. A page still changing keeps every revision: a state or summary revised daily grows by that much. Text an orchestrator injects as a prompt, other than Orca mail and the harness notices, is kept as what the user said. | Schedule `maintain run` with `expire_days` on the work namespace, for example daily with 30. Work pages lie outside the space recall searches and are read by key prefix, so their number costs no recall time. A run removes at most 2,000 pages and says `more` when another run has work. | `src/harness_hooks_and_kept_work.rs` `prompted`; `src/operations/pages.rs` `commit` |
+| A page chosen by meaning is excerpted by the question's words, which it may not contain. | Its key and title are shown, and `ake get` gives the whole page. | `src/operations/pages.rs` `excerpt` |
+| Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. Agents other than the owner credential cannot use a space until a grant is written by hand. | One owner credential serves every agent of a host; spaces keep shared knowledge apart from work state. | `src/operations/pages.rs` |
 | Stray documents already on disk are not collected. A page dumped into a temporary folder with a shell redirection is let through and stays there. | Deleting files other agents wrote is for their owner; the hook stops new ones, and a temporary folder is emptied anyway. | not built |
-| The stray-document rule goes by file name and extension, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. | A hook sees a tool call, not the files a program it starts writes. | `src/guard.rs`, `src/session.rs` `guarded` |
-| A harness memory file is mirrored after a write or edit tool changes it, not when a shell command does, and the page stays when the file is deleted. Only a `memory` directory under a harness home, or one beside an Orca bot's MEMORY.md, counts, and only the files directly in it. Grok's own memory writes without a tool call; the installer turns it off, and the notes it held before stay in Grok's home, outside the store. A mirrored page is keyed `memory.<owner>.<name>`, the owner being the directory that holds the memory directory. | What the harness hooks report. | `src/session.rs` `mirrored` |
-| A relative link in a page body is reported when the page is written, not changed or refused. | Refusing it would stop pages copied from project wikis: 35 of the 62 pages on the development host on 2026-12-07 held such links. | `src/app/agent.rs` `relative_links` |
-| Work is keyed by place: two agents working in one directory at once share one record of it. | Orca gives each agent a worktree of its own. | `src/session.rs` |
-| Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | Harness limits. | `src/session.rs` `hook` |
+| The stray-document rule goes by file name and extension, so it also refuses documents a project ships under such a name (`release-notes.md`, `TODO.md`, `SUMMARY.md`) until the file or its directory is allowed. It reads a shell command by its redirections and a few writing commands; a script that writes a file is not seen. | A hook sees a tool call, not the files a program it starts writes. | `src/stray_document_rules.rs`, `src/harness_hooks_and_kept_work.rs` `guarded` |
+| A harness memory file is mirrored after a write or edit tool changes it, not when a shell command does, and the page stays when the file is deleted. Only a `memory` directory under a harness home, or one beside an Orca bot's MEMORY.md, counts, and only the files directly in it. Grok's own memory writes without a tool call; the installer turns it off, and the notes it held before stay in Grok's home, outside the store. A mirrored page is keyed `memory.<owner>.<name>`, the owner being the directory that holds the memory directory. | What the harness hooks report. | `src/harness_hooks_and_kept_work.rs` `mirrored` |
+| A relative link in a page body is reported when the page is written, not changed or refused. | Refusing it would stop pages copied from project wikis: 35 of the 62 pages on the development host on 2026-12-07 held such links. | `src/operations/pages.rs` `relative_links` |
+| Work is keyed by place: two agents working in one directory at once share one record of it. | Orca gives each agent a worktree of its own. | `src/harness_hooks_and_kept_work.rs` |
+| Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | Harness limits. | `src/harness_hooks_and_kept_work.rs` `hook` |
 | Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. | The prompt is then kept once; whether Grok runs the tool-call hook twice there is not observed. | `tools/install.py` |
-| A page is checked for the paths it cites only on Windows, for drive paths, eight per page, and only in the text shown. A path is read up to a quote, a bracket or punctuation, ASCII or full-width, and counts as there when any reading of it up to six words exists. A gone path that holds a space is named by its first word. A path followed by `*`, `?`, `<`, `{`, `$` or `%` is a pattern or a placeholder and is not checked; an example path that was never on the host is named as gone. UNC paths, relative paths and paths written with `~` or a variable are not checked. | The pages in use cite Windows drive paths. Each reading checked costs a file lookup, and a path is reported only when no reading exists, so a path that is there is never named. | `src/app/agent.rs` `missing_paths` |
+| A page is checked for the paths it cites only on Windows, for drive paths, eight per page, and only in the text shown. A path is read up to a quote, a bracket or punctuation, ASCII or full-width, and counts as there when any reading of it up to six words exists. A gone path that holds a space is named by its first word. A path followed by `*`, `?`, `<`, `{`, `$` or `%` is a pattern or a placeholder and is not checked; an example path that was never on the host is named as gone. UNC paths, relative paths and paths written with `~` or a variable are not checked. | The pages in use cite Windows drive paths. Each reading checked costs a file lookup, and a path is reported only when no reading exists, so a path that is there is never named. | `src/operations/pages.rs` `missing_paths` |
 | The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | The installer never edits PATH; a host that wants `ake` there names the directory. | `tools/install.py` |

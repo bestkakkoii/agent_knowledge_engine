@@ -2,14 +2,14 @@
 //! Store init, serve, restore and schema migration run only while the broker is stopped.
 //! Every other operation is sent to the authenticated local broker.
 
-use crate::app;
+use crate::broker::{self, CallResult};
 use crate::config::Config;
 use crate::crypto;
-use crate::domain;
 use crate::error::{self, Result, invalid};
 use crate::json::{self, Value};
+use crate::operations;
 use crate::platform;
-use crate::service::{self, CallResult};
+use crate::record_field_checks;
 use crate::{BUILD_COMMIT, CONTRACT_VERSION, SEMANTIC_MODEL};
 use std::io::Read;
 use std::path::Path;
@@ -68,7 +68,7 @@ pub fn run() -> Result<i32> {
             let trace = crypto::current_trace();
             if matches!(args.as_slice(), [.., serve, start] if serve == "serve" && start == "start")
             {
-                crate::agent_cli::report_startup_failure(&error, &trace);
+                crate::page_commands::report_startup_failure(&error, &trace);
             }
             error::write_failure(&error, &trace, true);
             Ok(error.code.exit_code())
@@ -77,7 +77,7 @@ pub fn run() -> Result<i32> {
 }
 
 fn execute(args: &[String]) -> Result<i32> {
-    if let Some(code) = crate::agent_cli::try_run(args)? {
+    if let Some(code) = crate::page_commands::try_run(args)? {
         return Ok(code);
     }
     let invocation = parse(args.iter().cloned())?;
@@ -92,7 +92,7 @@ fn execute(args: &[String]) -> Result<i32> {
     let (config, config_path) = load_config(invocation.config.as_deref())?;
     let mut payload = load_payload(invocation.input.as_deref())?;
     if let Some(namespace) = &invocation.namespace {
-        domain::id(namespace, "namespace")?;
+        record_field_checks::id(namespace, "namespace")?;
         match payload.get("namespace_id") {
             None => {
                 if let Value::Object(fields) = &mut payload {
@@ -110,30 +110,34 @@ fn execute(args: &[String]) -> Result<i32> {
     }
     match invocation.command.as_str() {
         "store init" => {
-            service::ensure_stopped(&config)?;
-            let value = block_on(app::initialize(&config))?;
+            broker::ensure_stopped(&config)?;
+            let value = block_on(operations::initialize(&config))?;
             emit(&value);
             Ok(0)
         }
-        "serve start" => service::serve(&config),
+        "serve start" => broker::serve(&config),
         "backup restore" => {
-            service::ensure_stopped(&config)?;
+            broker::ensure_stopped(&config)?;
             let path = payload_path(&payload, "backup_path")?;
-            let token = app::read_token(&config.credential_file)?;
-            let value = block_on(app::restore_backup(&config, Path::new(&path), &token))?;
+            let token = operations::read_token(&config.credential_file)?;
+            let value = block_on(operations::restore_backup(
+                &config,
+                Path::new(&path),
+                &token,
+            ))?;
             emit(&value);
             Ok(0)
         }
         "schema migrate" => {
-            service::ensure_stopped(&config)?;
+            broker::ensure_stopped(&config)?;
             let value = block_on(local_owner(&config, "schema_migrate", &payload))?;
             emit(&value);
             Ok(0)
         }
         other => {
             let operation = other.replace(' ', "_");
-            let result = match service::call(&config, &operation, &payload)? {
-                CallResult::Rejected(envelope) => crate::agent_cli::again_after_loss(
+            let result = match broker::call(&config, &operation, &payload)? {
+                CallResult::Rejected(envelope) => crate::page_commands::again_after_loss(
                     &config,
                     Some(&config_path),
                     &operation,
@@ -235,8 +239,8 @@ fn capability(name: &str, available: bool, reason: Option<&str>) -> Value {
 }
 
 async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Result<Value> {
-    let service = app::open_service(config).await?;
-    let token = app::read_token(&config.credential_file)?;
+    let service = operations::open_service(config).await?;
+    let token = operations::read_token(&config.credential_file)?;
     let session = service.authenticate(&token).await?;
     let request_id = crypto::current_or_new();
     service
@@ -394,7 +398,7 @@ fn print_help() {
          commands: {}\n\n\
          Engine commands always print one JSON envelope on stdout. \
          `--trace-id` or TRACE_ID names the call.",
-        crate::agent_cli::HELP,
+        crate::page_commands::HELP,
         COMMANDS.join(", ")
     );
 }

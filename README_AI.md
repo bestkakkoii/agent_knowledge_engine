@@ -29,41 +29,41 @@ writer, the record-level commands, the agent commands `recall`,
 `handoff` and `allow`, and `hook`, which agent harnesses call. It is not
 released and
 `production_release_allowed` stays false. What was measured, how to measure it
-again and what is still open are in [validation](docs/validation.md). That
+again and what is still open are in [validation](docs/measurements_and_known_limits.md). That
 file is the status; nothing else is.
 
 ## Map
 
 | Path | Holds |
 | --- | --- |
-| `src/agent_cli.rs` | Agent commands: arguments, plain-text output, broker start |
-| `src/app/agent.rs` | `recall`, `remember`, `get`, `index`, `forget` |
+| `src/page_commands.rs` | Agent commands: arguments, plain-text output, broker start |
+| `src/operations/pages.rs` | `recall`, `remember`, `get`, `index`, `forget` |
 | `src/section.rs` | Headings of a page body and the text under one |
-| `src/session.rs` | `hook`, `resume`, `handoff`, `allow`: harness events and work in progress |
-| `src/guard.rs` | Which new file is a stray document, where a shell command writes, how a place is named |
-| `src/app/work.rs` | Record-level operations: batches, revisions, evidence, bundles, backup |
-| `src/app.rs` | Sessions, authorization, dispatch |
+| `src/harness_hooks_and_kept_work.rs` | `hook`, `resume`, `handoff`, `allow`: harness events and work in progress |
+| `src/stray_document_rules.rs` | Which new file is a stray document, where a shell command writes, how a place is named |
+| `src/operations/records.rs` | Record-level operations: batches, revisions, evidence, bundles, backup |
+| `src/operations.rs` | Sessions, authorization, dispatch |
 | `src/store.rs` | Tables and derived indexes over fjall; the writer thread |
-| `src/analyzer.rs`, `src/stem.rs` | Tokens for the lexical index |
-| `src/embed.rs` | Vectors for ranking by meaning, from a published model |
-| `src/service.rs`, `src/platform.rs` | Broker, named pipe, OS specifics |
-| `src/cli.rs` | Record-level and administrative commands |
+| `src/text_tokens.rs`, `src/stem.rs` | Tokens for the lexical index |
+| `src/text_embedding_model.rs` | Vectors for ranking by meaning, from a published model |
+| `src/broker.rs`, `src/platform.rs` | Broker, named pipe, OS specifics |
+| `src/record_and_admin_commands.rs` | Record-level and administrative commands |
 | `skills/agent-knowledge-engine/SKILL.md` | What agents are told |
 | `tools/install.py` | Install and uninstall on a machine, harness hooks included |
-| `tools/recall_eval.py` | Retrieval quality on a corpus and a task list |
-| `tools/workload.py` | Write and read throughput through the broker |
-| `contracts/engine_schema.json`, `tools/check_contracts.py` | Record-level wire shapes and their offline check |
+| `tools/measure_recall_quality.py` | Retrieval quality on a corpus and a task list |
+| `tools/measure_broker_load.py` | Write and read throughput through the broker |
+| `contracts/wire_record_schema.json`, `tools/check_contracts.py` | Record-level wire shapes and their offline check |
 
 | Document | Owns |
 | --- | --- |
 | [architecture](docs/architecture.md) | How it works, why, what was tried and dropped |
-| [validation](docs/validation.md) | Measurements, verification commands, known limits |
-| [CLI contract](docs/cli_contract.md) | Record-level commands, errors, transport |
-| [response codes](docs/response_codes.md) | Stable `ake.domain.reason` codes and their exits |
+| [validation](docs/measurements_and_known_limits.md) | Measurements, verification commands, known limits |
+| [CLI contract](docs/record_commands_and_transport.md) | Record-level commands, errors, transport |
+| [response codes](docs/failure_codes.md) | Stable `ake.domain.reason` codes and their exits |
 | [data contract](docs/data_contract.md) | Record lifecycle and transaction semantics |
 | [security](docs/security.md) | Trust and disclosure boundaries |
-| [dependencies](docs/dependencies.md) | Pinning and toolchain policy |
-| [storage decision](docs/adr/0001-production-storage.md) | Why the store is log-structured |
+| [dependencies](docs/dependency_pinning_policy.md) | Pinning and toolchain policy |
+| [storage decision](docs/why_storage_is_log_structured.md) | Why the store is log-structured |
 
 Each subject has one owner document. When two disagree, fix the owner.
 
@@ -75,8 +75,8 @@ Each subject has one owner document. When two disagree, fix the owner.
 - Agents reach the engine through the Skill and the CLI. Nothing is registered
   as an always-loaded MCP server: its tool definitions would cost every agent
   tokens on every turn.
-- Build, then measure. A retrieval change is judged by `tools/recall_eval.py`
-  on a real corpus, a storage change by `tools/workload.py`. Keep what the
+- Build, then measure. A retrieval change is judged by `tools/measure_recall_quality.py`
+  on a real corpus, a storage change by `tools/measure_broker_load.py`. Keep what the
   numbers support and remove what they do not, including your own idea. The
   bar is a clear gain over working without the engine, not a perfect score:
   stop tuning when the gain is clear.
@@ -95,7 +95,7 @@ Each subject has one owner document. When two disagree, fix the owner.
 - Windows is the product today. Unix paths exist and are not yet exercised;
   keep them compiling and do not claim them tested.
 - Models are used as published. Nothing here trains, tunes or distils one.
-- Results live in the tables of validation.md, which are replaced when
+- Results live in the tables of measurements_and_known_limits.md, which are replaced when
   re-measured. Do not add receipt, evidence or log files, and do not append
   dated run records.
 - Research current sources before relying on memory for libraries, formats
@@ -120,10 +120,10 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 python tools/check_contracts.py
 python -m unittest discover -s tests
-python tools/resolve_sources.py --check
-python -m ruff format --check tools tests dependencies
-python -m ruff check tools tests dependencies
-python -m mypy tools tests dependencies
+python tools/lock_verification_sources.py --check
+python -m ruff format --check tools tests verification_tools
+python -m ruff check tools tests verification_tools
+python -m mypy tools tests verification_tools
 gitleaks git --no-banner --redact .         # every commit; no finding is allowed
 ```
 

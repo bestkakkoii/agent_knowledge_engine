@@ -2,16 +2,16 @@
 //! what a task needs. Identifiers, digests, revision numbers, evidence and
 //! namespace state are filled in here, never by the caller.
 
-use super::work::{aliases_of, namespace_row, write_batch};
+use super::records::{aliases_of, namespace_row, write_batch};
 use super::{ACTIONS, Service, Session, authorize};
-use crate::analyzer::{self, estimate_tokens, fill_level};
 use crate::crypto::{self, random_id};
-use crate::domain;
-use crate::embed::{self, Model};
 use crate::error::{Result, invalid, missing};
 use crate::json::{self, Value};
+use crate::record_field_checks;
 use crate::section;
 use crate::store::{self, EVIDENCE, NAMESPACES, RECORDS, REVISIONS, Reader, Row, SPACES, WriteTxn};
+use crate::text_embedding_model::{self, Model};
+use crate::text_tokens::{self, estimate_tokens, fill_level};
 use crate::time_utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -576,7 +576,8 @@ pub fn remember(
                             ));
                         }
                         let inherited = json::string_field(document, "classification", "remember")?;
-                        classification = domain::strongest(&classification, inherited)?.to_string();
+                        classification =
+                            record_field_checks::strongest(&classification, inherited)?.to_string();
                         (
                             row.text("record_id")?,
                             row.integer("head_number")? + 1,
@@ -1277,7 +1278,7 @@ pub fn index(service: &Service, session: &Session, payload: &Value) -> Result<Va
 /// Words of a question that say nothing about its subject, as the analyzer
 /// emits them. They are dropped from queries only; pages index every word.
 static FILLER: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
-    analyzer::tokens(
+    text_tokens::tokens(
         "a an the and or but if so than then of to in on for with by at from as into about \
          after before is are was were be been being it its this that these those there their \
          them they i we you our my me us do does did how what why when where which who can \
@@ -1395,7 +1396,7 @@ fn query_terms(
     pages: f32,
 ) -> Result<Vec<Term>> {
     let mut seen = BTreeSet::new();
-    let tokens = analyzer::tokens(query)
+    let tokens = text_tokens::tokens(query)
         .into_iter()
         .filter(|token| seen.insert(token.clone()))
         .collect::<Vec<_>>();
@@ -1405,7 +1406,7 @@ fn query_terms(
         .collect::<Vec<_>>();
     let has_bigram = tokens
         .iter()
-        .any(|token| analyzer::is_cjk_term(token) && token.chars().count() > 1);
+        .any(|token| text_tokens::is_cjk_term(token) && token.chars().count() > 1);
     let mut terms = Vec::new();
     let mut unknown = 0.0;
     for token in tokens {
@@ -1415,7 +1416,7 @@ fn query_terms(
             continue;
         }
         let mut weight = (1.0 + (pages - df + 0.5) / (df + 0.5)).ln();
-        if has_bigram && analyzer::is_cjk_term(&token) && token.chars().count() == 1 {
+        if has_bigram && text_tokens::is_cjk_term(&token) && token.chars().count() == 1 {
             weight *= UNIGRAM;
         }
         if df > 0.0 {
@@ -1453,7 +1454,9 @@ fn excerpt(body: &str, terms: &[Term], allowance: usize) -> String {
         .iter()
         .enumerate()
         .map(|(position, block)| {
-            let present = analyzer::tokens(block).into_iter().collect::<BTreeSet<_>>();
+            let present = text_tokens::tokens(block)
+                .into_iter()
+                .collect::<BTreeSet<_>>();
             let score: f32 = terms
                 .iter()
                 .filter(|term| present.contains(&term.text))
@@ -1693,12 +1696,12 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         // asked on purpose is neither: only a hint takes the middle out.
         let (middle, least) = if hint {
             let pages = vectors.iter().map(|(_, packed)| packed.as_slice());
-            (embed::middle(pages, width), SURE)
+            (text_embedding_model::middle(pages, width), SURE)
         } else {
             (vec![0.0; width], NEAR)
         };
         let by_meaning = asked.iter().map(|vector| {
-            let query = embed::Query::new(vector, &middle);
+            let query = text_embedding_model::Query::new(vector, &middle);
             let scores: Vec<(String, f32)> = vectors
                 .iter()
                 .map(|(record_id, packed)| (record_id.clone(), query.similarity(packed)))

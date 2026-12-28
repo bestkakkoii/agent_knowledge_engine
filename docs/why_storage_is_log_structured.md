@@ -53,7 +53,7 @@ The store is fjall `3.1.13`, an LSM tree with a journal, used through
 End to end through the broker with separate CLI clients on the same host:
 1 client 279 writes/s (p99 4 ms), 8 clients 792/s (p99 12 ms), 32 clients
 1256/s (p99 31 ms), 128 clients 1551/s (p99 94 ms), with no failed, missing or
-duplicated write. `tools/workload.py` reproduces these figures.
+duplicated write. `tools/measure_broker_load.py` reproduces these figures.
 
 The engine no longer needs the nightly-only `branches` pin. A cold release
 build takes under a minute instead of about thirteen.

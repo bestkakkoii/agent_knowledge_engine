@@ -9,10 +9,10 @@
 //! syncs once, and then answers all of them. Writers never conflict and
 //! never retry. Readers use snapshots and never wait for the writer.
 
-use crate::analyzer;
 use crate::crypto;
 use crate::error::{self, Result, corrupt, unavailable};
 use crate::json::{self, Value};
+use crate::text_tokens;
 use crate::time_utc;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable};
 use std::any::Any;
@@ -1083,7 +1083,7 @@ impl WriteTxn<'_> {
     ) -> Result<()> {
         let mut counts = BTreeMap::new();
         if eligible {
-            for token in analyzer::tokens(text_value) {
+            for token in text_tokens::tokens(text_value) {
                 *counts.entry(token).or_insert(0) += 1;
             }
         }

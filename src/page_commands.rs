@@ -2,12 +2,12 @@
 //! Arguments are plain words and flags, output is plain text sized for a
 //! model's context, and the broker is started when it is not running.
 
-use crate::cli;
+use crate::broker::{self, CallResult, broker_io};
 use crate::config::Config;
 use crate::crypto;
 use crate::error::{self, Code, Error, Result, invalid};
 use crate::json::Value;
-use crate::service::{self, CallResult, broker_io};
+use crate::record_and_admin_commands;
 use crate::time_utc;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -196,8 +196,9 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
         println!("{}", usage(&arguments.command));
         return Ok(Some(0));
     }
-    let ran = if crate::session::COMMANDS.contains(&arguments.command.as_str()) {
-        crate::session::run(&arguments)
+    let ran = if crate::harness_hooks_and_kept_work::COMMANDS.contains(&arguments.command.as_str())
+    {
+        crate::harness_hooks_and_kept_work::run(&arguments)
     } else {
         run_agent(&arguments)
     };
@@ -271,9 +272,9 @@ fn usage(command: &str) -> String {
 impl Arguments {
     pub fn broker_config(&self) -> Result<(Config, Option<String>)> {
         if self.read_only {
-            Ok((cli::load_installed_config()?, None))
+            Ok((record_and_admin_commands::load_installed_config()?, None))
         } else {
-            let (config, path) = cli::load_config(self.config.as_deref())?;
+            let (config, path) = record_and_admin_commands::load_config(self.config.as_deref())?;
             Ok((config, Some(path)))
         }
     }
@@ -318,11 +319,11 @@ pub(crate) fn call(
     operation: &str,
     payload: &Value,
 ) -> Result<CallResult> {
-    match service::call(config, operation, payload) {
+    match broker::call(config, operation, payload) {
         Err(error) if matches!(error.code, Code::Unavailable) && error.stage == "broker" => {
             if let Some(config_path) = config_path {
                 start_broker(config, config_path)?;
-                service::call(config, operation, payload)
+                broker::call(config, operation, payload)
             } else {
                 Err(error)
             }
@@ -352,7 +353,7 @@ pub(crate) fn again_after_loss(
                 && crate::store::probe_volume(&config.data_root).is_ok() =>
         {
             start_broker(config, config_path)?;
-            service::call(config, operation, payload)
+            broker::call(config, operation, payload)
         }
         _ => Ok(CallResult::Rejected(envelope)),
     }
@@ -364,8 +365,10 @@ pub(crate) fn body_of(arguments: &Arguments) -> Result<String> {
     match (arguments.flag("--body"), arguments.flag("--file")) {
         (Some(_), Some(_)) => Err(invalid("cli", "Give --body or --file, not both.")),
         (Some(body), None) if body != "-" => Ok(body.to_string()),
-        (None, Some(path)) => std::fs::read_to_string(crate::session::local(path))
-            .map_err(|error| invalid("cli", format!("--file could not be read: {error}"))),
+        (None, Some(path)) => {
+            std::fs::read_to_string(crate::harness_hooks_and_kept_work::local(path))
+                .map_err(|error| invalid("cli", format!("--file could not be read: {error}")))
+        }
         _ => {
             let mut body = String::new();
             std::io::stdin()

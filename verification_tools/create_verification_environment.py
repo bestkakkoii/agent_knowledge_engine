@@ -13,7 +13,7 @@ import venv
 from pathlib import Path
 from typing import cast
 
-from tools.resolve_sources import lock_path, validate_lock
+from tools.lock_verification_sources import lock_path, validate_lock
 
 import_roots = {
     "attrs": "src",

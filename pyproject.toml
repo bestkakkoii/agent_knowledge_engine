@@ -12,4 +12,4 @@ warn_unreachable = true
 show_error_codes = true
 pretty = true
 explicit_package_bases = true
-files = ["tools", "tests", "dependencies"]
+files = ["tools", "tests", "verification_tools"]

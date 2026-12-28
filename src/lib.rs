@@ -1,25 +1,25 @@
 #![recursion_limit = "512"]
 #![deny(warnings)]
 
-mod agent_cli;
-pub mod analyzer;
-pub mod app;
-pub mod cli;
+pub mod broker;
 pub mod config;
+pub mod credential_stage;
 pub mod crypto;
-pub mod domain;
-pub mod embed;
 pub mod error;
 mod failure_codes;
-pub mod guard;
+mod harness_hooks_and_kept_work;
 pub mod json;
+pub mod operations;
+mod page_commands;
 pub mod platform;
+pub mod record_and_admin_commands;
+pub mod record_field_checks;
 mod section;
-pub mod service;
-mod session;
-pub mod stage;
 mod stem;
 pub mod store;
+pub mod stray_document_rules;
+pub mod text_embedding_model;
+pub mod text_tokens;
 pub mod time_utc;
 
 pub const CONTRACT_VERSION: u32 = 1;

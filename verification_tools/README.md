@@ -1,13 +1,13 @@
 # Foundation verification dependencies
 
-`source_lock.json` records official development branches and immutable Git commits.
+`verification_source_lock.json` records official development branches and immutable Git commits.
 Its `version` is `git:<full_sha>`, not a package release number. These are source
 provenance records for verification tools and CI actions, not production dependency
 choices or claims that every recorded source was built.
 
 ## Resolve before a verification run
 
-`python tools/resolve_sources.py` prints a proposed network resolution without
+`python tools/lock_verification_sources.py` prints a proposed network resolution without
 changing files. `--write` explicitly replaces the complete lock after each symbolic
 HEAD and its branch agree. `--check` validates the checked-in lock offline without
 refreshing anything. Update CI action SHAs together with the lock. A verification
@@ -27,7 +27,7 @@ forbids dependency resolution or source-build fallbacks.
 Select the newest compatible existing interpreter, then run from the repository:
 
 ```text
-python -m dependencies.prepare_tools --destination <new_private_directory>
+python -m verification_tools.create_verification_environment --destination <new_private_directory>
 ```
 
 The installed interpreter must be Python 3.13 or newer: the pinned referencing main
@@ -46,13 +46,13 @@ machine paths without sanitizing it.
 Use the reported verifier Python executable for:
 
 ```text
-python tools/resolve_sources.py --check
+python tools/lock_verification_sources.py --check
 python tools/check_contracts.py
 python -m unittest discover -s tests -v
-python -m compileall -q tools tests dependencies
-python -m ruff format --check tools tests dependencies
-python -m ruff check tools tests dependencies
-python -m mypy tools tests dependencies
+python -m compileall -q tools tests verification_tools
+python -m ruff format --check tools tests verification_tools
+python -m ruff check tools tests verification_tools
+python -m mypy tools tests verification_tools
 ```
 
 The CI workflow executes every command above on Linux and Windows. It selects the
@@ -77,7 +77,7 @@ uses `TypeVar(default=...)`. Inventory subsequently found existing system Python
 3.13.5, which successfully runs the pinned main validator closure. There is **no**
 remaining Python-source fallback or justification for installing a new interpreter.
 
-Source/build evidence is recorded in `source_lock.json`; mypy's pinned
+Source/build evidence is recorded in `verification_source_lock.json`; mypy's pinned
 `pyproject.toml` and imports establish its native prerequisites. The environment
 check found no `rustc` or `cargo`. Existing Git, Python, uv/pip and CI runner images
 are execution infrastructure, not components claimed to be built by this project.

@@ -687,9 +687,9 @@ def _check_heads(
         issues.add("head_coverage", "/heads", "Every record needs exactly one valid head.")
 
 
-def check_foundation(root: Path) -> list[issue]:
+def check_engine_status(root: Path) -> list[issue]:
     issues = issue_collector()
-    manifest = read_document(root / "foundation.json")
+    manifest = read_document(root / "engine_status.json")
     expected: json_object = {
         "schema_version": 1,
         "phase": "implementation",
@@ -771,14 +771,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     reports: list[json_value] = []
     try:
         checker = contract_checker(
-            read_document(repository_root / "contracts" / "engine_schema.json")
+            read_document(repository_root / "contracts" / "wire_record_schema.json")
         )
         if not files:
-            foundation_issues = check_foundation(repository_root)
+            engine_status_issues = check_engine_status(repository_root)
             reports.append(
                 {
-                    "file": "foundation.json + Skill metadata",
-                    "issues": cast(json_value, [asdict(issue) for issue in foundation_issues]),
+                    "file": "engine_status.json + Skill metadata",
+                    "issues": cast(json_value, [asdict(issue) for issue in engine_status_issues]),
                 }
             )
             files = sorted((repository_root / "examples").rglob("*.json"))

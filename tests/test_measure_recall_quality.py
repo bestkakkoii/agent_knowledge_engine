@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools import recall_eval
+from tools import measure_recall_quality
 
 
 class recall_envelope(unittest.TestCase):
@@ -17,17 +17,17 @@ class recall_envelope(unittest.TestCase):
             "trace_id": "ab" * 16,
             "data": {"hits": [{"key": "one"}, {"key": "two"}], "used_tokens": 12},
         }
-        with mock.patch.object(recall_eval, "run", return_value=(0, json.dumps(body))):
-            found = recall_eval.ask("ake", Path("config"), "task", ["one"], [])
+        with mock.patch.object(measure_recall_quality, "run", return_value=(0, json.dumps(body))):
+            found = measure_recall_quality.ask("ake", Path("config"), "task", ["one"], [])
         self.assertEqual((found.found, found.returned, found.tokens), (1, 2, 12))
 
     def test_a_bare_document_is_refused(self) -> None:
         bare = {"hits": [{"key": "one"}], "used_tokens": 1}
         with (
-            mock.patch.object(recall_eval, "run", return_value=(0, json.dumps(bare))),
+            mock.patch.object(measure_recall_quality, "run", return_value=(0, json.dumps(bare))),
             self.assertRaises(SystemExit),
         ):
-            recall_eval.ask("ake", Path("config"), "task", ["one"], [])
+            measure_recall_quality.ask("ake", Path("config"), "task", ["one"], [])
 
 
 if __name__ == "__main__":

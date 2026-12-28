@@ -4,7 +4,7 @@
 harness or model. Every reader of this repository is an agent.
 
 **Status: working, not released.** Measurements and known limits are in
-[validation](docs/validation.md).
+[validation](docs/measurements_and_known_limits.md).
 
 ## Install
 

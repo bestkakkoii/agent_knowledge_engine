@@ -32,7 +32,9 @@ source_registry = {
     "setup_python": "https://github.com/actions/setup-python.git",
     "typing_extensions": "https://github.com/python/typing_extensions.git",
 }
-lock_path = Path(__file__).resolve().parents[1] / "dependencies" / "source_lock.json"
+lock_path = (
+    Path(__file__).resolve().parents[1] / "verification_tools" / "verification_source_lock.json"
+)
 commit_pattern = re.compile(r"[0-9a-f]{40}\Z")
 ref_pattern = re.compile(r"refs/heads/[A-Za-z0-9_./-]+\Z")
 

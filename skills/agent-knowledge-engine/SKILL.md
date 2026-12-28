@@ -95,7 +95,7 @@ the next `--help` already says stays there.
    batch and one flush, so 32 clients reach 1250 writes/s on this host.
 
    Apply: never open the store from a second process; send work to the broker.
-   Verified: tools/workload.py, 32 clients, 0 failures.
+   Verified: tools/measure_broker_load.py, 32 clients, 0 failures.
    EOF
    ```
 

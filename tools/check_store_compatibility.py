@@ -7,7 +7,7 @@ build then revises a page, empties the aliases and links of another, backs
 the store up and restores it as a second store; the earlier build reads
 both stores again. Nothing is written outside a temporary directory.
 
-    python tools/upgrade_check.py --old <earlier ake> --new <new ake>
+    python tools/check_store_compatibility.py --old <earlier ake> --new <new ake>
 
 Exit status 0 when everything matches; otherwise the differences are
 printed and the status is 1.

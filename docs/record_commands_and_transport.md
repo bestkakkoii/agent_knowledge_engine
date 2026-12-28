@@ -4,7 +4,7 @@ This document owns the record-level commands: the ones that take and return
 contract JSON. Agents use the five page commands instead (`recall`, `remember`,
 `get`, `index`, `forget`), which are described in the product Skill and in
 `ake --help` and are built on the operations below. Known limits of individual
-commands are listed in validation.md.
+commands are listed in measurements_and_known_limits.md.
 
 ## Invocation and configuration
 
@@ -80,7 +80,7 @@ hidden behavior of `query` or `rag context`.
 Every answer is one response. Success is `{"ok":true,"trace_id","data"}`. Failure is
 `{"ok":false,"trace_id","code","cause","op","detail","version"}`. `version` is the
 AKE package version. `code` is `ake.domain.reason`
-from [response codes](response_codes.md). `cause` is root first. `trace_id` is 32
+from [response codes](failure_codes.md). `cause` is root first. `trace_id` is 32
 lowercase hex characters. `--trace-id` wins over `TRACE_ID`; a missing id is created,
 and a malformed one is replaced and logged as `ake.trace.replaced`.
 
