@@ -184,9 +184,7 @@ pub mod pipe {
     const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
     const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
     const PIPE_UNLIMITED_INSTANCES: u32 = 255;
-    const PIPE_WAIT: u32 = 0;
     const PIPE_NOWAIT: u32 = 1;
-    const ERROR_NO_DATA: i32 = 232;
     const ERROR_PIPE_CONNECTED: i32 = 535;
 
     #[link(name = "kernel32")]
@@ -202,12 +200,13 @@ pub mod pipe {
             security: *mut SecurityAttributes,
         ) -> RawHandle;
         fn ConnectNamedPipe(pipe: RawHandle, overlapped: *mut core::ffi::c_void) -> i32;
-        fn ReadFile(
-            file: RawHandle,
+        fn PeekNamedPipe(
+            pipe: RawHandle,
             buffer: *mut core::ffi::c_void,
             length: u32,
             read: *mut u32,
-            overlapped: *mut core::ffi::c_void,
+            available: *mut u32,
+            remaining: *mut u32,
         ) -> i32;
         fn SetNamedPipeHandleState(
             pipe: RawHandle,
@@ -307,15 +306,13 @@ pub mod pipe {
         }
 
         pub(crate) fn read_frame(&mut self, timeout: Duration) -> io::Result<Vec<u8>> {
-            self.set_wait_mode(PIPE_NOWAIT)?;
             let result = super::read_frame(FrameReader {
                 file: &mut self.file,
                 deadline: Instant::now() + timeout,
             });
             // The caller sends a final error and closes on timeout. Keep that write nonblocking.
-            if !matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut) {
-                let restored = self.set_wait_mode(PIPE_WAIT);
-                return result.and_then(|body| restored.map(|()| body));
+            if matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut) {
+                self.set_wait_mode(PIPE_NOWAIT)?;
             }
             result
         }
@@ -338,29 +335,29 @@ pub mod pipe {
 
     impl Read for FrameReader<'_> {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let length = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
             loop {
                 let remaining = self.deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                let mut read = 0;
-                // File::read can translate a Windows pipe error to EOF before we see it.
-                let completed = unsafe {
-                    ReadFile(
+                let mut available = 0;
+                // This worker owns the handle, with no concurrent I/O on it.
+                let peeked = unsafe {
+                    PeekNamedPipe(
                         self.file.as_raw_handle(),
-                        buffer.as_mut_ptr().cast(),
-                        length,
-                        &mut read,
+                        ptr::null_mut(),
+                        0,
+                        ptr::null_mut(),
+                        &mut available,
                         ptr::null_mut(),
                     )
                 };
-                if completed != 0 {
-                    return Ok(read as usize);
+                if peeked == 0 {
+                    return Err(io::Error::last_os_error());
                 }
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_NO_DATA) {
-                    return Err(error);
+                if available != 0 {
+                    let length = buffer.len().min(available as usize);
+                    return self.file.read(&mut buffer[..length]);
                 }
                 std::thread::sleep(remaining.min(Duration::from_millis(10)));
             }
