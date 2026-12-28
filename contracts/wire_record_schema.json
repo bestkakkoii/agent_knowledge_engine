@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/bestkakkoii/agent_knowledge_engine/contracts/engine_schema.json",
+  "$id": "https://github.com/bestkakkoii/agent_knowledge_engine/contracts/wire_record_schema.json",
   "title": "Agent Knowledge Engine foundation contract v1",
   "description": "Normative data shapes. Cross-record semantic checks and server authorization are separately required. No engine is implemented by this schema.",
   "oneOf": [
