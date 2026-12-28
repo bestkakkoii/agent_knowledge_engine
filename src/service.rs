@@ -48,18 +48,17 @@ pub fn ensure_stopped(config: &Config) -> Result<()> {
     let modified_ms = lock_modified_ms(&path)?;
     match platform::inspect_process(record.pid) {
         platform::ProcessQuery::NotRunning => {
-            std::fs::remove_file(&path)
-                .map_err(|error| broker_io("remove_lock", &error))?;
+            std::fs::remove_file(&path).map_err(|error| broker_io("remove_lock", &error))?;
             Ok(())
         }
-        platform::ProcessQuery::Inaccessible { os_error } => Err(conflict(
+        platform::ProcessQuery::Inaccessible { error } => Err(conflict(
             "broker",
             format!(
-                "Broker process {} is inaccessible (os error {os_error}). Ownership was not cleared.",
+                "Broker process {} is inaccessible. Ownership was not cleared.",
                 record.pid
             ),
         )
-        .with_io("inspect_process", &std::io::Error::from_raw_os_error(os_error))),
+        .with_io("inspect_process", &error)),
         platform::ProcessQuery::Running {
             image,
             owner_sid,
@@ -77,8 +76,7 @@ pub fn ensure_stopped(config: &Config) -> Result<()> {
                 ));
             }
             if reused && !same_image {
-                std::fs::remove_file(&path)
-                    .map_err(|error| broker_io("remove_lock", &error))?;
+                std::fs::remove_file(&path).map_err(|error| broker_io("remove_lock", &error))?;
                 return Ok(());
             }
             Err(conflict(
@@ -432,7 +430,8 @@ fn acquire_lock(root: &Path) -> Result<PathBuf> {
     if let Err(error) = written
         .map_err(|error| broker_io("write_lock", &error))
         .and_then(|()| {
-            platform::restrict_to_user(&path).map_err(|error| broker_io("protect_lock", &error))
+            platform::restrict_to_user(&path)
+                .map_err(|error| broker_io("restrict_to_user.broker_lock", &error))
         })
     {
         release_lock(&path);

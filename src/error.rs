@@ -444,9 +444,13 @@ mod tests {
         let name = format!("ake-missing-{}", crate::crypto::random_id().unwrap());
         let missing = std::env::temp_dir().join(&name);
         let io = crate::platform::restrict_to_user(&missing).expect_err("missing file");
-        let failure = crate::service::broker_io("protect_startup_report", &io)
+        let failure = crate::service::broker_io("restrict_to_user.startup_report", &io)
             .envelope(&crate::crypto::trace_id());
         let cause = &failure.get("cause").and_then(Value::as_array).unwrap()[0];
+        assert_eq!(
+            cause.get("op").and_then(Value::as_str),
+            Some("restrict_to_user.startup_report")
+        );
         assert_eq!(
             cause
                 .get("detail")

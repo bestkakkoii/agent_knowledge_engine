@@ -163,7 +163,7 @@ fn fill_random(dest: &mut [u8]) -> Result<()> {
             "random",
             "Operating system random source failed.",
         )
-        .with_cause("os_random", error.to_string())
+        .with_io("os_random", &error)
     })
 }
 
@@ -181,7 +181,10 @@ fn platform_random(dest: &mut [u8]) -> std::io::Result<()> {
     }
     const USE_SYSTEM_PREFERRED: u32 = 0x0000_0002;
     if dest.len() > u32::MAX as usize {
-        return Err(std::io::Error::other("random buffer is too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "random buffer is too large",
+        ));
     }
     let status = unsafe {
         BCryptGenRandom(
@@ -192,9 +195,7 @@ fn platform_random(dest: &mut [u8]) -> std::io::Result<()> {
         )
     };
     if status != 0 {
-        return Err(std::io::Error::other(format!(
-            "BCryptGenRandom status {status}"
-        )));
+        return Err(std::io::Error::from_raw_os_error(status));
     }
     Ok(())
 }

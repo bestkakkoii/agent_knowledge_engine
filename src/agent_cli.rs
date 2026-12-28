@@ -584,7 +584,7 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
         .map_err(|error| broker_io("create_startup_report", &error))?;
     let cleanup = StartupReport(path);
     crate::platform::restrict_to_user(&cleanup.0)
-        .map_err(|error| broker_io("protect_startup_report", &error))?;
+        .map_err(|error| broker_io("restrict_to_user.startup_report", &error))?;
     let program = std::env::current_exe().map_err(|error| broker_io("current_exe", &error))?;
     let mut command = std::process::Command::new(program);
     command

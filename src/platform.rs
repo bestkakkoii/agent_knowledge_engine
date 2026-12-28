@@ -54,9 +54,17 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     let mut dacl = core::ptr::null_mut();
     let dacl_ok =
         unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
-    if dacl_ok == 0 || present == 0 {
+    if dacl_ok == 0 {
+        let error = io::Error::last_os_error();
         unsafe { LocalFree(descriptor) };
-        return Err(io::Error::other("credential DACL was not produced"));
+        return Err(error);
+    }
+    if present == 0 || dacl.is_null() {
+        unsafe { LocalFree(descriptor) };
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "credential DACL was not produced",
+        ));
     }
     let set = unsafe {
         SetNamedSecurityInfoW(
@@ -71,9 +79,7 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     };
     unsafe { LocalFree(descriptor) };
     if set != 0 {
-        return Err(io::Error::other(format!(
-            "SetNamedSecurityInfoW status {set}"
-        )));
+        return Err(io::Error::from_raw_os_error(set as i32));
     }
     Ok(())
 }
@@ -122,8 +128,9 @@ fn current_user_sddl(rights: &str) -> io::Result<Vec<u16>> {
     let mut needed = 0_u32;
     let _ = unsafe { GetTokenInformation(token, TOKEN_USER, ptr::null_mut(), 0, &mut needed) };
     if needed == 0 {
+        let error = io::Error::last_os_error();
         unsafe { CloseHandle(token) };
-        return Err(io::Error::last_os_error());
+        return Err(error);
     }
     let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
     let mut buffer = vec![0_u64; words];
@@ -137,16 +144,24 @@ fn current_user_sddl(rights: &str) -> io::Result<Vec<u16>> {
         )
     };
     if informed == 0 {
+        let error = io::Error::last_os_error();
         unsafe { CloseHandle(token) };
-        return Err(io::Error::last_os_error());
+        return Err(error);
     }
     const _: () = assert!(cfg!(target_pointer_width = "64"));
     let sid = buffer[0] as *mut core::ffi::c_void;
     let mut sid_string = ptr::null_mut();
     let converted = unsafe { ConvertSidToStringSidW(sid, &mut sid_string) };
+    let error = (converted == 0).then(io::Error::last_os_error);
     unsafe { CloseHandle(token) };
-    if converted == 0 || sid_string.is_null() {
-        return Err(io::Error::last_os_error());
+    if let Some(error) = error {
+        return Err(error);
+    }
+    if sid_string.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SID string was absent",
+        ));
     }
     let mut chars = Vec::new();
     unsafe {
@@ -157,11 +172,16 @@ fn current_user_sddl(rights: &str) -> io::Result<Vec<u16>> {
         }
         LocalFree(sid_string.cast());
     }
-    let sid_text =
-        String::from_utf16(&chars).map_err(|error| io::Error::other(error.to_string()))?;
+    let sid_text = decode_sid(&chars)?;
     Ok(wide_null(OsStr::new(&format!(
         "D:P(A;;{rights};;;{sid_text})"
     ))))
+}
+
+#[cfg(windows)]
+fn decode_sid(chars: &[u16]) -> io::Result<String> {
+    String::from_utf16(chars)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SID is not valid UTF-16"))
 }
 
 #[cfg(windows)]
@@ -562,11 +582,11 @@ pub fn create_exclusive(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// Result of inspecting a lock pid. Access denial is inaccessible, not death.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ProcessQuery {
     NotRunning,
     Inaccessible {
-        os_error: i32,
+        error: io::Error,
     },
     Running {
         image: String,
@@ -609,8 +629,9 @@ fn token_user_sid(process: *mut core::ffi::c_void) -> io::Result<String> {
     let _ =
         unsafe { GetTokenInformation(token, TOKEN_USER, core::ptr::null_mut(), 0, &mut needed) };
     if needed == 0 {
+        let error = io::Error::last_os_error();
         unsafe { CloseHandle(token) };
-        return Err(io::Error::last_os_error());
+        return Err(error);
     }
     let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
     let mut buffer = vec![0_u64; words];
@@ -624,16 +645,24 @@ fn token_user_sid(process: *mut core::ffi::c_void) -> io::Result<String> {
         )
     };
     if informed == 0 {
+        let error = io::Error::last_os_error();
         unsafe { CloseHandle(token) };
-        return Err(io::Error::last_os_error());
+        return Err(error);
     }
     const _: () = assert!(cfg!(target_pointer_width = "64"));
     let sid = buffer[0] as *mut core::ffi::c_void;
     let mut sid_string = core::ptr::null_mut();
     let converted = unsafe { ConvertSidToStringSidW(sid, &mut sid_string) };
+    let error = (converted == 0).then(io::Error::last_os_error);
     unsafe { CloseHandle(token) };
-    if converted == 0 || sid_string.is_null() {
-        return Err(io::Error::last_os_error());
+    if let Some(error) = error {
+        return Err(error);
+    }
+    if sid_string.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SID string was absent",
+        ));
     }
     let mut chars = Vec::new();
     unsafe {
@@ -644,7 +673,7 @@ fn token_user_sid(process: *mut core::ffi::c_void) -> io::Result<String> {
         }
         LocalFree(sid_string.cast());
     }
-    String::from_utf16(&chars).map_err(|error| io::Error::other(error.to_string()))
+    decode_sid(&chars)
 }
 
 #[cfg(windows)]
@@ -716,17 +745,17 @@ pub fn inspect_process(pid: u32) -> ProcessQuery {
         )
     };
     if handle.is_null() {
-        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        if os_error == ERROR_INVALID_PARAMETER {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER) {
             return ProcessQuery::NotRunning;
         }
-        return ProcessQuery::Inaccessible { os_error };
+        return ProcessQuery::Inaccessible { error };
     }
     let mut code = 0_u32;
     if unsafe { GetExitCodeProcess(handle, &mut code) } == 0 {
-        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        let error = io::Error::last_os_error();
         unsafe { CloseHandle(handle) };
-        return ProcessQuery::Inaccessible { os_error };
+        return ProcessQuery::Inaccessible { error };
     }
     if code != STILL_ACTIVE {
         unsafe { CloseHandle(handle) };
@@ -737,19 +766,23 @@ pub fn inspect_process(pid: u32) -> ProcessQuery {
     let mut kernel = FileTime { low: 0, high: 0 };
     let mut user = FileTime { low: 0, high: 0 };
     if unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
-        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        let error = io::Error::last_os_error();
         unsafe { CloseHandle(handle) };
-        return ProcessQuery::Inaccessible { os_error };
+        return ProcessQuery::Inaccessible { error };
     }
     let created_ms = filetime_unix_ms(created.low, created.high);
     let mut buffer = vec![0_u16; 32_768];
     let mut size = buffer.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } == 0
-        || size as usize > buffer.len()
-    {
-        let os_error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } == 0 {
+        let error = io::Error::last_os_error();
         unsafe { CloseHandle(handle) };
-        return ProcessQuery::Inaccessible { os_error };
+        return ProcessQuery::Inaccessible { error };
+    }
+    if size as usize > buffer.len() {
+        unsafe { CloseHandle(handle) };
+        return ProcessQuery::Inaccessible {
+            error: io::ErrorKind::InvalidData.into(),
+        };
     }
     let image = String::from_utf16_lossy(&buffer[..size as usize]);
     let owner = token_user_sid(handle);
@@ -760,9 +793,7 @@ pub fn inspect_process(pid: u32) -> ProcessQuery {
             owner_sid,
             created_ms,
         },
-        Err(error) => ProcessQuery::Inaccessible {
-            os_error: error.raw_os_error().unwrap_or(0),
-        },
+        Err(error) => ProcessQuery::Inaccessible { error },
     }
 }
 
@@ -800,9 +831,7 @@ pub fn inspect_process(pid: u32) -> ProcessQuery {
     if unsafe { kill(pid as i32, 0) } != 0 {
         let error = io::Error::last_os_error();
         if error.kind() == io::ErrorKind::PermissionDenied {
-            return ProcessQuery::Inaccessible {
-                os_error: error.raw_os_error().unwrap_or(1),
-            };
+            return ProcessQuery::Inaccessible { error };
         }
         return ProcessQuery::NotRunning;
     }
@@ -812,9 +841,7 @@ pub fn inspect_process(pid: u32) -> ProcessQuery {
             owner_sid: libc_uid().to_string(),
             created_ms: 0,
         },
-        Err(error) => ProcessQuery::Inaccessible {
-            os_error: error.raw_os_error().unwrap_or(0),
-        },
+        Err(error) => ProcessQuery::Inaccessible { error },
     }
 }
 
