@@ -235,7 +235,9 @@ fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
     let temp = scratch.path("temp");
     fs::create_dir(&temp).expect("temp directory");
     let stale = temp.join(format!("ake-startup-{}.json", crypto::random_id().unwrap()));
+    let fresh = temp.join(format!("ake-startup-{}.json", crypto::random_id().unwrap()));
     let unrelated = temp.join("unrelated.json");
+    fs::File::create(&fresh).expect("fresh report");
     let past = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
     for path in [&stale, &unrelated] {
         fs::File::create(path).unwrap().set_modified(past).unwrap();
@@ -275,13 +277,16 @@ fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
         Some("store")
     );
     assert!(!stale.exists());
+    assert!(fresh.is_file());
     assert!(unrelated.is_file());
-    assert_eq!(fs::read_dir(temp).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(temp).unwrap().count(), 2);
 }
 
 #[cfg(windows)]
 #[test]
 fn doctor_counts_background_failures_without_content() {
+    use std::os::windows::fs::OpenOptionsExt;
+
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let config = scratch.path("config.json");
@@ -301,18 +306,18 @@ fn doctor_counts_background_failures_without_content() {
     for _ in 0..2 {
         let file = stages.join(crypto::random_id().unwrap());
         fs::write(&file, marker).expect("orphan stage");
-        let permissions = fs::metadata(&file).unwrap().permissions();
-        let mut readonly = permissions.clone();
-        readonly.set_readonly(true);
-        fs::set_permissions(&file, readonly).unwrap();
-        files.push((file, permissions));
+        files.push(
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1 | 0x2)
+                .open(file)
+                .expect("hold the stage without sharing delete access"),
+        );
     }
     let broker = Broker::start(&config, None);
     let (code, doctor) = invoke(&config, &["doctor"], None);
     drop(broker);
-    for (file, permissions) in files {
-        fs::set_permissions(file, permissions).expect("restore fixture permissions");
-    }
+    drop(files);
     assert_eq!(code, 0, "{doctor:?}");
     let report = opened(&doctor).unwrap();
     let failures = report
