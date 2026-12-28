@@ -437,4 +437,22 @@ mod tests {
         assert_eq!(failure.get("trace_id"), child.get("trace_id"));
         assert_eq!(exit_of_envelope(&failure), 6);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_windows_permission_call_keeps_its_native_status() {
+        let name = format!("ake-missing-{}", crate::crypto::random_id().unwrap());
+        let missing = std::env::temp_dir().join(&name);
+        let io = crate::platform::restrict_to_user(&missing).expect_err("missing file");
+        let failure = crate::service::broker_io("protect_startup_report", &io)
+            .envelope(&crate::crypto::trace_id());
+        let cause = &failure.get("cause").and_then(Value::as_array).unwrap()[0];
+        assert_eq!(
+            cause
+                .get("detail")
+                .and_then(|detail| detail.get("native_code")),
+            Some(&Value::from(2))
+        );
+        assert!(!failure.canonical().contains(&name));
+    }
 }
