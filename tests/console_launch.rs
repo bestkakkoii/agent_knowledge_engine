@@ -5,7 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 
 fn probe(mode: &str) {
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const SW_HIDE: u16 = 0;
     let output = Command::new("python")
         .args([
@@ -14,11 +14,11 @@ fn probe(mode: &str) {
             mode,
             env!("CARGO_BIN_EXE_ake"),
         ])
-        .creation_flags(DETACHED_PROCESS)
+        .creation_flags(CREATE_NO_WINDOW)
         .show_window(SW_HIDE)
         .stdin(Stdio::null())
         .output()
-        .expect("launch detached Windows console probe");
+        .expect("launch hidden Windows console probe");
     if output.status.code() == Some(77) {
         std::io::stderr()
             .write_all(&output.stderr)

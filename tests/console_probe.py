@@ -28,6 +28,7 @@ if sys.platform == "win32":
             )
             return 77
         console = ctypes.WinDLL("kernel32", use_last_error=True)
+        assert console.FreeConsole(), "detach the probe before launching the child"
         processes = (wintypes.DWORD * 1)()
         assert console.GetConsoleProcessList(processes, len(processes)) == 0
         startup = subprocess.STARTUPINFO(
