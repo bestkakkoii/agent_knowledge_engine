@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::crypto;
 use crate::error::{self, Code, Error, Result, invalid};
 use crate::json::Value;
-use crate::service::{self, CallResult};
+use crate::service::{self, CallResult, broker_io};
 use crate::time_utc;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -576,12 +576,19 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
 
 /// Start the broker as its own process and wait until it accepts.
 fn start_broker(config: &Config, config_path: &str) -> Result<()> {
-    let program = std::env::current_exe()
-        .map_err(|error| crate::error::unavailable("broker", error.to_string()))?;
+    let trace = crypto::current_or_new();
+    let id = crypto::random_id()?;
+    let path = startup_report_path(&id);
+    let report = crate::platform::create_exclusive(&path)
+        .map_err(|error| broker_io("create_startup_report", &error))?;
+    let cleanup = StartupReport(path);
+    crate::platform::restrict_to_user(&cleanup.0)
+        .map_err(|error| broker_io("protect_startup_report", &error))?;
+    let program = std::env::current_exe().map_err(|error| broker_io("current_exe", &error))?;
     let mut command = std::process::Command::new(program);
-    let trace = crypto::current_or_new()?;
     command
         .env("TRACE_ID", &trace)
+        .env("AKE_BROKER_STARTUP_REPORT", &id)
         .args(["--config", config_path, "serve", "start"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -597,33 +604,105 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
         command.inherit_handles(false);
     }
     let mut spawn = || {
-        command
-            .spawn()
-            .map_err(|error| crate::error::unavailable("broker", error.to_string()))
+        report
+            .set_len(0)
+            .map_err(|error| broker_io("clear_startup_report", &error))?;
+        command.spawn().map_err(|error| broker_io("spawn", &error))
     };
     let mut broker = spawn()?;
+    let mut starts = 1;
+    let mut last_exit = None;
     let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
+    let last_connect = loop {
         std::thread::sleep(Duration::from_millis(50));
-        if crate::platform::pipe::connect(&config.endpoint).is_ok() {
-            return Ok(());
-        }
+        let connect_error = match crate::platform::pipe::connect(&config.endpoint) {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
         // A broker that was just stopped holds the store for a moment after
         // it stops answering, and one started meanwhile gives up. Start
         // another until one stays.
-        if matches!(broker.try_wait(), Ok(Some(_))) {
+        if let Some(status) = broker
+            .try_wait()
+            .map_err(|error| broker_io("wait", &error))?
+        {
+            last_exit = Some(startup_exit(&cleanup.0, &trace, status));
             // Fail at once while the volume of the store is gone, instead of
             // starting brokers that cannot open it until the deadline.
-            crate::store::probe_volume(&config.data_root)?;
+            if let Err(mut error) = crate::store::probe_volume(&config.data_root) {
+                error.message.push_str(&format!(" Starts: {starts}."));
+                return Err(error);
+            }
             std::thread::sleep(Duration::from_millis(200));
-            broker = spawn()?;
+            if Instant::now() < deadline {
+                broker = spawn()?;
+                starts += 1;
+                continue;
+            }
         }
-    }
-    Err(Error::new(
+        if Instant::now() >= deadline {
+            break connect_error;
+        }
+    };
+    let mut failure = Error::new(
         Code::Unavailable,
         "broker",
         "The broker did not start. Run `ake doctor`, and `ake store init` on a new machine.",
-    ))
+    );
+    failure.message.push_str(&format!(" Starts: {starts}."));
+    Err(match last_exit {
+        Some(Ok(envelope)) => failure.with_envelope(&envelope),
+        Some(Err(error)) => failure.with_error(&error),
+        None => failure.with_io("connect", &last_connect),
+    })
+}
+
+fn startup_report_path(id: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("ake-startup-{id}.json"))
+}
+
+struct StartupReport(std::path::PathBuf);
+
+impl Drop for StartupReport {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn report_startup_failure(error: &Error, trace: &str) {
+    if let Ok(id) = std::env::var("AKE_BROKER_STARTUP_REPORT")
+        && crypto::valid_trace(&id)
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .append(true)
+            .open(startup_report_path(&id))
+        && let Err(io) = file.write_all(error.envelope(trace).canonical().as_bytes())
+    {
+        let error = broker_io("write_startup_report", &io);
+        error::write_failure(&error, trace, false);
+    }
+}
+
+fn startup_exit(
+    path: &std::path::Path,
+    trace: &str,
+    status: std::process::ExitStatus,
+) -> Result<Value> {
+    let exited = || error::unavailable("broker", format!("Broker process exited with {status}."));
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(256 * 1024).read_to_end(&mut bytes))
+        .map_err(|error| exited().with_io("read_startup_report", &error))?;
+    if bytes.is_empty() {
+        return Err(exited());
+    }
+    let envelope = crate::json::parse(&bytes).map_err(|error| exited().with_error(&error))?;
+    if envelope.get("ok").and_then(Value::as_bool) != Some(false)
+        || field(&envelope, "trace_id") != trace
+        || field(&envelope, "code").is_empty()
+    {
+        return Err(exited());
+    }
+    Ok(envelope)
 }
 
 pub(crate) fn field<'a>(value: &'a Value, name: &str) -> &'a str {

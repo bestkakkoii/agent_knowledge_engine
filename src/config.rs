@@ -33,7 +33,7 @@ impl Config {
                 "config",
                 "Configuration file could not be read.",
             )
-            .with_cause("io", error.to_string())
+            .with_io("read_config", &error)
         })?;
         let document = json::parse(&bytes)?;
         Self::from_value(&document)

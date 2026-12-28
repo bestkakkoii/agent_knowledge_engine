@@ -53,13 +53,24 @@ struct Invocation {
 }
 
 pub fn run() -> Result<i32> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    adopt_args(&args)?;
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| invalid("cli", "Arguments must be Unicode."))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    adopt_args(&args);
     match execute(&args) {
         Ok(code) => Ok(code),
         Err(error) => {
             // Agent commands render their own failures. This is an engine command.
-            error::write_failure(&error, &crypto::current_trace(), true);
+            let trace = crypto::current_trace();
+            if matches!(args.as_slice(), [.., serve, start] if serve == "serve" && start == "start")
+            {
+                crate::agent_cli::report_startup_failure(&error, &trace);
+            }
+            error::write_failure(&error, &trace, true);
             Ok(error.code.exit_code())
         }
     }
@@ -227,7 +238,7 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
     let service = app::open_service(config).await?;
     let token = app::read_token(&config.credential_file)?;
     let session = service.authenticate(&token).await?;
-    let request_id = crypto::current_or_new()?;
+    let request_id = crypto::current_or_new();
     service
         .dispatch(&session, operation, &request_id, payload)
         .await
@@ -353,16 +364,15 @@ fn emit(value: &Value) {
     error::write_stdout(&error::success_envelope(&crypto::current_trace(), value));
 }
 
-fn adopt_args(args: &[String]) -> Result<()> {
+fn adopt_args(args: &[String]) {
     let from_env = std::env::var("TRACE_ID").ok();
-    match crypto::adopt_trace(explicit_trace(args), from_env.as_deref())? {
+    match crypto::adopt_trace(explicit_trace(args), from_env.as_deref()) {
         crypto::TraceChoice::Ready(id) => crypto::set_trace(id),
         crypto::TraceChoice::Replaced { id, provided } => {
             crypto::set_trace(id.clone());
             error::log_replaced(&id, &provided);
         }
     }
-    Ok(())
 }
 
 fn explicit_trace(args: &[String]) -> Option<&str> {

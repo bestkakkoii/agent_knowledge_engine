@@ -526,15 +526,20 @@ fn index_key(index: &Index, row: &Row) -> Result<Option<Vec<u8>>> {
 }
 
 fn storage(error: fjall::Error) -> error::Error {
+    let with_storage_cause = |mapped: error::Error| match &error {
+        fjall::Error::Io(io) | fjall::Error::Storage(fjall::LsmError::Io(io)) => {
+            mapped.with_io("storage", io)
+        }
+        _ => mapped.with_cause("storage", error.to_string()),
+    };
     if lost(&error) {
         STORE_LOST.store(true, Ordering::SeqCst);
         if let Some(notify) = ON_LOST.get() {
             notify();
         }
-        return store_lost().with_cause("storage", error.to_string());
+        return with_storage_cause(store_lost());
     }
-    let mut mapped = unavailable("storage", "Storage operation failed.")
-        .with_cause("storage", error.to_string());
+    let mut mapped = with_storage_cause(unavailable("storage", "Storage operation failed."));
     mapped.retryable = false;
     mapped
 }
@@ -604,7 +609,7 @@ pub fn probe_volume(root: &Path) -> Result<()> {
     };
     let drive_gone = root.ancestors().last().is_some_and(|top| !top.exists());
     if device_gone(&io) || drive_gone {
-        return Err(store_lost().with_cause("io", io.to_string()));
+        return Err(store_lost().with_io("probe_volume", &io));
     }
     Ok(())
 }
@@ -1316,7 +1321,10 @@ impl Store {
             std::thread::Builder::new()
                 .name("ake-writer".to_string())
                 .spawn(move || write_loop(&db, &spaces, &pending))
-                .map_err(|error| unavailable("store", error.to_string()))?
+                .map_err(|error| {
+                    unavailable("store", "The store writer could not start.")
+                        .with_io("spawn_writer", &error)
+                })?
         };
         Ok(Self {
             inner: Arc::new(Inner {
