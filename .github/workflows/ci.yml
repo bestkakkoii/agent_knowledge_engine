@@ -15,16 +15,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python_and_contract_checks:
+  verify:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       PYTHONWARNINGS: error
       PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: "3"
     steps:
       - name: Check out the repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
@@ -71,9 +73,6 @@ jobs:
           allow-prereleases: true
           check-latest: false
 
-      - name: Check the source lock offline
-        run: python tools/lock_verification_sources.py --check
-
       - name: Prepare exact source verification tools
         shell: python
         run: |
@@ -88,47 +87,10 @@ jobs:
               "--github-env",
           ], check=True)
 
-      - name: Validate contracts and examples
-        run: python tools/check_contracts.py
-
-      - name: Run the Python tests
-        run: python -m unittest discover -s tests -v
-
-      - name: Check Python syntax
-        run: python -m compileall -q tools tests verification_tools
-
-      - name: Check formatting
-        run: python -m ruff format --check tools tests verification_tools
-
-      - name: Check static diagnostics
-        run: python -m ruff check tools tests verification_tools
-
-      - name: Check strict Python types
-        run: python -m mypy tools tests verification_tools
-
-  engine_checks_windows:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: never
-      CARGO_BUILD_JOBS: "3"
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
-        with:
-          persist-credentials: false
-
-      # rust-toolchain.toml names the one toolchain the host builds with.
       - name: Install the pinned toolchain
         run: |
           rustup toolchain install --no-self-update
           rustc --version
 
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Check static diagnostics
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Run the engine tests
-        run: cargo test --locked
+      - name: Verify the repository
+        run: python tools/verify.py
