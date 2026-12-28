@@ -1,10 +1,9 @@
-//! Windows named-pipe round trip for the authenticated broker.
+//! Integration tests for the authenticated local broker.
 //! Unix sockets are not executed by this file.
 
 use ake::hashes_and_random_ids::{self, hex_encode, sha256};
 use ake::json::{self, Value};
 use ake::trace_id;
-#[cfg(windows)]
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
@@ -36,6 +35,22 @@ impl Scratch {
     fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }
+
+    fn endpoint(&self, name: &str) -> String {
+        if cfg!(windows) {
+            let scratch = self
+                .root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap();
+            format!(r"\\.\pipe\{scratch}-{name}")
+        } else {
+            let socket = self.path(name);
+            let socket = socket.to_str().expect("UTF-8 socket path");
+            assert!(socket.starts_with('/') && socket.len() < 108, "{socket}");
+            socket.to_owned()
+        }
+    }
 }
 
 impl Drop for Scratch {
@@ -66,6 +81,17 @@ struct Broker {
 }
 
 impl Broker {
+    fn wait_for_fault(&mut self, endpoint: &str, boundary: &str) {
+        assert_eq!(
+            self.child.wait_timeout_or_kill(),
+            Some(91),
+            "fault boundary {boundary}"
+        );
+        if cfg!(unix) {
+            fs::remove_file(endpoint).expect("remove socket left by fault injection");
+        }
+    }
+
     fn start(config: &Path, fault: Option<&str>) -> Self {
         let pre_lock = lock_snapshot(config);
         let mut command = Command::new(bin());
@@ -225,17 +251,13 @@ fn cli_replaces_zero_trace_id_and_names_failure_version() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
     let scratch = Scratch::new();
     let config = scratch.path("config.json");
     let data = scratch.path("data");
     let token = scratch.path("owner.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-start-failure-{}",
-        hashes_and_random_ids::random_id().unwrap()
-    );
+    let endpoint = scratch.endpoint("b");
     write_config(&config, &data, &endpoint, &token, false);
     assert_eq!(invoke(&config, &["store", "init"], None).0, 0);
     fs::rename(data.join("store"), data.join("offline")).expect("hide the store");
@@ -262,6 +284,7 @@ fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
         .args(["get", "missing", "--json"])
         .env("TMP", &temp)
         .env("TEMP", &temp)
+        .env("TMPDIR", &temp)
         .output()
         .expect("run ake");
     let failure = json::parse(&output.stdout).expect("startup failure");
@@ -304,10 +327,7 @@ fn doctor_counts_background_failures_without_content() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let config = scratch.path("config.json");
-    let endpoint = format!(
-        r"\\.\pipe\ake-doctor-{}",
-        hashes_and_random_ids::random_id().unwrap()
-    );
+    let endpoint = scratch.endpoint("b");
     write_config(
         &config,
         &data,
@@ -601,7 +621,6 @@ fn help_and_capabilities_do_not_create_storage() {
     assert_eq!(before, after);
 }
 
-#[cfg(windows)]
 #[test]
 fn broker_times_out_incomplete_pipe_frames() {
     use ake::platform::{pipe, read_frame, write_frame};
@@ -610,10 +629,7 @@ fn broker_times_out_incomplete_pipe_frames() {
     let scratch = Scratch::new();
     let owner_config = scratch.path("owner.json");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-frame-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     write_config(
         &owner_config,
         &scratch.path("data"),
@@ -691,17 +707,13 @@ fn broker_times_out_incomplete_pipe_frames() {
     assert_eq!(reply.get("ok"), Some(&Value::Bool(true)));
 }
 
-#[cfg(windows)]
 #[test]
 fn broker_persists_and_retrieves_without_semantic() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-rt-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let owner_config = scratch.path("owner.json");
     let worker_config = scratch.path("worker.json");
     write_config(&owner_config, &data, &endpoint, &owner_token, false);
@@ -968,14 +980,11 @@ fn broker_persists_and_retrieves_without_semantic() {
     drop(_broker);
     let restored = scratch.path("restored");
     let restored_config = scratch.path("restored.json");
-    let restored_pipe = format!(
-        r"\\.\pipe\ake-rt-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let restored_endpoint = scratch.endpoint("r");
     write_config(
         &restored_config,
         &restored,
-        &restored_pipe,
+        &restored_endpoint,
         &owner_token,
         false,
     );
@@ -997,7 +1006,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     );
     assert_eq!(code, 0, "{restore:?}");
     let restored_broker = Broker::start(&restored_config, None);
-    let restored_worker = worker_config_for(&scratch, &restored, &restored_pipe, &worker_token);
+    let restored_worker = worker_config_for(&scratch, &restored, &restored_endpoint, &worker_token);
     let (code, stale) = invoke(
         &restored_worker,
         &["query"],
@@ -1030,7 +1039,6 @@ fn broker_persists_and_retrieves_without_semantic() {
     let _ = restored_broker;
 }
 
-#[cfg(windows)]
 fn worker_config_for(scratch: &Scratch, data: &Path, endpoint: &str, token: &Path) -> PathBuf {
     let path = scratch.path("worker-restored.json");
     write_config(&path, data, endpoint, token, false);
@@ -1063,17 +1071,13 @@ fn query(
     Value::Object(fields)
 }
 
-#[cfg(windows)]
 #[test]
 fn opted_in_semantic_query_uses_the_embedding_model() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-sem-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let owner_config = scratch.path("owner.json");
     write_config(&owner_config, &data, &endpoint, &owner_token, true);
     let (code, init) = invoke(&owner_config, &["store", "init"], None);
@@ -1198,22 +1202,17 @@ fn opted_in_semantic_query_uses_the_embedding_model() {
     let _ = broker;
 }
 
-#[cfg(windows)]
 #[test]
 fn fault_boundaries_keep_commit_and_rollback_distinct() {
     assert_eq!(fault_namespace_count("before_commit"), 0);
     assert_eq!(fault_namespace_count("after_commit"), 1);
 }
 
-#[cfg(windows)]
 fn fault_namespace_count(boundary: &str) -> i64 {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-fault-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
     let (code, init) = invoke(&config, &["store", "init"], None);
@@ -1238,8 +1237,7 @@ fn fault_namespace_count(boundary: &str) -> i64 {
             ),
         ])),
     );
-    let status = broker.child.wait_timeout_or_kill();
-    assert_eq!(status, Some(91), "fault boundary {boundary}");
+    broker.wait_for_fault(&endpoint, boundary);
     let restarted = Broker::start(&config, None);
     let (code, report) = invoke(&config, &["doctor"], None);
     assert_eq!(code, 0, "{report:?}");
@@ -1251,12 +1249,10 @@ fn fault_namespace_count(boundary: &str) -> i64 {
     count
 }
 
-#[cfg(windows)]
 trait WaitFault {
     fn wait_timeout_or_kill(&mut self) -> Option<i32>;
 }
 
-#[cfg(windows)]
 impl WaitFault for Child {
     fn wait_timeout_or_kill(&mut self) -> Option<i32> {
         let start = std::time::Instant::now();
@@ -1289,10 +1285,7 @@ fn provision_with(
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-gate-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let owner_config = scratch.path("owner.json");
     write_config(&owner_config, &data, &endpoint, &owner_token, semantic);
     let (code, init) = invoke(&owner_config, &["store", "init"], None);
@@ -1323,7 +1316,6 @@ fn provision_with(
     (scratch, broker, worker, namespace_id, epoch)
 }
 
-#[cfg(windows)]
 fn put_evidence(worker: &Path, namespace_id: &str, epoch: &str, body: &str) -> (String, String) {
     let item = evidence(namespace_id, body);
     let evidence_id = item
@@ -1353,7 +1345,6 @@ fn put_evidence(worker: &Path, namespace_id: &str, epoch: &str, body: &str) -> (
     (evidence_id, digest)
 }
 
-#[cfg(windows)]
 fn commit_revisions(worker: &Path, namespace_id: &str, epoch: &str, revisions: Vec<Value>) {
     let (code, revised) = invoke(
         worker,
@@ -1379,12 +1370,9 @@ fn commit_revisions(worker: &Path, namespace_id: &str, epoch: &str, revisions: V
     assert_eq!(code, 0, "{revised:?}");
 }
 
-#[cfg(windows)]
 type GoldDoc = (&'static str, &'static str, &'static str);
-#[cfg(windows)]
 type GoldQuery = (&'static str, Vec<&'static str>);
 
-#[cfg(windows)]
 fn load_gold() -> (Vec<GoldDoc>, Vec<GoldQuery>) {
     let mut docs = Vec::new();
     let mut queries = Vec::new();
@@ -1430,7 +1418,6 @@ fn hit_ids(value: &Value) -> HashSet<String> {
         .collect()
 }
 
-#[cfg(windows)]
 #[test]
 fn word_search_relevance_gate_at_20() {
     let (docs, queries) = load_gold();
@@ -1507,7 +1494,6 @@ fn word_search_relevance_gate_at_20() {
     drop(scratch);
 }
 
-#[cfg(windows)]
 #[test]
 fn gate_withdrawal_and_compile() {
     let (scratch, broker, worker, namespace_id, epoch) = provision(false);
@@ -1799,10 +1785,7 @@ fn gate_unproven_broker_lock_is_kept() {
     fs::create_dir_all(&data).expect("data");
     let lock = data.join("broker.lock");
     fs::write(&lock, format!("{}\n", std::process::id())).expect("lock");
-    let endpoint = format!(
-        r"\\.\pipe\ake-lock-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let config = scratch.path("owner.json");
     write_config(
         &config,
@@ -1829,11 +1812,8 @@ fn gate_absent_broker_pid_lock_can_be_cleared() {
     let data = scratch.path("data");
     fs::create_dir_all(&data).expect("data");
     let lock = data.join("broker.lock");
-    fs::write(&lock, "4294967294\n").expect("lock");
-    let endpoint = format!(
-        r"\\.\pipe\ake-lock-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    fs::write(&lock, "2147483647\n").expect("lock");
+    let endpoint = scratch.endpoint("b");
     let config = scratch.path("owner.json");
     write_config(
         &config,
@@ -1847,21 +1827,18 @@ fn gate_absent_broker_pid_lock_can_be_cleared() {
     assert!(!lock.exists(), "confirmed absent pid may be cleared");
 }
 
-#[cfg(windows)]
 fn staged_count(data: &Path) -> usize {
     fs::read_dir(data.join("credential-stage"))
         .map(|entries| entries.count())
         .unwrap_or(0)
 }
 
-#[cfg(windows)]
 fn partial_of(token: &Path) -> PathBuf {
     let mut name = token.file_name().expect("name").to_os_string();
     name.push(".ake-partial");
     token.with_file_name(name)
 }
 
-#[cfg(windows)]
 fn init_with_fault(config: &Path, boundary: &str) -> Option<i32> {
     Command::new(bin())
         .arg("--config")
@@ -1874,7 +1851,6 @@ fn init_with_fault(config: &Path, boundary: &str) -> Option<i32> {
         .code()
 }
 
-#[cfg(windows)]
 fn issue_payload(key: &str, principal_id: &str, output: &Path) -> Value {
     Value::object([
         ("idempotency_key", Value::from(key)),
@@ -1886,7 +1862,6 @@ fn issue_payload(key: &str, principal_id: &str, output: &Path) -> Value {
     ])
 }
 
-#[cfg(windows)]
 fn doctor_pending(config: &Path) -> i64 {
     let (code, report) = invoke(config, &["doctor"], None);
     assert_eq!(code, 0, "{report:?}");
@@ -1896,16 +1871,12 @@ fn doctor_pending(config: &Path) -> i64 {
         .expect("pending_credential_stages")
 }
 
-#[cfg(windows)]
 #[test]
 fn gate_interrupted_init_publishes_owner_credential_once() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-init-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
 
@@ -1958,16 +1929,12 @@ fn gate_interrupted_init_publishes_owner_credential_once() {
     drop(broker);
 }
 
-#[cfg(windows)]
 #[test]
 fn gate_init_killed_before_commit_never_publishes_a_token() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-init-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
 
@@ -1986,7 +1953,6 @@ fn gate_init_killed_before_commit_never_publishes_a_token() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn gate_interrupted_credential_issue_settles_on_restart() {
     for boundary in ["after_commit", "before_commit"] {
@@ -1994,10 +1960,7 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         let data = scratch.path("data");
         let owner_token = scratch.path("owner.token");
         let worker_token = scratch.path("worker.token");
-        let endpoint = format!(
-            r"\\.\pipe\ake-issue-{}",
-            hashes_and_random_ids::random_id().expect("id")
-        );
+        let endpoint = scratch.endpoint("b");
         let config = scratch.path("owner.json");
         write_config(&config, &data, &endpoint, &owner_token, false);
         let (code, init) = invoke(&config, &["store", "init"], None);
@@ -2008,11 +1971,7 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         let payload = issue_payload(&key, &principal, &worker_token);
         let mut broker = Broker::start(&config, Some(boundary));
         let _ = invoke(&config, &["credential", "issue"], Some(&payload));
-        assert_eq!(
-            broker.child.wait_timeout_or_kill(),
-            Some(91),
-            "fault boundary {boundary}"
-        );
+        broker.wait_for_fault(&endpoint, boundary);
         assert!(!worker_token.exists(), "{boundary}: no token before settle");
         assert_eq!(staged_count(&data), 1, "{boundary}");
         assert!(partial_of(&worker_token).is_file(), "{boundary}");
@@ -2063,17 +2022,13 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(
-        r"\\.\pipe\ake-race-{}",
-        hashes_and_random_ids::random_id().expect("id")
-    );
+    let endpoint = scratch.endpoint("b");
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
     let (code, init) = invoke(&config, &["store", "init"], None);
@@ -2166,7 +2121,6 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     drop(broker);
 }
 
-#[cfg(windows)]
 fn set(value: &mut Value, name: &str, new: Value) {
     let Value::Object(fields) = value else {
         panic!("not an object");
@@ -2177,7 +2131,6 @@ fn set(value: &mut Value, name: &str, new: Value) {
     }
 }
 
-#[cfg(windows)]
 fn revise_batch(
     namespace_id: &str,
     epoch: &str,
@@ -2204,7 +2157,6 @@ fn revise_batch(
     )])
 }
 
-#[cfg(windows)]
 fn withdrawal(evidence_id: &str, digest: &str) -> Value {
     Value::object([
         ("evidence_id", Value::from(evidence_id)),
@@ -2218,7 +2170,6 @@ fn withdrawal(evidence_id: &str, digest: &str) -> Value {
     ])
 }
 
-#[cfg(windows)]
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value
         .get(name)
@@ -2226,7 +2177,6 @@ fn field<'a>(value: &'a Value, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing {name}: {value:?}"))
 }
 
-#[cfg(windows)]
 fn exact_hit_count(worker: &Path, namespace_id: &str, epoch: &str, key: &str) -> usize {
     let (code, found) = invoke(
         worker,
@@ -2237,7 +2187,6 @@ fn exact_hit_count(worker: &Path, namespace_id: &str, epoch: &str, key: &str) ->
     hit_ids(&found).len()
 }
 
-#[cfg(windows)]
 #[test]
 fn gate_batch_needs_every_grant_for_its_contents() {
     let (scratch, broker, reviser, namespace_id, epoch) =
@@ -2328,7 +2277,6 @@ fn gate_batch_needs_every_grant_for_its_contents() {
     drop(scratch);
 }
 
-#[cfg(windows)]
 fn maintain(worker: &Path, namespace_id: &str) -> (i64, Vec<String>) {
     let (code, receipt) = invoke(
         worker,
@@ -2360,7 +2308,6 @@ fn maintain(worker: &Path, namespace_id: &str) -> (i64, Vec<String>) {
     )
 }
 
-#[cfg(windows)]
 #[test]
 fn gate_maintain_closes_only_repaired_records() {
     let (scratch, broker, worker, namespace_id, epoch) = provision_with(
