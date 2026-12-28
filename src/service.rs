@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_IN_FLIGHT: usize = 256;
+const FRAME_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 
 pub enum CallResult {
@@ -414,7 +415,7 @@ fn release_lock(path: &Path) {
 }
 
 async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
-    let frame = match read_json(&mut *pipe) {
+    let frame = match read_request(pipe) {
         Ok(frame) => frame,
         Err(error) => {
             let trace = fresh_trace();
@@ -445,8 +446,12 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
         if service.stop.load(Ordering::SeqCst) {
             break;
         }
-        let frame = match read_json(&mut *pipe) {
+        let frame = match read_request(pipe) {
             Ok(frame) => frame,
+            Err(error) if error.stable == "ake.broker.frame_read_timeout" => {
+                let _ = write_json(&mut *pipe, &error.envelope(&fresh_trace()));
+                break;
+            }
             Err(_) => break,
         };
         let trace = frame_trace(&frame);
@@ -523,8 +528,20 @@ async fn dispatch_frame(
 }
 
 fn read_json(reader: &mut impl Read) -> Result<Value> {
-    let bytes =
-        platform::read_frame(reader).map_err(|error| invalid("broker", error.to_string()))?;
+    decode_frame(platform::read_frame(reader))
+}
+
+fn read_request(pipe: &mut pipe::ServerPipe) -> Result<Value> {
+    decode_frame(pipe.read_frame(FRAME_READ_TIMEOUT))
+}
+
+fn decode_frame(frame: std::io::Result<Vec<u8>>) -> Result<Value> {
+    let bytes = frame.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            return unavailable("broker", "The frame read deadline expired.");
+        }
+        invalid("broker", error.to_string())
+    })?;
     json::parse(&bytes).map_err(|error| invalid("broker", error.message.clone()).with_error(&error))
 }
 

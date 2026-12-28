@@ -177,12 +177,16 @@ pub mod pipe {
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
     use std::ptr;
+    use std::time::{Duration, Instant};
 
     const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
     const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
     const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+    const PIPE_WAIT: u32 = 0;
+    const PIPE_NOWAIT: u32 = 1;
+    const ERROR_NO_DATA: i32 = 232;
     const ERROR_PIPE_CONNECTED: i32 = 535;
 
     #[link(name = "kernel32")]
@@ -198,6 +202,12 @@ pub mod pipe {
             security: *mut SecurityAttributes,
         ) -> RawHandle;
         fn ConnectNamedPipe(pipe: RawHandle, overlapped: *mut core::ffi::c_void) -> i32;
+        fn SetNamedPipeHandleState(
+            pipe: RawHandle,
+            mode: *const u32,
+            max_collection_count: *const u32,
+            collect_data_timeout: *const u32,
+        ) -> i32;
         fn CreateFileW(
             name: *const u16,
             access: u32,
@@ -278,6 +288,7 @@ pub mod pipe {
             if handle == usize::MAX as RawHandle || handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
+            let file = unsafe { File::from_raw_handle(handle) };
             let connected = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) };
             if connected == 0 {
                 let error = unsafe { GetLastError() };
@@ -285,14 +296,53 @@ pub mod pipe {
                     return Err(io::Error::from_raw_os_error(error as i32));
                 }
             }
-            let file = unsafe { File::from_raw_handle(handle) };
             Ok(Self { file })
+        }
+
+        pub(crate) fn read_frame(&mut self, timeout: Duration) -> io::Result<Vec<u8>> {
+            self.set_wait_mode(PIPE_NOWAIT)?;
+            let result = super::read_frame(FrameReader {
+                file: &mut self.file,
+                deadline: Instant::now() + timeout,
+            });
+            // The caller sends a final error and closes on timeout. Keep that write nonblocking.
+            if !matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut) {
+                let restored = self.set_wait_mode(PIPE_WAIT);
+                return result.and_then(|body| restored.map(|()| body));
+            }
+            result
+        }
+
+        fn set_wait_mode(&self, mode: u32) -> io::Result<()> {
+            let changed = unsafe {
+                SetNamedPipeHandleState(self.file.as_raw_handle(), &mode, ptr::null(), ptr::null())
+            };
+            if changed == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
     }
 
-    impl Read for ServerPipe {
+    struct FrameReader<'a> {
+        file: &'a mut File,
+        deadline: Instant,
+    }
+
+    impl Read for FrameReader<'_> {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.file.read(buffer)
+            loop {
+                let remaining = self.deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                match self.file.read(buffer) {
+                    Err(error) if error.raw_os_error() == Some(ERROR_NO_DATA) => {
+                        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                    }
+                    result => return result,
+                }
+            }
         }
     }
 
@@ -421,6 +471,10 @@ pub mod pipe {
             fs::set_permissions(path, permissions)?;
             let (stream, _) = listener.accept()?;
             Ok(Self { stream })
+        }
+
+        pub(crate) fn read_frame(&mut self, _timeout: std::time::Duration) -> io::Result<Vec<u8>> {
+            super::read_frame(self)
         }
     }
 

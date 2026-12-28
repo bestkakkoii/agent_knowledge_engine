@@ -326,6 +326,9 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
             "ake.broker.broker_did_not_accept_credential"
         }
         (Code::Unavailable, "broker", "Admission is full.") => "ake.broker.admission_full",
+        (Code::Unavailable, "broker", "The frame read deadline expired.") => {
+            "ake.broker.frame_read_timeout"
+        }
         (Code::InvalidInput, "broker", "Unsupported protocol version.") => {
             "ake.broker.unsupported_protocol_version"
         }
@@ -1504,6 +1507,11 @@ pub static ALL: &[Registered] = &[
         code: "ake.broker.admission_full",
         exit: 6,
         meaning: "Admission is full.",
+    },
+    Registered {
+        code: "ake.broker.frame_read_timeout",
+        exit: 6,
+        meaning: "The frame read deadline expired.",
     },
     Registered {
         code: "ake.broker.unsupported_protocol_version",
