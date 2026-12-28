@@ -202,6 +202,13 @@ pub mod pipe {
             security: *mut SecurityAttributes,
         ) -> RawHandle;
         fn ConnectNamedPipe(pipe: RawHandle, overlapped: *mut core::ffi::c_void) -> i32;
+        fn ReadFile(
+            file: RawHandle,
+            buffer: *mut core::ffi::c_void,
+            length: u32,
+            read: *mut u32,
+            overlapped: *mut core::ffi::c_void,
+        ) -> i32;
         fn SetNamedPipeHandleState(
             pipe: RawHandle,
             mode: *const u32,
@@ -331,17 +338,31 @@ pub mod pipe {
 
     impl Read for FrameReader<'_> {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let length = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
             loop {
                 let remaining = self.deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                match self.file.read(buffer) {
-                    Err(error) if error.raw_os_error() == Some(ERROR_NO_DATA) => {
-                        std::thread::sleep(remaining.min(Duration::from_millis(10)));
-                    }
-                    result => return result,
+                let mut read = 0;
+                // File::read can translate a Windows pipe error to EOF before we see it.
+                let completed = unsafe {
+                    ReadFile(
+                        self.file.as_raw_handle(),
+                        buffer.as_mut_ptr().cast(),
+                        length,
+                        &mut read,
+                        ptr::null_mut(),
+                    )
+                };
+                if completed != 0 {
+                    return Ok(read as usize);
                 }
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_NO_DATA) {
+                    return Err(error);
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
             }
         }
     }
