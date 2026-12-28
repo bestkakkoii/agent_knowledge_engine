@@ -1,6 +1,7 @@
 use crate::error::{Error, Result, invalid};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 thread_local! {
@@ -61,19 +62,28 @@ pub fn random_id() -> Result<String> {
 /// 32 lowercase hex characters, the wire form of a UUIDv7.
 pub fn valid_trace(text: &str) -> bool {
     text.len() == 32
+        && text.bytes().any(|byte| byte != b'0')
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// A UUIDv7, as 32 lowercase hex characters with no hyphens.
-pub fn trace_id() -> Result<String> {
+pub fn trace_id() -> String {
     let mut bytes = [0_u8; 16];
-    fill_random(&mut bytes)?;
-    let millis = SystemTime::now()
+    let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0);
+        .unwrap_or_default();
+    let millis = elapsed.as_millis() as u64;
+    let random_error = platform_random(&mut bytes).err();
+    if random_error.is_some() {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let mut hash = Sha256::new();
+        hash.update(elapsed.as_nanos().to_be_bytes());
+        hash.update(std::process::id().to_be_bytes());
+        hash.update(SEQUENCE.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+        bytes.copy_from_slice(&hash.finalize()[..16]);
+    }
     bytes[0] = (millis >> 40) as u8;
     bytes[1] = (millis >> 32) as u8;
     bytes[2] = (millis >> 24) as u8;
@@ -82,7 +92,11 @@ pub fn trace_id() -> Result<String> {
     bytes[5] = millis as u8;
     bytes[6] = (bytes[6] & 0x0f) | 0x70;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Ok(hex_encode(&bytes))
+    let id = hex_encode(&bytes);
+    if let Some(error) = random_error {
+        eprintln!("trace_id={id} code=ake.os.call_rejected op=os_random detail text={error:?}");
+    }
+    id
 }
 
 pub enum TraceChoice {
@@ -96,26 +110,17 @@ pub enum TraceChoice {
 
 /// `--trace-id` wins over `TRACE_ID`. Neither one means a new id, quietly.
 /// A present but unusable id is replaced; the caller logs that.
-pub fn adopt_trace(explicit: Option<&str>, env_value: Option<&str>) -> Result<TraceChoice> {
-    if let Some(value) = explicit {
+pub fn adopt_trace(explicit: Option<&str>, env_value: Option<&str>) -> TraceChoice {
+    if let Some(value) = explicit.or_else(|| env_value.filter(|value| !value.is_empty())) {
         if valid_trace(value) {
-            return Ok(TraceChoice::Ready(value.to_string()));
+            return TraceChoice::Ready(value.to_string());
         }
-        return Ok(TraceChoice::Replaced {
-            id: trace_id()?,
+        return TraceChoice::Replaced {
+            id: trace_id(),
             provided: value.to_string(),
-        });
+        };
     }
-    if let Some(value) = env_value.filter(|value| !value.is_empty()) {
-        if valid_trace(value) {
-            return Ok(TraceChoice::Ready(value.to_string()));
-        }
-        return Ok(TraceChoice::Replaced {
-            id: trace_id()?,
-            provided: value.to_string(),
-        });
-    }
-    Ok(TraceChoice::Ready(trace_id()?))
+    TraceChoice::Ready(trace_id())
 }
 
 pub fn set_trace(id: String) {
@@ -127,14 +132,14 @@ pub fn current_trace() -> String {
 }
 
 /// The id of this call, creating one when the process has none yet.
-pub fn current_or_new() -> Result<String> {
+pub fn current_or_new() -> String {
     let current = current_trace();
     if valid_trace(&current) {
-        return Ok(current);
+        return current;
     }
-    let id = trace_id()?;
+    let id = trace_id();
     set_trace(id.clone());
-    Ok(id)
+    id
 }
 
 pub fn random_token() -> Result<String> {
@@ -158,7 +163,7 @@ fn fill_random(dest: &mut [u8]) -> Result<()> {
             "random",
             "Operating system random source failed.",
         )
-        .with_cause("os_random", error.to_string())
+        .with_io("os_random", &error)
     })
 }
 
@@ -176,7 +181,10 @@ fn platform_random(dest: &mut [u8]) -> std::io::Result<()> {
     }
     const USE_SYSTEM_PREFERRED: u32 = 0x0000_0002;
     if dest.len() > u32::MAX as usize {
-        return Err(std::io::Error::other("random buffer is too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "random buffer is too large",
+        ));
     }
     let status = unsafe {
         BCryptGenRandom(
@@ -187,9 +195,7 @@ fn platform_random(dest: &mut [u8]) -> std::io::Result<()> {
         )
     };
     if status != 0 {
-        return Err(std::io::Error::other(format!(
-            "BCryptGenRandom status {status}"
-        )));
+        return Err(std::io::Error::from_raw_os_error(status));
     }
     Ok(())
 }
@@ -345,7 +351,10 @@ fn has_token(text: &str, prefix: &str, length: usize, allowed: impl Fn(u8) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_base64, encode_base64, hex_encode, looks_like_secret, sha256};
+    use super::{
+        TraceChoice, adopt_trace, decode_base64, encode_base64, hex_encode, looks_like_secret,
+        sha256, trace_id, valid_trace,
+    };
 
     #[test]
     fn secrets_are_found_and_prose_is_not() {
@@ -362,6 +371,18 @@ mod tests {
         // A prefix near the end of text in a multi-byte script must not panic.
         assert!(!looks_like_secret("sk-工作工作工作工作工作"));
         assert!(!looks_like_secret("做sk-"));
+    }
+
+    #[test]
+    fn a_zero_trace_is_replaced_and_generated_traces_are_distinct() {
+        let zero = "0".repeat(32);
+        let TraceChoice::Replaced { id, provided } = adopt_trace(None, Some(&zero)) else {
+            panic!("a zero trace must be replaced");
+        };
+        assert_eq!(provided, zero);
+        assert!(valid_trace(&id));
+        assert_eq!(&id[12..13], "7");
+        assert_ne!(id, trace_id());
     }
 
     #[test]

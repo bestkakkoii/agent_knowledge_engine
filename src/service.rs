@@ -37,9 +37,9 @@ pub fn ensure_stopped(config: &Config) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    platform::reject_reparse(&path)?;
-    let text =
-        std::fs::read_to_string(&path).map_err(|error| unavailable("broker", error.to_string()))?;
+    platform::reject_reparse(&path)
+        .map_err(|error| invalid("io", error.to_string()).with_io("inspect_lock", &error))?;
+    let text = std::fs::read_to_string(&path).map_err(|error| broker_io("read_lock", &error))?;
     let Some(record) = parse_lock(&text) else {
         return Err(conflict(
             "broker",
@@ -49,17 +49,17 @@ pub fn ensure_stopped(config: &Config) -> Result<()> {
     let modified_ms = lock_modified_ms(&path)?;
     match platform::inspect_process(record.pid) {
         platform::ProcessQuery::NotRunning => {
-            std::fs::remove_file(&path)
-                .map_err(|error| unavailable("broker", error.to_string()))?;
+            std::fs::remove_file(&path).map_err(|error| broker_io("remove_lock", &error))?;
             Ok(())
         }
-        platform::ProcessQuery::Inaccessible { os_error } => Err(conflict(
+        platform::ProcessQuery::Inaccessible { error } => Err(conflict(
             "broker",
             format!(
-                "Broker process {} is inaccessible (os error {os_error}). Ownership was not cleared.",
+                "Broker process {} is inaccessible. Ownership was not cleared.",
                 record.pid
             ),
-        )),
+        )
+        .with_io("inspect_process", &error)),
         platform::ProcessQuery::Running {
             image,
             owner_sid,
@@ -77,8 +77,7 @@ pub fn ensure_stopped(config: &Config) -> Result<()> {
                 ));
             }
             if reused && !same_image {
-                std::fs::remove_file(&path)
-                    .map_err(|error| unavailable("broker", error.to_string()))?;
+                std::fs::remove_file(&path).map_err(|error| broker_io("remove_lock", &error))?;
                 return Ok(());
             }
             Err(conflict(
@@ -103,38 +102,48 @@ fn authenticated_broker(config: &Config) -> Result<bool> {
             return Err(conflict(
                 "broker",
                 format!("Broker endpoint is inaccessible ({error}). Ownership was not cleared."),
-            ));
+            )
+            .with_io("connect", &error));
         }
     };
-    let trace = crypto::current_or_new()?;
+    let trace = crypto::current_or_new();
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
         ("token", Value::from(token.as_str())),
         ("trace_id", Value::from(trace.as_str())),
     ]);
-    if write_json(&mut client, &auth).is_err() {
+    if let Err(error) = write_json(&mut client, &auth) {
         return Err(conflict(
             "broker",
             "Broker endpoint did not accept an authenticated probe. Ownership was not cleared.",
-        ));
+        )
+        .with_error(&error));
     }
     let session = match read_json(&mut client) {
         Ok(session) => session,
-        Err(_) => {
+        Err(error) => {
             return Err(conflict(
                 "broker",
                 "Broker endpoint did not accept an authenticated probe. Ownership was not cleared.",
-            ));
+            )
+            .with_error(&error));
         }
     };
     if authenticated(&session) {
         return Ok(true);
     }
-    Err(conflict(
+    let error = conflict(
         "broker",
         "Broker endpoint did not authenticate the owner. Ownership was not cleared.",
-    ))
+    );
+    Err(
+        if session.get("ok").and_then(Value::as_bool) == Some(false) {
+            error.with_envelope(&session)
+        } else {
+            error
+        },
+    )
 }
 
 struct LockIdentity {
@@ -184,9 +193,9 @@ fn paths_equal(left: &str, right: &str) -> bool {
 fn lock_modified_ms(path: &Path) -> Result<u128> {
     let modified = path
         .metadata()
-        .map_err(|error| unavailable("broker", error.to_string()))?
+        .map_err(|error| broker_io("lock_metadata", &error))?
         .modified()
-        .map_err(|error| unavailable("broker", error.to_string()))?;
+        .map_err(|error| broker_io("lock_modified", &error))?;
     Ok(modified
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| unavailable("broker", error.to_string()))?
@@ -208,15 +217,16 @@ pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallRes
                 "broker",
                 "The broker connection was denied.",
             )
-            .with_cause("io", error.to_string())
+            .with_io("connect", &error)
         } else {
             unavailable(
                 "broker",
                 format!("The local broker is not accepting connections ({error})."),
             )
+            .with_io("connect", &error)
         }
     })?;
-    let trace = crypto::current_or_new()?;
+    let trace = crypto::current_or_new();
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
@@ -268,18 +278,25 @@ pub fn serve(config: &Config) -> Result<i32> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
-        .map_err(|error| error::internal("broker", error.to_string()))?;
+        .map_err(|error| {
+            error::internal("broker", "The broker runtime could not start.")
+                .with_io("build_runtime", &error)
+        })?;
     let service = runtime.block_on(app::open_service(config))?;
-    let listener = pipe::Listener::bind(&config.endpoint)
-        .map_err(|error| unavailable("broker", error.to_string()))?;
     let lock = acquire_lock(&config.data_root)?;
-    let trace = crypto::current_trace();
+    let trace = crypto::current_or_new();
     // No connection is accepted yet, so no credential issue is in flight.
-    match runtime.block_on(service.recover_credentials()) {
+    let recovery_trace = crypto::trace_id();
+    crypto::set_trace(recovery_trace.clone());
+    let recovered = runtime.block_on(service.recover_credentials());
+    crypto::set_trace(trace.clone());
+    match recovered {
         Ok(report) => {
-            for (credential_id, error) in report.unresolved {
-                eprintln!(
-                    "trace_id={trace} credential stage {credential_id} stays pending: {error}"
+            for (_, error) in report.unresolved {
+                service.record_background_failure(
+                    "recover_credentials",
+                    &recovery_trace,
+                    error.stable,
                 );
             }
         }
@@ -288,35 +305,39 @@ pub fn serve(config: &Config) -> Result<i32> {
             return Err(error);
         }
     }
-    // A page written before a model was configured is found by meaning
-    // from the first start with one. It runs beside the broker, so a
-    // large store does not keep the broker from answering meanwhile.
-    {
-        let (store, model, deadline_ms) = (
-            service.store.clone(),
-            service.model.clone(),
-            service.deadline_ms,
-        );
-        let embed_trace = trace.clone();
-        std::thread::spawn(move || {
-            if let Err(error) = app::embed_missing(&store, model, deadline_ms) {
-                eprintln!("trace_id={embed_trace} pages without a vector stay so: {error}");
-            }
-        });
-    }
+    let listener = match pipe::Listener::bind(&config.endpoint) {
+        Ok(listener) => listener,
+        Err(error) => {
+            release_lock(&lock);
+            return Err(broker_io("bind", &error));
+        }
+    };
     {
         // A lost store volume ends this broker; the next call starts a new
         // one that replays the journal (see `store::on_lost`).
         let stop = Arc::clone(&service.stop);
         let endpoint = config.endpoint.clone();
-        crate::store::on_lost(Box::new(move || {
+        crate::store::on_lost(Box::new(move |lost_trace, error| {
             if !stop.swap(true, Ordering::SeqCst) {
+                error::write_failure(error, lost_trace, false);
                 let endpoint = endpoint.clone();
                 std::thread::spawn(move || {
                     let _ = pipe::connect(&endpoint);
                 });
             }
         }));
+    }
+    // Run beside the broker so a large store can serve while it is backfilled.
+    {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            let trace = crypto::current_or_new();
+            if let Err(error) =
+                app::embed_missing(&service.store, service.model.clone(), service.deadline_ms)
+            {
+                service.record_background_failure("embed_missing", &trace, error.stable);
+            }
+        });
     }
     let interrupted = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&service.stop);
@@ -354,7 +375,7 @@ pub fn serve(config: &Config) -> Result<i32> {
             Ok(pipe) => pipe,
             Err(error) => {
                 release_lock(&lock);
-                return Err(unavailable("broker", error.to_string()));
+                return Err(broker_io("accept", &error));
             }
         };
         if inflight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
@@ -394,20 +415,34 @@ pub fn serve(config: &Config) -> Result<i32> {
 
 fn acquire_lock(root: &Path) -> Result<PathBuf> {
     let path = lock_path(root);
-    let mut file =
-        platform::create_exclusive(&path).map_err(|error| conflict("broker", error.to_string()))?;
-    let image =
-        std::env::current_exe().map_err(|error| unavailable("broker", error.to_string()))?;
+    let image = std::env::current_exe().map_err(|error| broker_io("current_exe", &error))?;
     let sid =
-        platform::current_user_sid().map_err(|error| unavailable("broker", error.to_string()))?;
-    writeln!(file, "v2").map_err(|error| unavailable("broker", error.to_string()))?;
-    writeln!(file, "{}", std::process::id())
-        .map_err(|error| unavailable("broker", error.to_string()))?;
-    writeln!(file, "{sid}").map_err(|error| unavailable("broker", error.to_string()))?;
-    writeln!(file, "{}", image.display())
-        .map_err(|error| unavailable("broker", error.to_string()))?;
-    platform::restrict_to_user(&path).map_err(|error| unavailable("broker", error.to_string()))?;
+        platform::current_user_sid().map_err(|error| broker_io("current_user_sid", &error))?;
+    let mut file = platform::create_exclusive(&path).map_err(|error| {
+        conflict("broker", "The broker lock could not be created.").with_io("create_lock", &error)
+    })?;
+    let written = writeln!(
+        file,
+        "v2\n{}\n{sid}\n{}",
+        std::process::id(),
+        image.display()
+    );
+    drop(file);
+    if let Err(error) = written
+        .map_err(|error| broker_io("write_lock", &error))
+        .and_then(|()| {
+            platform::restrict_to_user(&path)
+                .map_err(|error| broker_io("restrict_to_user.broker_lock", &error))
+        })
+    {
+        release_lock(&path);
+        return Err(error);
+    }
     Ok(path)
+}
+
+pub(crate) fn broker_io(op: &str, error: &std::io::Error) -> Error {
+    unavailable("broker", format!("Broker operation {op} failed.")).with_io(op, error)
 }
 
 fn release_lock(path: &Path) {
@@ -467,18 +502,20 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
 
 /// A broker frame with no usable trace id gets a new one, and that replacement is logged.
 fn frame_trace(frame: &Value) -> String {
-    match frame.get("trace_id").and_then(Value::as_str) {
+    let trace = match frame.get("trace_id").and_then(Value::as_str) {
         Some(id) if crypto::valid_trace(id) => id.to_string(),
         other => {
             let id = fresh_trace();
             error::log_replaced(&id, other.unwrap_or(""));
             id
         }
-    }
+    };
+    crypto::set_trace(trace.clone());
+    trace
 }
 
 fn fresh_trace() -> String {
-    crypto::trace_id().unwrap_or_else(|_| "00000000000000000000000000000000".to_string())
+    crypto::trace_id()
 }
 
 async fn authenticate_frame(service: &Service, frame: &Value) -> Result<app::Session> {
@@ -552,12 +589,7 @@ fn write_json(writer: &mut impl Write, value: &Value) -> Result<()> {
 }
 
 fn emit(value: &Value) {
-    let trace = crypto::current_trace();
-    let trace = if crypto::valid_trace(&trace) {
-        trace
-    } else {
-        fresh_trace()
-    };
+    let trace = crypto::current_or_new();
     error::write_stdout(&error::success_envelope(&trace, value));
 }
 

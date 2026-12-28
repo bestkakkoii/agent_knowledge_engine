@@ -526,15 +526,22 @@ fn index_key(index: &Index, row: &Row) -> Result<Option<Vec<u8>>> {
 }
 
 fn storage(error: fjall::Error) -> error::Error {
-    if lost(&error) {
-        STORE_LOST.store(true, Ordering::SeqCst);
-        if let Some(notify) = ON_LOST.get() {
-            notify();
+    let with_storage_cause = |mapped: error::Error| match &error {
+        fjall::Error::Io(io) | fjall::Error::Storage(fjall::LsmError::Io(io)) => {
+            mapped.with_io("storage", io)
         }
-        return store_lost().with_cause("storage", error.to_string());
+        _ => mapped.with_cause("storage", error.to_string()),
+    };
+    if lost(&error) {
+        let failure = with_storage_cause(store_lost());
+        if !STORE_LOST.swap(true, Ordering::SeqCst)
+            && let Some(notify) = ON_LOST.get()
+        {
+            notify(&crypto::current_or_new(), &failure);
+        }
+        return failure;
     }
-    let mut mapped = unavailable("storage", "Storage operation failed.")
-        .with_cause("storage", error.to_string());
+    let mut mapped = with_storage_cause(unavailable("storage", "Storage operation failed."));
     mapped.retryable = false;
     mapped
 }
@@ -542,7 +549,8 @@ fn storage(error: fjall::Error) -> error::Error {
 /// Set once a store operation failed because the volume or the open file
 /// handles are gone. Never cleared: the process that saw it stops serving.
 static STORE_LOST: AtomicBool = AtomicBool::new(false);
-static ON_LOST: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+type LossHandler = Box<dyn Fn(&str, &error::Error) + Send + Sync>;
+static ON_LOST: OnceLock<LossHandler> = OnceLock::new();
 
 /// The broker registers how it stops when the store is lost.
 ///
@@ -552,7 +560,7 @@ static ON_LOST: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// to let the process end and recover by replaying the journal. A new
 /// process does exactly that, with the code that already runs at every
 /// start, and drops every handle of the lost volume at once.
-pub fn on_lost(notify: Box<dyn Fn() + Send + Sync>) {
+pub fn on_lost(notify: LossHandler) {
     let _ = ON_LOST.set(notify);
 }
 
@@ -604,7 +612,7 @@ pub fn probe_volume(root: &Path) -> Result<()> {
     };
     let drive_gone = root.ancestors().last().is_some_and(|top| !top.exists());
     if device_gone(&io) || drive_gone {
-        return Err(store_lost().with_cause("io", io.to_string()));
+        return Err(store_lost().with_io("probe_volume", &io));
     }
     Ok(())
 }
@@ -1223,6 +1231,7 @@ type Job = Box<dyn FnOnce(&mut WriteTxn<'_>) -> Outcome + Send>;
 struct Request {
     job: Job,
     deadline: Instant,
+    trace_id: String,
     reply: mpsc::SyncSender<Outcome>,
 }
 
@@ -1316,7 +1325,10 @@ impl Store {
             std::thread::Builder::new()
                 .name("ake-writer".to_string())
                 .spawn(move || write_loop(&db, &spaces, &pending))
-                .map_err(|error| unavailable("store", error.to_string()))?
+                .map_err(|error| {
+                    unavailable("store", "The store writer could not start.")
+                        .with_io("spawn_writer", &error)
+                })?
         };
         Ok(Self {
             inner: Arc::new(Inner {
@@ -1348,6 +1360,7 @@ impl Store {
         let request = Request {
             job: Box::new(move |txn| job(txn).map(|value| Box::new(value) as Box<dyn Any + Send>)),
             deadline,
+            trace_id: crypto::current_or_new(),
             reply,
         };
         self.inner
@@ -1401,8 +1414,10 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
             }
         }
         let mut group = Overlay::new();
+        let mut commit_trace = None;
         let mut answers = Vec::with_capacity(requests.len());
         for request in requests {
+            crypto::set_trace(request.trace_id);
             let outcome = if Instant::now() >= request.deadline {
                 Err(error::Error::new(
                     error::Code::BudgetExceeded,
@@ -1428,6 +1443,9 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
                         });
                 let local = txn.local;
                 if outcome.is_ok() {
+                    if !local.is_empty() && commit_trace.is_none() {
+                        commit_trace = Some(crypto::current_trace());
+                    }
                     group.extend(local);
                 }
                 outcome
@@ -1437,6 +1455,7 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
         let committed = if group.is_empty() {
             Ok(())
         } else {
+            crypto::set_trace(commit_trace.expect("nonempty group has a contributing request"));
             fault("before_commit");
             let mut batch = db.batch().durability(Some(PersistMode::SyncAll));
             for ((space, key), value) in group {

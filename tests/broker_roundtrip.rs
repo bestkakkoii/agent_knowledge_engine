@@ -195,6 +195,155 @@ fn opened(value: &Value) -> Option<&Value> {
     }
 }
 
+#[test]
+fn cli_replaces_zero_trace_id_and_names_failure_version() {
+    let zero = "0".repeat(32);
+    let output = Command::new(bin())
+        .arg("--unknown")
+        .env("TRACE_ID", &zero)
+        .output()
+        .expect("run ake");
+    assert_eq!(output.status.code(), Some(2));
+    let failure = json::parse(&output.stdout).expect("failure envelope");
+    let trace = failure
+        .get("trace_id")
+        .and_then(Value::as_str)
+        .expect("trace");
+    assert_ne!(trace, zero);
+    assert!(crypto::valid_trace(trace));
+    assert_eq!(
+        failure.get("version").and_then(Value::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
+    let scratch = Scratch::new();
+    let config = scratch.path("config.json");
+    let data = scratch.path("data");
+    let token = scratch.path("owner.token");
+    let endpoint = format!(
+        r"\\.\pipe\ake-start-failure-{}",
+        crypto::random_id().unwrap()
+    );
+    write_config(&config, &data, &endpoint, &token, false);
+    assert_eq!(invoke(&config, &["store", "init"], None).0, 0);
+    fs::rename(data.join("store"), data.join("offline")).expect("hide the store");
+
+    let temp = scratch.path("temp");
+    fs::create_dir(&temp).expect("temp directory");
+    let stale = temp.join(format!("ake-startup-{}.json", crypto::random_id().unwrap()));
+    let fresh = temp.join(format!("ake-startup-{}.json", crypto::random_id().unwrap()));
+    let unrelated = temp.join("unrelated.json");
+    fs::File::create(&fresh).expect("fresh report");
+    let past = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for path in [&stale, &unrelated] {
+        fs::File::create(path).unwrap().set_modified(past).unwrap();
+    }
+    let output = Command::new(bin())
+        .arg("--config")
+        .arg(&config)
+        .args(["get", "missing", "--json"])
+        .env("TMP", &temp)
+        .env("TEMP", &temp)
+        .output()
+        .expect("run ake");
+    let failure = json::parse(&output.stdout).expect("startup failure");
+    assert_eq!(output.status.code(), Some(6), "{failure:?}");
+    let text = failure
+        .get("detail")
+        .and_then(|detail| detail.get("text"))
+        .and_then(Value::as_str)
+        .expect("failure detail");
+    let starts: u32 = text
+        .split_once("Starts: ")
+        .expect("start count")
+        .1
+        .trim_end_matches('.')
+        .parse()
+        .expect("numeric start count");
+    assert!(starts >= 2, "{failure:?}");
+    let causes = failure
+        .get("cause")
+        .and_then(Value::as_array)
+        .expect("cause chain");
+    assert_eq!(
+        causes
+            .last()
+            .and_then(|cause| cause.get("op"))
+            .and_then(Value::as_str),
+        Some("store")
+    );
+    assert!(!stale.exists());
+    assert!(fresh.is_file());
+    assert!(unrelated.is_file());
+    assert_eq!(fs::read_dir(temp).unwrap().count(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn doctor_counts_background_failures_without_content() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let scratch = Scratch::new();
+    let data = scratch.path("data");
+    let config = scratch.path("config.json");
+    let endpoint = format!(r"\\.\pipe\ake-doctor-{}", crypto::random_id().unwrap());
+    write_config(
+        &config,
+        &data,
+        &endpoint,
+        &scratch.path("owner.token"),
+        false,
+    );
+    assert_eq!(invoke(&config, &["store", "init"], None).0, 0);
+    let stages = data.join("credential-stage");
+    fs::create_dir_all(&stages).expect("stage directory");
+    let mut files = Vec::new();
+    let marker = "private text fixture never shown by doctor";
+    for _ in 0..2 {
+        let file = stages.join(crypto::random_id().unwrap());
+        fs::write(&file, marker).expect("orphan stage");
+        files.push(
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1 | 0x2)
+                .open(file)
+                .expect("hold the stage without sharing delete access"),
+        );
+    }
+    let broker = Broker::start(&config, None);
+    let (code, doctor) = invoke(&config, &["doctor"], None);
+    drop(broker);
+    drop(files);
+    assert_eq!(code, 0, "{doctor:?}");
+    let report = opened(&doctor).unwrap();
+    let failures = report
+        .get("background_failures")
+        .and_then(Value::as_array)
+        .expect("background failures");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].get("count").and_then(Value::as_i64), Some(2));
+    for occurrence in ["first", "latest"] {
+        let entry = failures[0].get(occurrence).expect("occurrence");
+        let fields = json::expect_object(entry, "doctor").unwrap();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(
+            entry.get("op").and_then(Value::as_str),
+            Some("recover_credentials")
+        );
+        assert!(entry.get("at").and_then(Value::as_str).is_some());
+        let trace = entry
+            .get("trace_id")
+            .and_then(Value::as_str)
+            .expect("occurrence trace");
+        assert!(crypto::valid_trace(trace));
+    }
+    assert!(!report.canonical().contains(marker));
+}
+
 fn owned_document(value: Value) -> Value {
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
         value.get("data").cloned().unwrap_or(value)

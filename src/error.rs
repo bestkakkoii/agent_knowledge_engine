@@ -41,7 +41,7 @@ pub struct Cause {
     pub layer: String,
     pub code: String,
     pub op: String,
-    pub text: String,
+    pub detail: Option<Value>,
 }
 
 impl Cause {
@@ -51,14 +51,15 @@ impl Cause {
             ("layer".to_string(), Value::from(self.layer.as_str())),
             ("op".to_string(), Value::from(self.op.as_str())),
         ];
-        if !self.text.is_empty() {
-            fields.push((
-                "detail".to_string(),
-                Value::object([("text", Value::from(truncate(&self.text, 2048)))]),
-            ));
+        if let Some(detail) = &self.detail {
+            fields.push(("detail".to_string(), detail.clone()));
         }
         Value::Object(fields)
     }
+}
+
+fn text_detail(text: &str) -> Option<Value> {
+    (!text.is_empty()).then(|| Value::object([("text", Value::from(truncate(text, 2048)))]))
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +105,7 @@ impl Error {
             layer,
             code: stable,
             op,
-            text: message,
+            detail: text_detail(&message),
         });
         self
     }
@@ -116,7 +117,39 @@ impl Error {
             layer: "ake".to_string(),
             code: inner.stable.to_string(),
             op: inner.stage.to_string(),
-            text: inner.message.clone(),
+            detail: text_detail(&inner.message),
+        });
+        self
+    }
+
+    pub fn with_io(mut self, op: &str, error: &io::Error) -> Self {
+        let mut detail = vec![("text".to_string(), Value::from(error.kind().to_string()))];
+        if let Some(code) = error.raw_os_error() {
+            detail.push(("native_code".to_string(), Value::from(i64::from(code))));
+        }
+        self.cause.push(Cause {
+            layer: "OS".to_string(),
+            code: "ake.os.call_rejected".to_string(),
+            op: op.to_string(),
+            detail: Some(Value::Object(detail)),
+        });
+        self
+    }
+
+    pub fn with_envelope(mut self, inner: &Value) -> Self {
+        if let Some(causes) = inner.get("cause").and_then(Value::as_array) {
+            self.cause.extend(causes.iter().map(|cause| Cause {
+                layer: text_of(cause, "layer"),
+                code: text_of(cause, "code"),
+                op: text_of(cause, "op"),
+                detail: cause.get("detail").cloned(),
+            }));
+        }
+        self.cause.push(Cause {
+            layer: "ake".to_string(),
+            code: text_of(inner, "code"),
+            op: text_of(inner, "op"),
+            detail: inner.get("detail").cloned(),
         });
         self
     }
@@ -127,7 +160,7 @@ impl Error {
             layer: "ake".to_string(),
             code: "ake.output.cleanup_failed".to_string(),
             op: "cleanup".to_string(),
-            text: truncate(cleanup, 2048),
+            detail: text_detail(cleanup),
         });
         self
     }
@@ -146,6 +179,10 @@ impl Error {
             ("ok".to_string(), Value::Bool(false)),
             ("op".to_string(), Value::from(self.stage)),
             ("trace_id".to_string(), Value::from(trace_id)),
+            (
+                "version".to_string(),
+                Value::from(env!("CARGO_PKG_VERSION")),
+            ),
         ];
         fields.sort_by(|left, right| left.0.cmp(&right.0));
         Value::Object(fields)
@@ -235,8 +272,12 @@ pub fn present(envelope: &Value, json: bool) {
     let code = text_of(envelope, "code");
     let trace_id = text_of(envelope, "trace_id");
     let op = text_of(envelope, "op");
+    let version = text_of(envelope, "version");
     let mut err = io::stderr().lock();
-    let _ = writeln!(err, "error code={code} trace_id={trace_id} op={op}");
+    let _ = writeln!(
+        err,
+        "error code={code} trace_id={trace_id} op={op} version={version}"
+    );
     if let Some(text) = nested_text(envelope, "detail") {
         let _ = writeln!(err, "detail text={}", quote(text));
     }
@@ -251,6 +292,13 @@ pub fn present(envelope: &Value, json: bool) {
             );
             if let Some(text) = nested_text(cause, "detail") {
                 let _ = writeln!(err, "detail text={}", quote(text));
+            }
+            if let Some(code) = cause
+                .get("detail")
+                .and_then(|detail| detail.get("native_code"))
+                .and_then(Value::as_i64)
+            {
+                let _ = writeln!(err, "detail native_code={code}");
             }
         }
     }
@@ -363,5 +411,52 @@ mod tests {
             conflict("store", "The data root is not empty.").with_cause("generation", "stale");
         assert_eq!(error.cause[0].code, "ake.os.call_rejected");
         assert_eq!(error.cause[0].op, "generation");
+    }
+
+    #[test]
+    fn broker_start_preserves_child_causes_and_native_code() {
+        let trace = crate::crypto::trace_id();
+        let native = io::Error::from_raw_os_error(5);
+        let child = unavailable("broker", "The broker endpoint could not bind.")
+            .with_io("bind", &native)
+            .envelope(&trace);
+        let failure = unavailable("broker", "The broker did not start.")
+            .with_envelope(&child)
+            .envelope(&trace);
+        let causes = failure.get("cause").and_then(Value::as_array).unwrap();
+        let child_causes = child.get("cause").and_then(Value::as_array).unwrap();
+        assert_eq!(causes.len(), 2);
+        assert_eq!(causes[0], child_causes[0]);
+        assert_eq!(
+            causes[0]
+                .get("detail")
+                .and_then(|detail| detail.get("native_code")),
+            Some(&Value::from(5))
+        );
+        assert_eq!(causes[1].get("code"), child.get("code"));
+        assert_eq!(failure.get("trace_id"), child.get("trace_id"));
+        assert_eq!(exit_of_envelope(&failure), 6);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_windows_permission_call_keeps_its_native_status() {
+        let name = format!("ake-missing-{}", crate::crypto::random_id().unwrap());
+        let missing = std::env::temp_dir().join(&name);
+        let io = crate::platform::restrict_to_user(&missing).expect_err("missing file");
+        let failure = crate::service::broker_io("restrict_to_user.startup_report", &io)
+            .envelope(&crate::crypto::trace_id());
+        let cause = &failure.get("cause").and_then(Value::as_array).unwrap()[0];
+        assert_eq!(
+            cause.get("op").and_then(Value::as_str),
+            Some("restrict_to_user.startup_report")
+        );
+        assert_eq!(
+            cause
+                .get("detail")
+                .and_then(|detail| detail.get("native_code")),
+            Some(&Value::from(2))
+        );
+        assert!(!failure.canonical().contains(&name));
     }
 }
