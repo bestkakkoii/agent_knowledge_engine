@@ -282,10 +282,10 @@ fn doctor_counts_background_failures_without_content() {
     for _ in 0..2 {
         let file = stages.join(crypto::random_id().unwrap());
         fs::write(&file, marker).expect("orphan stage");
-        let mut permissions = fs::metadata(&file).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&file, permissions.clone()).unwrap();
-        permissions.set_readonly(false);
+        let permissions = fs::metadata(&file).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&file, readonly).unwrap();
         files.push((file, permissions));
     }
     let broker = Broker::start(&config, None);
