@@ -36,7 +36,8 @@ pub fn ensure_stopped(config: &Config) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    platform::reject_reparse(&path)?;
+    platform::reject_reparse(&path)
+        .map_err(|error| invalid("io", error.to_string()).with_io("inspect_lock", &error))?;
     let text = std::fs::read_to_string(&path).map_err(|error| broker_io("read_lock", &error))?;
     let Some(record) = parse_lock(&text) else {
         return Err(conflict(
@@ -284,13 +285,19 @@ pub fn serve(config: &Config) -> Result<i32> {
         })?;
     let service = runtime.block_on(app::open_service(config))?;
     let lock = acquire_lock(&config.data_root)?;
-    let trace = crypto::current_trace();
+    let trace = crypto::current_or_new();
     // No connection is accepted yet, so no credential issue is in flight.
-    match runtime.block_on(service.recover_credentials()) {
+    let recovery_trace = crypto::trace_id();
+    crypto::set_trace(recovery_trace.clone());
+    let recovered = runtime.block_on(service.recover_credentials());
+    crypto::set_trace(trace.clone());
+    match recovered {
         Ok(report) => {
-            for (credential_id, error) in report.unresolved {
-                eprintln!(
-                    "trace_id={trace} credential stage {credential_id} stays pending: {error}"
+            for (_, error) in report.unresolved {
+                service.record_background_failure(
+                    "recover_credentials",
+                    &recovery_trace,
+                    error.stable,
                 );
             }
         }
@@ -306,35 +313,32 @@ pub fn serve(config: &Config) -> Result<i32> {
             return Err(broker_io("bind", &error));
         }
     };
-    // A page written before a model was configured is found by meaning
-    // from the first start with one. It runs beside the broker, so a
-    // large store does not keep the broker from answering meanwhile.
-    {
-        let (store, model, deadline_ms) = (
-            service.store.clone(),
-            service.model.clone(),
-            service.deadline_ms,
-        );
-        let embed_trace = trace.clone();
-        std::thread::spawn(move || {
-            if let Err(error) = app::embed_missing(&store, model, deadline_ms) {
-                eprintln!("trace_id={embed_trace} pages without a vector stay so: {error}");
-            }
-        });
-    }
     {
         // A lost store volume ends this broker; the next call starts a new
         // one that replays the journal (see `store::on_lost`).
         let stop = Arc::clone(&service.stop);
         let endpoint = config.endpoint.clone();
-        crate::store::on_lost(Box::new(move || {
+        crate::store::on_lost(Box::new(move |lost_trace, error| {
             if !stop.swap(true, Ordering::SeqCst) {
+                error::write_failure(error, lost_trace, false);
                 let endpoint = endpoint.clone();
                 std::thread::spawn(move || {
                     let _ = pipe::connect(&endpoint);
                 });
             }
         }));
+    }
+    // Run beside the broker so a large store can serve while it is backfilled.
+    {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            let trace = crypto::current_or_new();
+            if let Err(error) =
+                app::embed_missing(&service.store, service.model.clone(), service.deadline_ms)
+            {
+                service.record_background_failure("embed_missing", &trace, error.stable);
+            }
+        });
     }
     let interrupted = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&service.stop);
@@ -494,14 +498,16 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
 
 /// A broker frame with no usable trace id gets a new one, and that replacement is logged.
 fn frame_trace(frame: &Value) -> String {
-    match frame.get("trace_id").and_then(Value::as_str) {
+    let trace = match frame.get("trace_id").and_then(Value::as_str) {
         Some(id) if crypto::valid_trace(id) => id.to_string(),
         other => {
             let id = fresh_trace();
             error::log_replaced(&id, other.unwrap_or(""));
             id
         }
-    }
+    };
+    crypto::set_trace(trace.clone());
+    trace
 }
 
 fn fresh_trace() -> String {

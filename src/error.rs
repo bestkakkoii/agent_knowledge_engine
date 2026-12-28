@@ -179,6 +179,10 @@ impl Error {
             ("ok".to_string(), Value::Bool(false)),
             ("op".to_string(), Value::from(self.stage)),
             ("trace_id".to_string(), Value::from(trace_id)),
+            (
+                "version".to_string(),
+                Value::from(env!("CARGO_PKG_VERSION")),
+            ),
         ];
         fields.sort_by(|left, right| left.0.cmp(&right.0));
         Value::Object(fields)
@@ -268,8 +272,12 @@ pub fn present(envelope: &Value, json: bool) {
     let code = text_of(envelope, "code");
     let trace_id = text_of(envelope, "trace_id");
     let op = text_of(envelope, "op");
+    let version = text_of(envelope, "version");
     let mut err = io::stderr().lock();
-    let _ = writeln!(err, "error code={code} trace_id={trace_id} op={op}");
+    let _ = writeln!(
+        err,
+        "error code={code} trace_id={trace_id} op={op} version={version}"
+    );
     if let Some(text) = nested_text(envelope, "detail") {
         let _ = writeln!(err, "detail text={}", quote(text));
     }

@@ -78,16 +78,22 @@ hidden behavior of `query` or `rag context`.
 ## Errors and exit status
 
 Every answer is one response. Success is `{"ok":true,"trace_id","data"}`. Failure is
-`{"ok":false,"trace_id","code","cause","op","detail"}`. `code` is `ake.domain.reason`
+`{"ok":false,"trace_id","code","cause","op","detail","version"}`. `version` is the
+AKE package version. `code` is `ake.domain.reason`
 from [response codes](response_codes.md). `cause` is root first. `trace_id` is 32
 lowercase hex characters. `--trace-id` wins over `TRACE_ID`; a missing id is created,
 and a malformed one is replaced and logged as `ake.trace.replaced`.
 
 Engine commands always print that one JSON envelope on stdout. Agent commands print
-plain text on success. Their failures go to stderr as `error code=<code> trace_id=<id> op=<op>`,
+plain text on success. Their failures go to stderr as `error code=<code> trace_id=<id> op=<op> version=<version>`,
 then one `cause` line per entry, unless `--json` is set, in which case stdout is the envelope.
 `ake hook` prints the same stderr lines and then exits 0, because a non-zero hook exit
 stops the harness. A harness deny decision is the harness JSON on stdout, not an envelope.
+
+`ake doctor` includes up to 32 background failure codes from the current broker.
+Each entry has a count and first and latest occurrences with timestamps, operation
+names, and trace IDs. The broker retains the most recently seen codes and stores
+only those diagnostic fields.
 
 | Exit | Class | Meaning |
 | --- | --- | --- |

@@ -15,7 +15,7 @@ use crate::platform;
 use crate::stage;
 use crate::store::{self, CREDENTIALS, NAMESPACES, Reader, Row, Store};
 use crate::time_utc;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,9 +45,17 @@ pub struct Service {
     pub endpoint: String,
     pub data_root: PathBuf,
     pub stop: Arc<AtomicBool>,
+    background_failures: Arc<Mutex<VecDeque<BackgroundFailure>>>,
     /// The pages each agent session was already pointed to beside a
     /// prompt. Kept in memory: losing it on a restart costs a repeat.
     pub hinted: Arc<Mutex<Hinted>>,
+}
+
+struct BackgroundFailure {
+    code: &'static str,
+    count: i64,
+    first: Value,
+    latest: Value,
 }
 
 /// Pages named to agent sessions, by session.
@@ -237,6 +245,7 @@ pub async fn open_service(config: &Config) -> Result<Service> {
         endpoint: config.endpoint.clone(),
         data_root: config.data_root.clone(),
         stop: Arc::new(AtomicBool::new(false)),
+        background_failures: Arc::default(),
         hinted: Arc::default(),
     })
 }
@@ -410,6 +419,38 @@ fn session_of(row: &Row) -> Result<Session> {
 }
 
 impl Service {
+    pub(crate) fn record_background_failure(&self, op: &str, trace: &str, code: &'static str) {
+        const LIMIT: usize = 32;
+        let occurrence = Value::object([
+            ("at", Value::from(time_utc::now())),
+            ("op", Value::from(op)),
+            ("trace_id", Value::from(trace)),
+        ]);
+        let mut failures = self
+            .background_failures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let summary = if let Some(index) = failures.iter().position(|entry| entry.code == code) {
+            let mut summary = failures.remove(index).expect("index from failures");
+            summary.count = summary.count.saturating_add(1);
+            summary.latest = occurrence;
+            summary
+        } else {
+            if failures.len() == LIMIT {
+                failures.pop_front();
+            }
+            BackgroundFailure {
+                code,
+                count: 1,
+                first: occurrence.clone(),
+                latest: occurrence,
+            }
+        };
+        failures.push_back(summary);
+        drop(failures);
+        eprintln!("trace_id={trace} code={code} op={op}");
+    }
+
     /// Settle stages left by an interrupted run. See `settle_stages` for when
     /// this is safe to call.
     pub async fn recover_credentials(&self) -> Result<StageReport> {
@@ -532,6 +573,24 @@ impl Service {
                 Value::from(i64::try_from(namespaces).unwrap_or(i64::MAX)),
             ),
             ("repairs", Value::from(0)),
+            (
+                "background_failures",
+                Value::Array(
+                    self.background_failures
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .iter()
+                        .map(|entry| {
+                            Value::object([
+                                ("code", Value::from(entry.code)),
+                                ("count", Value::from(entry.count)),
+                                ("first", entry.first.clone()),
+                                ("latest", entry.latest.clone()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             (
                 "pending_credential_stages",
                 Value::from(

@@ -232,8 +232,24 @@ fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
     assert_eq!(invoke(&config, &["store", "init"], None).0, 0);
     fs::rename(data.join("store"), data.join("offline")).expect("hide the store");
 
-    let (code, failure) = invoke(&config, &["get", "missing", "--json"], None);
-    assert_eq!(code, 6, "{failure:?}");
+    let temp = scratch.path("temp");
+    fs::create_dir(&temp).expect("temp directory");
+    let stale = temp.join(format!("ake-startup-{}.json", crypto::random_id().unwrap()));
+    let unrelated = temp.join("unrelated.json");
+    let past = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for path in [&stale, &unrelated] {
+        fs::File::create(path).unwrap().set_modified(past).unwrap();
+    }
+    let output = Command::new(bin())
+        .arg("--config")
+        .arg(&config)
+        .args(["get", "missing", "--json"])
+        .env("TMP", &temp)
+        .env("TEMP", &temp)
+        .output()
+        .expect("run ake");
+    let failure = json::parse(&output.stdout).expect("startup failure");
+    assert_eq!(output.status.code(), Some(6), "{failure:?}");
     let text = failure
         .get("detail")
         .and_then(|detail| detail.get("text"))
@@ -258,6 +274,9 @@ fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
             .and_then(Value::as_str),
         Some("store")
     );
+    assert!(!stale.exists());
+    assert!(unrelated.is_file());
+    assert_eq!(fs::read_dir(temp).unwrap().count(), 1);
 }
 
 #[cfg(windows)]
@@ -303,9 +322,16 @@ fn doctor_counts_background_failures_without_content() {
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].get("count").and_then(Value::as_i64), Some(2));
     for occurrence in ["first", "latest"] {
-        let trace = failures[0]
-            .get(occurrence)
-            .and_then(|entry| entry.get("trace_id"))
+        let entry = failures[0].get(occurrence).expect("occurrence");
+        let fields = json::expect_object(entry, "doctor").unwrap();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(
+            entry.get("op").and_then(Value::as_str),
+            Some("recover_credentials")
+        );
+        assert!(entry.get("at").and_then(Value::as_str).is_some());
+        let trace = entry
+            .get("trace_id")
             .and_then(Value::as_str)
             .expect("occurrence trace");
         assert!(crypto::valid_trace(trace));

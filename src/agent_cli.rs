@@ -577,6 +577,7 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
 /// Start the broker as its own process and wait until it accepts.
 fn start_broker(config: &Config, config_path: &str) -> Result<()> {
     let trace = crypto::current_or_new();
+    remove_old_startup_reports(&std::env::temp_dir());
     let id = crypto::random_id()?;
     let path = startup_report_path(&id);
     let report = crate::platform::create_exclusive(&path)
@@ -659,6 +660,30 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
 
 fn startup_report_path(id: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("ake-startup-{id}.json"))
+}
+
+fn remove_old_startup_reports(directory: &std::path::Path) {
+    const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|name| name.strip_prefix("ake-startup-"))
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_some_and(crypto::valid_trace)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|mtime| mtime.elapsed().is_ok_and(|age| age >= STALE_AGE))
+            && crate::platform::reject_reparse(&entry.path()).is_ok()
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 struct StartupReport(std::path::PathBuf);
