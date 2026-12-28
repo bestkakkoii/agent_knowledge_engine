@@ -437,6 +437,71 @@ fn help_and_capabilities_do_not_create_storage() {
 
 #[cfg(windows)]
 #[test]
+fn broker_times_out_incomplete_pipe_frames() {
+    use ake::platform::{pipe, read_frame, write_frame};
+    use std::io::Write;
+
+    let scratch = Scratch::new();
+    let owner_config = scratch.path("owner.json");
+    let owner_token = scratch.path("owner.token");
+    let endpoint = format!(r"\\.\pipe\ake-frame-{}", crypto::random_id().expect("id"));
+    write_config(
+        &owner_config,
+        &scratch.path("data"),
+        &endpoint,
+        &owner_token,
+        false,
+    );
+    assert_eq!(invoke(&owner_config, &["store", "init"], None).0, 0);
+    let _broker = Broker::start(&owner_config, None);
+    let silent = pipe::connect(&endpoint).expect("silent client");
+    let mut partial = pipe::connect(&endpoint).expect("partial client");
+    let token = fs::read_to_string(owner_token).expect("token");
+    let trace = crypto::trace_id().expect("trace");
+    let auth = Value::object([
+        ("schema_version", Value::from(1)),
+        ("operation", Value::from("authenticate")),
+        ("token", Value::from(token.trim())),
+        ("trace_id", Value::from(trace.as_str())),
+    ]);
+    write_frame(&mut partial, auth.canonical().as_bytes()).expect("send authentication");
+    let ack = json::parse(&read_frame(&mut partial).expect("authentication reply")).expect("JSON");
+    assert_eq!(ack.get("ok"), Some(&Value::Bool(true)));
+    partial
+        .write_all(b"\x00\x00\x00\x02{")
+        .expect("partial body");
+
+    let replies = [silent, partial].map(|mut client| {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let reply = read_frame(&mut client).expect("timeout reply");
+            let closed = client.read(&mut [0]).is_ok_and(|count| count == 0);
+            let _ = sender.send((reply, closed));
+        });
+        receiver
+    });
+    for reply in replies {
+        let (bytes, closed) = reply
+            .recv_timeout(Duration::from_secs(15))
+            .expect("incomplete frame held the broker slot");
+        let envelope = json::parse(&bytes).expect("JSON");
+        assert_eq!(envelope.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            envelope.get("code").and_then(Value::as_str),
+            Some("ake.broker.frame_read_timeout")
+        );
+        assert!(
+            envelope
+                .get("trace_id")
+                .and_then(Value::as_str)
+                .is_some_and(crypto::valid_trace)
+        );
+        assert!(closed, "timed-out connection remained open");
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn broker_persists_and_retrieves_without_semantic() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
