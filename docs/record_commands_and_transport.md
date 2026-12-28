@@ -114,7 +114,9 @@ stack trace, credential or secret. The detail text is the one line an agent can 
 Windows uses a local-only named pipe restricted to the intended OS identity and
 explicit credentials; reject remote pipe clients. Unix-like systems use a Unix
 domain socket in an owner-controlled directory with restricted permissions and
-peer-credential checks. Paths are explicit. Do not expose an unauthenticated TCP
+peer-credential checks. The Unix implementation is present in source. The
+[repository workflow](../.github/workflows/ci.yml) runs the Rust build and engine
+tests on Windows only. Paths are explicit. Do not expose an unauthenticated TCP
 fallback when a pipe is unavailable.
 
 Each frame is an unsigned 32-bit big-endian length followed by that many UTF-8
@@ -128,6 +130,12 @@ After authentication, the ten-second deadline starts with the first byte of
 each frame. Authenticated connections may stay idle between frames. On timeout,
 the broker sends `ake.broker.frame_read_timeout` if the transport can accept
 the reply and closes the connection.
+
+Each response frame has a ten-second write deadline. On timeout, the broker
+closes the connection and logs `ake.broker.frame_write_timeout` with the
+response trace ID and I/O cause. The client sees a closed connection, possibly
+after receiving part of the frame. A read-timeout reply is best effort and
+does not wait for the client to drain the transport.
 
 Use bounded in-flight requests, per-principal admission, monotonic deadlines and
 cancellation. Recover partial writes as uncommitted transactions; a disconnected

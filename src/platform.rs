@@ -334,7 +334,7 @@ pub mod pipe {
         file: File,
         event: OwnedHandle,
         accepted_at: Instant,
-        write_wait_ms: u32,
+        read_timed_out: bool,
     }
 
     impl ServerPipe {
@@ -403,7 +403,7 @@ pub mod pipe {
                 file,
                 event,
                 accepted_at: Instant::now(),
-                write_wait_ms: INFINITE,
+                read_timed_out: false,
             })
         }
 
@@ -417,16 +417,13 @@ pub mod pipe {
                 self.read(buffer, deadline)
             });
             if matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut) {
-                self.write_wait_ms = 0;
+                self.read_timed_out = true;
             }
             result
         }
 
         fn read(&self, buffer: &mut [u8], remaining: Option<Duration>) -> io::Result<usize> {
-            let wait_ms = remaining.map_or(INFINITE, |duration| {
-                let millis = duration.as_nanos().div_ceil(1_000_000);
-                millis.min(u128::from(INFINITE - 1)) as u32
-            });
+            let wait_ms = remaining.map_or(INFINITE, wait_millis);
             let handle = self.file.as_raw_handle();
             let mut operation = overlapped(&self.event);
             let operation = &raw mut operation;
@@ -458,8 +455,24 @@ pub mod pipe {
         finish_io(file, operation, wait_ms)
     }
 
-    impl Write for ServerPipe {
-        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+    fn wait_millis(duration: Duration) -> u32 {
+        let millis = duration.as_nanos().div_ceil(1_000_000);
+        millis.min(u128::from(INFINITE - 1)) as u32
+    }
+
+    impl ServerPipe {
+        pub(crate) fn write_frame(&self, body: &[u8], timeout: Duration) -> io::Result<()> {
+            let timeout = if self.read_timed_out {
+                Duration::ZERO
+            } else {
+                timeout
+            };
+            super::write_frame_with_deadline(body, timeout, |buffer, remaining| {
+                self.write(buffer, wait_millis(remaining))
+            })
+        }
+
+        fn write(&self, buffer: &[u8], wait_ms: u32) -> io::Result<usize> {
             let handle = self.file.as_raw_handle();
             let mut operation = overlapped(&self.event);
             let operation = &raw mut operation;
@@ -472,10 +485,7 @@ pub mod pipe {
                     operation,
                 )
             };
-            complete_transfer(handle, operation, started, self.write_wait_ms)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            self.file.flush()
+            complete_transfer(handle, operation, started, wait_ms)
         }
     }
 
@@ -571,6 +581,7 @@ pub mod pipe {
     pub struct ServerPipe {
         stream: UnixStream,
         accepted_at: Instant,
+        read_timed_out: bool,
     }
 
     impl ServerPipe {
@@ -603,6 +614,7 @@ pub mod pipe {
             Self {
                 stream,
                 accepted_at: Instant::now(),
+                read_timed_out: false,
             }
         }
 
@@ -622,18 +634,31 @@ pub mod pipe {
                 })
             });
             if matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut) {
+                self.read_timed_out = true;
                 self.stream.set_nonblocking(true)?;
             }
             result
         }
     }
 
-    impl io::Write for ServerPipe {
-        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            self.stream.write(buffer)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            self.stream.flush()
+    impl ServerPipe {
+        pub(crate) fn write_frame(&self, body: &[u8], timeout: Duration) -> io::Result<()> {
+            let timeout = if self.read_timed_out {
+                Duration::ZERO
+            } else {
+                timeout
+            };
+            super::write_frame_with_deadline(body, timeout, |buffer, remaining| {
+                if !self.read_timed_out {
+                    self.stream.set_write_timeout(Some(remaining))?;
+                }
+                (&self.stream).write(buffer).map_err(|error| {
+                    if error.kind() == io::ErrorKind::WouldBlock {
+                        return io::ErrorKind::TimedOut.into();
+                    }
+                    error
+                })
+            })
         }
     }
 
@@ -1036,11 +1061,7 @@ fn read_frame_with_deadline(
                 return Ok(0);
             }
             if let Some(deadline) = self.deadline {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                return (self.receive)(buffer, Some(remaining));
+                return (self.receive)(buffer, Some(remaining_time(deadline)?));
             }
             let read = (self.receive)(&mut buffer[..1], None)?;
             if read != 0 {
@@ -1055,6 +1076,67 @@ fn read_frame_with_deadline(
         deadline,
         receive,
     })
+}
+
+fn remaining_time(deadline: std::time::Instant) -> io::Result<std::time::Duration> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(remaining)
+}
+
+fn write_frame_with_deadline(
+    body: &[u8],
+    timeout: std::time::Duration,
+    mut send: impl FnMut(&[u8], std::time::Duration) -> io::Result<usize>,
+) -> io::Result<()> {
+    struct Writer<F>(F);
+
+    impl<F: FnMut(&[u8]) -> io::Result<usize>> std::io::Write for Writer<F> {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            (self.0)(buffer)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let deadline = std::time::Instant::now() + timeout;
+    write_frame(
+        Writer(|buffer: &[u8]| {
+            let remaining = if timeout.is_zero() {
+                timeout
+            } else {
+                remaining_time(deadline)?
+            };
+            send(buffer, remaining)
+        }),
+        body,
+    )
+}
+
+#[test]
+fn frame_write_propagates_timeout_after_header() {
+    use std::time::Duration;
+
+    let body = b"response";
+    let timeout = Duration::from_secs(10);
+    let mut transfers = 0;
+    let error = write_frame_with_deadline(body, timeout, |buffer, remaining| {
+        assert!(remaining > Duration::ZERO && remaining <= timeout);
+        transfers += 1;
+        if transfers == 1 {
+            assert_eq!(buffer, (body.len() as u32).to_be_bytes());
+            return Ok(buffer.len());
+        }
+        assert_eq!(buffer, body);
+        Err(io::ErrorKind::TimedOut.into())
+    })
+    .expect_err("a partial frame must fail");
+    assert_eq!(transfers, 2);
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 }
 
 pub fn read_frame(mut reader: impl std::io::Read) -> io::Result<Vec<u8>> {

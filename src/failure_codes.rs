@@ -329,6 +329,9 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
         (Code::Unavailable, "broker", "The frame read deadline expired.") => {
             "ake.broker.frame_read_timeout"
         }
+        (Code::Unavailable, "broker", "The frame write deadline expired.") => {
+            "ake.broker.frame_write_timeout"
+        }
         (Code::InvalidInput, "broker", "Unsupported protocol version.") => {
             "ake.broker.unsupported_protocol_version"
         }
@@ -1512,6 +1515,11 @@ pub static ALL: &[Registered] = &[
         code: "ake.broker.frame_read_timeout",
         exit: 6,
         meaning: "The frame read deadline expired.",
+    },
+    Registered {
+        code: "ake.broker.frame_write_timeout",
+        exit: 6,
+        meaning: "The frame write deadline expired.",
     },
     Registered {
         code: "ake.broker.unsupported_protocol_version",

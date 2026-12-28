@@ -99,6 +99,7 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.broker.broker_did_not_accept_credential` | 6 | The broker did not accept the credential. |
 | `ake.broker.admission_full` | 6 | Admission is full. |
 | `ake.broker.frame_read_timeout` | 6 | The frame read deadline expired. |
+| `ake.broker.frame_write_timeout` | 6 | The frame write deadline expired. |
 | `ake.broker.unsupported_protocol_version` | 2 | Unsupported protocol version. |
 | `ake.broker.first_frame_must_authenticate` | 2 | The first frame must authenticate. |
 | `ake.broker.authentication_only_valid_as_first_frame` | 2 | Authentication is only valid as the first frame. |

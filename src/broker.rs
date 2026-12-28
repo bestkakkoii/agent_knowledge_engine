@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 const MAX_IN_FLIGHT: usize = 256;
 const FRAME_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 
 pub enum CallResult {
@@ -381,9 +382,10 @@ pub fn serve(config: &Config) -> Result<i32> {
             }
         };
         if inflight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
-            let _ = write_json(
-                &mut pipe,
+            write_response(
+                &pipe,
                 &unavailable("broker", "Admission is full.").envelope(&trace),
+                &trace,
             );
             continue;
         }
@@ -397,6 +399,7 @@ pub fn serve(config: &Config) -> Result<i32> {
             if let Ok(runtime) = runtime {
                 runtime.block_on(session_loop(&service, &mut pipe));
             }
+            drop(pipe);
             inflight.fetch_sub(1, Ordering::SeqCst);
         });
     }
@@ -456,7 +459,7 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
         Ok(frame) => frame,
         Err(error) => {
             let trace = fresh_trace();
-            let _ = write_json(&mut *pipe, &error.envelope(&trace));
+            write_response(pipe, &error.envelope(&trace), &trace);
             return;
         }
     };
@@ -464,7 +467,7 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
     let session = match authenticate_frame(service, &frame).await {
         Ok(session) => session,
         Err(error) => {
-            let _ = write_json(&mut *pipe, &error.envelope(&trace));
+            write_response(pipe, &error.envelope(&trace), &trace);
             return;
         }
     };
@@ -476,7 +479,7 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
             ("principal_id", Value::from(session.principal_id.as_str())),
         ]),
     );
-    if write_json(&mut *pipe, &ack).is_err() {
+    if !write_response(pipe, &ack, &trace) {
         return;
     }
     loop {
@@ -486,7 +489,8 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
         let frame = match read_request(pipe, true) {
             Ok(frame) => frame,
             Err(error) if error.stable == "ake.broker.frame_read_timeout" => {
-                let _ = write_json(&mut *pipe, &error.envelope(&fresh_trace()));
+                let trace = fresh_trace();
+                write_response(pipe, &error.envelope(&trace), &trace);
                 break;
             }
             Err(_) => break,
@@ -496,7 +500,7 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
             Ok(value) => crate::response_envelope::success_envelope(&trace, &value),
             Err(error) => error.envelope(&trace),
         };
-        if write_json(&mut *pipe, &response).is_err() {
+        if !write_response(pipe, &response, &trace) {
             break;
         }
     }
@@ -588,6 +592,21 @@ fn write_json(writer: &mut impl Write, value: &Value) -> Result<()> {
     let body = value.canonical();
     platform::write_frame(writer, body.as_bytes())
         .map_err(|error| unavailable("broker", error.to_string()))
+}
+
+fn write_response(pipe: &pipe::ServerPipe, value: &Value, trace: &str) -> bool {
+    let body = value.canonical();
+    if let Err(error) = pipe.write_frame(body.as_bytes(), FRAME_WRITE_TIMEOUT) {
+        let failure = if error.kind() == std::io::ErrorKind::TimedOut {
+            unavailable("broker", "The frame write deadline expired.")
+                .with_io("write_frame", &error)
+        } else {
+            broker_io("write_frame", &error)
+        };
+        crate::response_envelope::write_failure(&failure, trace, false);
+        return false;
+    }
+    true
 }
 
 fn emit(value: &Value) {
