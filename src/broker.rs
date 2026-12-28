@@ -360,6 +360,7 @@ pub fn serve(config: &Config) -> Result<i32> {
         ("endpoint", Value::from(config.endpoint.as_str())),
     ]));
     let inflight = Arc::new(AtomicUsize::new(0));
+    let (admission_closed, admission) = tokio::sync::watch::channel(false);
     loop {
         if service.stop.load(Ordering::SeqCst) {
             break;
@@ -387,22 +388,24 @@ pub fn serve(config: &Config) -> Result<i32> {
         inflight.fetch_add(1, Ordering::SeqCst);
         let service = service.clone();
         let inflight = Arc::clone(&inflight);
+        let admission = admission.clone();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build();
             if let Ok(runtime) = runtime {
-                runtime.block_on(session_loop(&service, &mut pipe));
+                runtime.block_on(session_loop(&service, &mut pipe, admission));
             }
             drop(pipe);
             inflight.fetch_sub(1, Ordering::SeqCst);
         });
     }
+    drop(listener);
+    let _ = admission_closed.send(true);
     let drain_started = Instant::now();
     while inflight.load(Ordering::SeqCst) > 0 && drain_started.elapsed() < DRAIN_WAIT {
         std::thread::sleep(Duration::from_millis(10));
     }
-    drop(listener);
     release_lock(&lock);
     if crate::store::is_lost() {
         return Err(crate::store::store_lost());
@@ -450,7 +453,11 @@ fn release_lock(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
+async fn session_loop(
+    service: &Service,
+    pipe: &mut pipe::ServerPipe,
+    mut admission: tokio::sync::watch::Receiver<bool>,
+) {
     let frame = match read_request(pipe, false) {
         Ok(frame) => frame,
         Err(error) => {
@@ -493,7 +500,12 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
         };
         let trace = frame_trace(&frame);
         let response = match dispatch_frame(service, &session, &frame, &trace).await {
-            Ok(value) => crate::response_envelope::success_envelope(&trace, &value),
+            Ok(value) => {
+                if frame.get("operation").and_then(Value::as_str) == Some("serve_stop") {
+                    let _ = admission.wait_for(|closed| *closed).await;
+                }
+                crate::response_envelope::success_envelope(&trace, &value)
+            }
             Err(error) => error.envelope(&trace),
         };
         if !write_response(pipe, &response, &trace) {
