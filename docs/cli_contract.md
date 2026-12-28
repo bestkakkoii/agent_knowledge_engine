@@ -117,9 +117,11 @@ bound before dispatch. A connection handshake fixes protocol version 1 and
 instance identity; unsupported versions fail without downgrade. Requests carry a
 trace id, operation and schema-validated payload. Authentication binds
 the connection before requests; caller-selected principal IDs are not accepted.
-The Windows broker allows ten seconds to read each complete frame, including
-authentication. On timeout it sends `ake.broker.frame_read_timeout` if the pipe
-can accept the reply and closes the connection.
+The broker allows ten seconds from connection to read an authentication frame.
+After authentication, the ten-second deadline starts with the first byte of
+each frame. Authenticated connections may stay idle between frames. On timeout,
+the broker sends `ake.broker.frame_read_timeout` if the transport can accept
+the reply and closes the connection.
 
 Use bounded in-flight requests, per-principal admission, monotonic deadlines and
 cancellation. Recover partial writes as uncommitted transactions; a disconnected

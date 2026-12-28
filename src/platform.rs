@@ -177,15 +177,18 @@ pub mod pipe {
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::ptr;
     use std::time::{Duration, Instant};
 
     const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
     const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
     const PIPE_UNLIMITED_INSTANCES: u32 = 255;
-    const PIPE_NOWAIT: u32 = 1;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    const ERROR_IO_PENDING: i32 = 997;
     const ERROR_PIPE_CONNECTED: i32 = 535;
+    const WAIT_TIMEOUT: i32 = 258;
+    const INFINITE: u32 = u32::MAX;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -199,21 +202,41 @@ pub mod pipe {
             default_timeout: u32,
             security: *mut SecurityAttributes,
         ) -> RawHandle;
-        fn ConnectNamedPipe(pipe: RawHandle, overlapped: *mut core::ffi::c_void) -> i32;
-        fn PeekNamedPipe(
-            pipe: RawHandle,
+        fn ConnectNamedPipe(pipe: RawHandle, overlapped: *mut Overlapped) -> i32;
+        fn CreateEventW(
+            attributes: *const SecurityAttributes,
+            manual_reset: i32,
+            initial_state: i32,
+            name: *const u16,
+        ) -> RawHandle;
+        fn ReadFile(
+            file: RawHandle,
             buffer: *mut core::ffi::c_void,
             length: u32,
             read: *mut u32,
-            available: *mut u32,
-            remaining: *mut u32,
+            overlapped: *mut Overlapped,
         ) -> i32;
-        fn SetNamedPipeHandleState(
-            pipe: RawHandle,
-            mode: *const u32,
-            max_collection_count: *const u32,
-            collect_data_timeout: *const u32,
+        fn WriteFile(
+            file: RawHandle,
+            buffer: *const core::ffi::c_void,
+            length: u32,
+            written: *mut u32,
+            overlapped: *mut Overlapped,
         ) -> i32;
+        fn GetOverlappedResultEx(
+            file: RawHandle,
+            overlapped: *mut Overlapped,
+            transferred: *mut u32,
+            milliseconds: u32,
+            alertable: i32,
+        ) -> i32;
+        fn GetOverlappedResult(
+            file: RawHandle,
+            overlapped: *mut Overlapped,
+            transferred: *mut u32,
+            wait: i32,
+        ) -> i32;
+        fn CancelIoEx(file: RawHandle, overlapped: *mut Overlapped) -> i32;
         fn CreateFileW(
             name: *const u16,
             access: u32,
@@ -223,7 +246,6 @@ pub mod pipe {
             flags: u32,
             template: RawHandle,
         ) -> RawHandle;
-        fn GetLastError() -> u32;
     }
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -243,12 +265,56 @@ pub mod pipe {
         inherit: i32,
     }
 
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: [u32; 2],
+        event: RawHandle,
+    }
+
+    fn overlapped(event: &OwnedHandle) -> Overlapped {
+        Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: [0; 2],
+            event: event.as_raw_handle(),
+        }
+    }
+
+    fn finish_io(
+        file: RawHandle,
+        operation: *mut Overlapped,
+        milliseconds: u32,
+    ) -> io::Result<usize> {
+        let mut count = 0;
+        let completed =
+            unsafe { GetOverlappedResultEx(file, operation, &mut count, milliseconds, 0) };
+        if completed != 0 {
+            return Ok(count as usize);
+        }
+        let error = io::Error::last_os_error();
+        // Cancellation can race completion. The kernel must release the operation and
+        // its buffer before either can go out of scope.
+        unsafe {
+            CancelIoEx(file, operation);
+            GetOverlappedResult(file, operation, &mut count, 1);
+        }
+        if error.raw_os_error() == Some(WAIT_TIMEOUT) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Err(error)
+    }
+
     fn wide(value: &OsStr) -> Vec<u16> {
         value.encode_wide().chain(std::iter::once(0)).collect()
     }
 
     pub struct ServerPipe {
         file: File,
+        event: OwnedHandle,
+        accepted_at: Instant,
+        write_wait_ms: u32,
     }
 
     impl ServerPipe {
@@ -281,7 +347,7 @@ pub mod pipe {
             let handle = unsafe {
                 CreateNamedPipeW(
                     name.as_ptr(),
-                    PIPE_ACCESS_DUPLEX,
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                     PIPE_REJECT_REMOTE_CLIENTS,
                     PIPE_UNLIMITED_INSTANCES,
                     64 * 1024,
@@ -295,78 +361,98 @@ pub mod pipe {
                 return Err(io::Error::last_os_error());
             }
             let file = unsafe { File::from_raw_handle(handle) };
-            let connected = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) };
+            let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let event = unsafe { OwnedHandle::from_raw_handle(event) };
+            let mut operation = overlapped(&event);
+            let operation = &raw mut operation;
+            let connected = unsafe { ConnectNamedPipe(handle, operation) };
             if connected == 0 {
-                let error = unsafe { GetLastError() };
-                if error as i32 != ERROR_PIPE_CONNECTED {
-                    return Err(io::Error::from_raw_os_error(error as i32));
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(ERROR_PIPE_CONNECTED) => {}
+                    Some(ERROR_IO_PENDING) => {
+                        finish_io(handle, operation, INFINITE)?;
+                    }
+                    _ => return Err(error),
                 }
             }
-            Ok(Self { file })
+            Ok(Self {
+                file,
+                event,
+                accepted_at: Instant::now(),
+                write_wait_ms: INFINITE,
+            })
         }
 
-        pub(crate) fn read_frame(&mut self, timeout: Duration) -> io::Result<Vec<u8>> {
-            let result = super::read_frame(FrameReader {
-                file: &mut self.file,
-                deadline: Instant::now() + timeout,
+        pub(crate) fn read_frame(
+            &mut self,
+            timeout: Duration,
+            authenticated: bool,
+        ) -> io::Result<Vec<u8>> {
+            let deadline = (!authenticated).then(|| self.accepted_at + timeout);
+            let result = super::read_frame_with_deadline(timeout, deadline, |buffer, deadline| {
+                self.read(buffer, deadline)
             });
-            // The caller sends a final error and closes on timeout. Keep that write nonblocking.
             if matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut) {
-                self.set_wait_mode(PIPE_NOWAIT)?;
+                self.write_wait_ms = 0;
             }
             result
         }
 
-        fn set_wait_mode(&self, mode: u32) -> io::Result<()> {
-            let changed = unsafe {
-                SetNamedPipeHandleState(self.file.as_raw_handle(), &mode, ptr::null(), ptr::null())
+        fn read(&self, buffer: &mut [u8], remaining: Option<Duration>) -> io::Result<usize> {
+            let wait_ms = remaining.map_or(INFINITE, |duration| {
+                let millis = duration.as_nanos().div_ceil(1_000_000);
+                millis.min(u128::from(INFINITE - 1)) as u32
+            });
+            let handle = self.file.as_raw_handle();
+            let mut operation = overlapped(&self.event);
+            let operation = &raw mut operation;
+            let started = unsafe {
+                ReadFile(
+                    handle,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len().min(u32::MAX as usize) as u32,
+                    ptr::null_mut(),
+                    operation,
+                )
             };
-            if changed == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+            complete_transfer(handle, operation, started, wait_ms)
         }
     }
 
-    struct FrameReader<'a> {
-        file: &'a mut File,
-        deadline: Instant,
-    }
-
-    impl Read for FrameReader<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            loop {
-                let remaining = self.deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                let mut available = 0;
-                // This worker owns the handle, with no concurrent I/O on it.
-                let peeked = unsafe {
-                    PeekNamedPipe(
-                        self.file.as_raw_handle(),
-                        ptr::null_mut(),
-                        0,
-                        ptr::null_mut(),
-                        &mut available,
-                        ptr::null_mut(),
-                    )
-                };
-                if peeked == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if available != 0 {
-                    let length = buffer.len().min(available as usize);
-                    return self.file.read(&mut buffer[..length]);
-                }
-                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    fn complete_transfer(
+        file: RawHandle,
+        operation: *mut Overlapped,
+        started: i32,
+        wait_ms: u32,
+    ) -> io::Result<usize> {
+        if started == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_IO_PENDING) {
+                return Err(error);
             }
         }
+        finish_io(file, operation, wait_ms)
     }
 
     impl Write for ServerPipe {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            self.file.write(buffer)
+            let handle = self.file.as_raw_handle();
+            let mut operation = overlapped(&self.event);
+            let operation = &raw mut operation;
+            let started = unsafe {
+                WriteFile(
+                    handle,
+                    buffer.as_ptr().cast(),
+                    buffer.len().min(u32::MAX as usize) as u32,
+                    ptr::null_mut(),
+                    operation,
+                )
+            };
+            complete_transfer(handle, operation, started, self.write_wait_ms)
         }
         fn flush(&mut self) -> io::Result<()> {
             self.file.flush()
@@ -457,12 +543,14 @@ pub mod pipe {
 #[cfg(unix)]
 pub mod pipe {
     use std::fs;
-    use std::io;
+    use std::io::{self, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     pub struct ServerPipe {
         stream: UnixStream,
+        accepted_at: Instant,
     }
 
     impl ServerPipe {
@@ -488,28 +576,43 @@ pub mod pipe {
             permissions.set_mode(0o600);
             fs::set_permissions(path, permissions)?;
             let (stream, _) = listener.accept()?;
-            Ok(Self { stream })
+            Ok(Self::new(stream))
         }
 
-        pub(crate) fn read_frame(&mut self, _timeout: std::time::Duration) -> io::Result<Vec<u8>> {
-            super::read_frame(self)
+        fn new(stream: UnixStream) -> Self {
+            Self {
+                stream,
+                accepted_at: Instant::now(),
+            }
         }
-    }
 
-    impl io::Read for ServerPipe {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            use std::io::Read;
-            self.stream.read(buffer)
+        pub(crate) fn read_frame(
+            &mut self,
+            timeout: Duration,
+            authenticated: bool,
+        ) -> io::Result<Vec<u8>> {
+            let deadline = (!authenticated).then(|| self.accepted_at + timeout);
+            let result = super::read_frame_with_deadline(timeout, deadline, |buffer, remaining| {
+                self.stream.set_read_timeout(remaining)?;
+                self.stream.read(buffer).map_err(|error| {
+                    if error.kind() == io::ErrorKind::WouldBlock {
+                        return io::ErrorKind::TimedOut.into();
+                    }
+                    error
+                })
+            });
+            if matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut) {
+                self.stream.set_nonblocking(true)?;
+            }
+            result
         }
     }
 
     impl io::Write for ServerPipe {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            use std::io::Write;
             self.stream.write(buffer)
         }
         fn flush(&mut self) -> io::Result<()> {
-            use std::io::Write;
             self.stream.flush()
         }
     }
@@ -545,7 +648,7 @@ pub mod pipe {
 
         pub fn accept(&self) -> io::Result<ServerPipe> {
             let (stream, _) = self.listener.accept()?;
-            Ok(ServerPipe { stream })
+            Ok(ServerPipe::new(stream))
         }
     }
 
@@ -555,18 +658,15 @@ pub mod pipe {
 
     impl io::Read for Client {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            use std::io::Read;
             self.stream.read(buffer)
         }
     }
 
     impl io::Write for Client {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            use std::io::Write;
             self.stream.write(buffer)
         }
         fn flush(&mut self) -> io::Result<()> {
-            use std::io::Write;
             self.stream.flush()
         }
     }
@@ -888,6 +988,46 @@ pub fn inspect_process(pid: u32) -> ProcessQuery {
             os_error: error.raw_os_error().unwrap_or(0),
         },
     }
+}
+
+fn read_frame_with_deadline(
+    timeout: std::time::Duration,
+    deadline: Option<std::time::Instant>,
+    receive: impl FnMut(&mut [u8], Option<std::time::Duration>) -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
+    use std::time::{Duration, Instant};
+
+    struct Reader<F> {
+        timeout: Duration,
+        deadline: Option<Instant>,
+        receive: F,
+    }
+
+    impl<F: FnMut(&mut [u8], Option<Duration>) -> io::Result<usize>> std::io::Read for Reader<F> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if buffer.is_empty() {
+                return Ok(0);
+            }
+            if let Some(deadline) = self.deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                return (self.receive)(buffer, Some(remaining));
+            }
+            let read = (self.receive)(&mut buffer[..1], None)?;
+            if read != 0 {
+                self.deadline = Some(Instant::now() + self.timeout);
+            }
+            Ok(read)
+        }
+    }
+
+    read_frame(Reader {
+        timeout,
+        deadline,
+        receive,
+    })
 }
 
 pub fn read_frame(mut reader: impl std::io::Read) -> io::Result<Vec<u8>> {

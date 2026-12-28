@@ -415,7 +415,7 @@ fn release_lock(path: &Path) {
 }
 
 async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
-    let frame = match read_request(pipe) {
+    let frame = match read_request(pipe, false) {
         Ok(frame) => frame,
         Err(error) => {
             let trace = fresh_trace();
@@ -446,7 +446,7 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
         if service.stop.load(Ordering::SeqCst) {
             break;
         }
-        let frame = match read_request(pipe) {
+        let frame = match read_request(pipe, true) {
             Ok(frame) => frame,
             Err(error) if error.stable == "ake.broker.frame_read_timeout" => {
                 let _ = write_json(&mut *pipe, &error.envelope(&fresh_trace()));
@@ -531,8 +531,8 @@ fn read_json(reader: &mut impl Read) -> Result<Value> {
     decode_frame(platform::read_frame(reader))
 }
 
-fn read_request(pipe: &mut pipe::ServerPipe) -> Result<Value> {
-    decode_frame(pipe.read_frame(FRAME_READ_TIMEOUT))
+fn read_request(pipe: &mut pipe::ServerPipe, authenticated: bool) -> Result<Value> {
+    decode_frame(pipe.read_frame(FRAME_READ_TIMEOUT, authenticated))
 }
 
 fn decode_frame(frame: std::io::Result<Vec<u8>>) -> Result<Value> {

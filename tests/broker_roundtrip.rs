@@ -455,7 +455,6 @@ fn broker_times_out_incomplete_pipe_frames() {
     assert_eq!(invoke(&owner_config, &["store", "init"], None).0, 0);
     let _broker = Broker::start(&owner_config, None);
     let silent = pipe::connect(&endpoint).expect("silent client");
-    let mut partial = pipe::connect(&endpoint).expect("partial client");
     let token = fs::read_to_string(owner_token).expect("token");
     let trace = crypto::trace_id().expect("trace");
     let auth = Value::object([
@@ -464,14 +463,26 @@ fn broker_times_out_incomplete_pipe_frames() {
         ("token", Value::from(token.trim())),
         ("trace_id", Value::from(trace.as_str())),
     ]);
-    write_frame(&mut partial, auth.canonical().as_bytes()).expect("send authentication");
-    let ack = json::parse(&read_frame(&mut partial).expect("authentication reply")).expect("JSON");
-    assert_eq!(ack.get("ok"), Some(&Value::Bool(true)));
+    let authenticated = || {
+        let mut client = pipe::connect(&endpoint).expect("connect client");
+        write_frame(&mut client, auth.canonical().as_bytes()).expect("send authentication");
+        let ack =
+            json::parse(&read_frame(&mut client).expect("authentication reply")).expect("JSON");
+        assert_eq!(ack.get("ok"), Some(&Value::Bool(true)));
+        client
+    };
+    let mut idle = authenticated();
+    let mut partial = authenticated();
     partial
         .write_all(b"\x00\x00\x00\x02{")
         .expect("partial body");
+    let mut trickle = authenticated();
+    trickle.write_all(b"\x00").expect("first header byte");
+    let began = std::time::Instant::now();
+    thread::sleep(Duration::from_secs(9));
+    trickle.write_all(b"\x00").expect("second header byte");
 
-    let replies = [silent, partial].map(|mut client| {
+    let replies = [silent, partial, trickle].map(|mut client| {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
             let reply = read_frame(&mut client).expect("timeout reply");
@@ -482,7 +493,7 @@ fn broker_times_out_incomplete_pipe_frames() {
     });
     for reply in replies {
         let (bytes, closed) = reply
-            .recv_timeout(Duration::from_secs(15))
+            .recv_timeout(Duration::from_secs(14).saturating_sub(began.elapsed()))
             .expect("incomplete frame held the broker slot");
         let envelope = json::parse(&bytes).expect("JSON");
         assert_eq!(envelope.get("ok"), Some(&Value::Bool(false)));
@@ -498,6 +509,17 @@ fn broker_times_out_incomplete_pipe_frames() {
         );
         assert!(closed, "timed-out connection remained open");
     }
+
+    thread::sleep(Duration::from_secs(12).saturating_sub(began.elapsed()));
+    let request = Value::object([
+        ("schema_version", Value::from(1)),
+        ("operation", Value::from("serve_status")),
+        ("payload", Value::object([] as [(&str, Value); 0])),
+        ("trace_id", Value::from(trace.as_str())),
+    ]);
+    write_frame(&mut idle, request.canonical().as_bytes()).expect("request after idle");
+    let reply = json::parse(&read_frame(&mut idle).expect("reply after idle")).expect("JSON");
+    assert_eq!(reply.get("ok"), Some(&Value::Bool(true)));
 }
 
 #[cfg(windows)]
