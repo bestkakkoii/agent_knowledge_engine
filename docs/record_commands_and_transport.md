@@ -1,14 +1,14 @@
 # CLI and local protocol contract
 
 This document owns the record-level commands: the ones that take and return
-contract JSON. Agents use the five page commands instead (`recall`, `remember`,
-`get`, `index`, `forget`), which are described in the product Skill and in
+contract JSON. The page commands are `recall`, `remember`, `get`, `index`,
+`forget` and `status`. They are described in the product Skill and in
 `ake --help` and are built on the operations below. Known limits of individual
 commands are listed in measurements_and_known_limits.md.
 
 ## Invocation and configuration
 
-The target native executable is `ake`. No arguments prints help without opening a
+The native executable is `ake`. No arguments prints help without opening a
 store. `--help` and build-level `capabilities` have no configuration or filesystem
 write side effects. Other operations require one absolute configuration path:
 `--config`, then `AKE_CONFIG`, then `ake.config.json` beside the executable,
@@ -31,11 +31,7 @@ No shell evaluation, arbitrary executable hook or automatic URL fetch is implied
 Output is one UTF-8 JSON object plus LF on stdout. Interactive progress goes to
 stderr and updates in place; `--quiet` suppresses progress, never failure status.
 
-## Target commands and authority
-
-The table is the normative operation vocabulary. It is not an installation guide.
-Each implementation must extend schemas for its operation-specific payloads and
-receipts before exposing the capability. No permissive catch-all request object.
+## Commands
 
 | Command | Inputs / required authority | Result and side effects |
 | --- | --- | --- |

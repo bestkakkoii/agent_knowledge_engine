@@ -25,7 +25,7 @@ A change that serves none of these is not worth making.
 
 The engine runs: a broker, a log-structured store with one group-committing
 writer, the record-level commands, the agent commands `recall`,
-`remember`, `get`, `index` and `forget`, the work commands `resume`,
+`remember`, `get`, `index`, `forget` and `status`, the work commands `resume`,
 `handoff` and `allow`, and `hook`, which agent harnesses call. It is not
 released and
 `production_release_allowed` stays false. What was measured, how to measure it
@@ -72,8 +72,9 @@ Each subject has one owner document. When two disagree, fix the owner.
   command. Keep `python tools/install.py install` working with no argument.
 - Every document here is in English only, examples included. Test fixtures
   that exercise other scripts keep their data.
-- Windows is the product today. Unix paths exist and are not yet exercised;
-  keep them compiling and do not claim them tested.
+- CI verifies the repository on Windows and Linux. The
+  [validation document](docs/measurements_and_known_limits.md) records product
+  coverage and platform limits.
 - Models are used as published. Nothing here trains, tunes or distils one.
 - Results live in the tables of measurements_and_known_limits.md, which are replaced when
   re-measured. Do not add receipt, evidence or log files, and do not append
@@ -81,8 +82,10 @@ Each subject has one owner document. When two disagree, fix the owner.
 - Research current sources before relying on memory for libraries, formats
   and techniques. Any language, library or database is allowed when it serves
   the goals; record why in architecture.md.
-- Internal documentation, comments and commit messages use concise technical
-  English. The owner is addressed in Traditional Chinese (Taiwan).
+- Internal documentation and commit messages use concise technical English.
+- Put source facts in names, types, constants, error text or tests. Rust doc
+  comments document the API. Keep only required tool directives and safety
+  annotations in source.
 - Names use lowercase snake_case, except external conventions such as
   `README.md`, `SKILL.md`, Cargo files and the hyphenated Skill directory.
 - Rust edition 2024 with warnings as errors and `unsafe_code` denied outside
@@ -95,16 +98,9 @@ Each subject has one owner document. When two disagree, fix the owner.
 ## Verify
 
 ```text
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-python tools/check_contracts.py
-python -m unittest discover -s tests
-python tools/lock_verification_sources.py --check
-python -m ruff format --check tools tests verification_tools
-python -m ruff check tools tests verification_tools
-python -m mypy tools tests verification_tools
-gitleaks git --no-banner --redact .         # every commit; no finding is allowed
+python tools/verify.py
 ```
 
-State what you ran and what it showed. A check that was not run is not a pass.
+Use the [verification environment](verification_tools/README.md) and the
+toolchain pinned in `rust-toolchain.toml`. CI runs the same command on Windows
+and Linux. Run gitleaks before each commit. State which checks ran and their results.

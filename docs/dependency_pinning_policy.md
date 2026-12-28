@@ -62,13 +62,15 @@ alternative Python knowledge engine.
 Main-source qualification exposed actual constraints: the resolved referencing
 main requires Python 3.13 or newer and fails under the initially selected Python
 3.12; the existing system 3.13 interpreter removes that interpreter blocker.
-Current native rpds/Ruff and mypy's native closure cannot be built here without
-a Rust toolchain. The owner's policy forbids forcing that large installation.
-Therefore the verifier records a narrow, reproducible exception for compatible
-verification binaries/installed packages, while retaining separately observed
-main source pins. Exact scope and artifact hashes are in verification_tools/README.md
+The pinned verifier uses hash-locked wheels for native rpds, Ruff and mypy's
+native dependencies. Building those tools from their pinned source heads
+remains unqualified. Exact scope and artifact hashes are in verification_tools/README.md
 and its lock files. This exception is not permission to use registry releases as
 production dependencies or to claim those verifier binaries were built from main.
+
+`rust-toolchain.toml` pins the engine's toolchain. Windows broker startup uses
+`CommandExt::inherit_handles`, which requires the pinned nightly until a stable
+toolchain supports it.
 
 Where executable verification can use pinned source directly, do so. Where the
 verified runtime/toolchain constraint prevents it, use only the recorded compatible

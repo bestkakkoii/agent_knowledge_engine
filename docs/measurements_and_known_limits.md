@@ -7,21 +7,13 @@ a limit when its fix and test land. Do not append run records.
 ## Checked on every change
 
 ```text
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test                                  # unit, agent commands, broker round trip
-python tools/check_contracts.py             # record-level schema, example bundle, Skill metadata
-python -m unittest discover -s tests
-python tools/lock_verification_sources.py --check
-python -m ruff format --check tools tests verification_tools
-python -m ruff check tools tests verification_tools
-python -m mypy tools tests verification_tools
-gitleaks git --no-banner --redact .         # every commit; no finding is allowed
-python tools/check_store_compatibility.py --old <ake of main> --new <ake of the candidate>   # a change to how a store is read or written
+python tools/verify.py
 ```
 
-CI runs the Python checks on Windows and Linux and the cargo steps on
-Windows, with the toolchain `rust-toolchain.toml` pins for the host too.
+CI runs this command on Windows and Linux. It checks source rules, contracts,
+the verifier lock, Python syntax and types, formatting, lint and both test suites.
+Run gitleaks before each commit. For a change to how a store is read or written,
+run `python tools/check_store_compatibility.py --old <ake of main> --new <ake of the candidate>`.
 
 `cargo test` covers, among others: a failed or panicking write job changes
 nothing; concurrent revisions all commit; a broker that exits just before the
@@ -329,20 +321,6 @@ an approved write and a new-session handoff. Score grounding, correct
 abstention, correct files and continuity before comparing tool calls, input
 and output tokens, and elapsed time. Collect user feedback on concrete misses,
 with the task, harness version, observed failure and useful page key if known.
-
-## Where the document rule lands on this host
-
-Measured by the merge expert with `ake hook` write events on 1dfa9d8,
-2026-12-07; the `.txt` row changed after it.
-
-| New file | Result | Decision, and what the owner does |
-| --- | --- | --- |
-| `<output dir>\<project>\merge_ready_development\package_new.md` | refused, never allowable | Intended. Merge bodies go by `--body-file -` or the session temp dir; the merge-expert skill says so. |
-| `<output dir>\<study>\results\raw\run_new.txt` | let through | `.log`, and `.txt` outside a repository, are taken for run results (1,727 such files there); a `.txt` named as knowledge (`findings.txt`) is still refused and never allowable. |
-| `<host governance dir>\new_policy.md` | refused, allowable | Host policy is written rarely and by its owner, who allows the directory once (`ake allow <host governance dir> --reason ...`); the record says who did. |
-| `<bot home>\items_new.md` | refused, allowable | Intended. A bot keeps knowledge as pages; only its `MEMORY.md` and memory topic files belong in its home, and those are mirrored into the store. |
-| a `.log` in `<output dir>`; a body file in a session scratchpad; a file under `<installed skills dir>`; `<archive dir>\...\README_new.txt`; a bot's `memory\new_fact.md`; `docs\new-design.md` in a repository | let through | Outputs, scratch, installed skills, archives, bot memory and project documents. |
-| `docs\new_plan.md` in a repository | refused by name, allowable | A plan is a page; a project that ships plans allows its directory. |
 
 ## Known limits
 

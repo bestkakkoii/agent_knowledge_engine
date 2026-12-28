@@ -113,10 +113,9 @@ depends on the agent obeying a hook does not work; capture by the hook does.
 
 A page may name what exists only on this machine: an absolute path, a drive,
 a port. Such a page is worth keeping, goes stale silently, and means nothing
-elsewhere. The design, not built: the CLI, which runs on the machine the
-page describes, checks the paths of a page it is about to show and marks the
-ones that are gone; pages with machine-bound content stay out of anything
-exported or shared across machines.
+elsewhere. On Windows, `recall` and `get` check drive paths in the page text
+they show and mark paths that no longer resolve. See the
+[validation limits](measurements_and_known_limits.md) for how paths are parsed.
 
 ## Storage
 
@@ -291,7 +290,7 @@ tokens and files left on disk, not a perfect match rate. In order:
    compared on those four measures, on a store that already holds a body of
    knowledge: an empty store shows no difference.
 2. A sweep that turns the stray documents already on disk into pages and
-   removes them, and the check of machine-bound paths described above.
+   removes them.
 3. Three layers of knowledge searched in one recall: the caller's role, the
    project, everything. The caller names the layer, branch and kind it wants,
    which it knows before it asks; the engine widens when that holds nothing.

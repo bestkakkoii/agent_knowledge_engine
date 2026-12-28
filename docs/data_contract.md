@@ -143,8 +143,8 @@ prepares a new plan with bounded retries.
 Persistent maintenance jobs are deduplicated by affected record/input generation.
 Jobs have queued/running/succeeded/failed/conflicted states, lease ownership,
 bounded retry count, next attempt and causal diagnostics. A crashed worker's lease
-can expire; repeated execution must be idempotent. Job and audit storage are
-internal schemas to implement after backend selection, not invented wire fields.
+can expire; repeated execution must be idempotent. The store holds jobs and
+audit entries in internal tables.
 Dependency impact is incremental. Revocation safety never waits for those jobs.
 
 ## Atomic mutation and idempotency
@@ -185,8 +185,8 @@ below a published watermark. Allocating a sequence at transaction start is not
 sufficient: a later transaction must not publish a caught-up watermark while an
 earlier allocated transaction can still become visible afterward. A short final
 namespace publication critical section is permitted; serializing complete
-transactions behind a global application mutex is not. Its contention is measured
-in G02. Aborted transactions cannot leave ambiguous visible journal entries.
+transactions behind a global application mutex is not. Aborted transactions
+cannot leave ambiguous visible journal entries.
 
 A transaction atomically publishes its canonical changes, ordered journal/outbox
 entry and commit receipt. `committed_generation` is that visibility point.
@@ -292,7 +292,7 @@ graph edge, and commits one visible transaction. Revisions are written parent
 first, whatever order the bundle lists them in. Source namespace IDs are data,
 not authority. Reusing an ID with different bytes is corruption/conflict. Existing
 namespace merges require a separate reviewed conflict policy; the first runtime
-supports fresh-destination import only. Do not import prototype JSONL as v1.
+supports fresh-destination import only.
 
 A content export is **not** a complete administrative backup. A consistent backup
 also includes policy, audit, idempotency, schema and maintenance state under owner

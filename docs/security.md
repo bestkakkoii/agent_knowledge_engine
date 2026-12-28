@@ -39,8 +39,9 @@ file, never normal stdout/logs. Initial owner bootstrap relies on verified OS
 identity and exclusive instance initialization, not a caller-provided role string.
 Credential revocation terminates or invalidates active sessions and is rechecked at
 response/commit authorization boundaries. Cursors bind credential identity as well
-as policy state. Verify these properties in G03/G04 before declaring authentication
-implemented; a protected token file does not defeat an unrestricted same-user actor.
+as policy state. The broker integration tests cover interrupted credential
+publication, retry, revocation and compound-batch authorization. Cursor binding
+is a contract requirement. Query pagination is unavailable.
 
 No unauthenticated global hash/key index is exposed. Uniqueness, deduplication,
 statistics, pagination, vector candidates, lint findings, source locators,
