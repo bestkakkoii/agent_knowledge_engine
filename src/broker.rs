@@ -371,6 +371,7 @@ pub fn serve(config: &Config) -> Result<i32> {
         let mut pipe = match accepted {
             Ok(pipe) => pipe,
             Err(error) => {
+                drop(listener);
                 release_lock(&lock);
                 return Err(broker_io("accept", &error));
             }
@@ -401,6 +402,7 @@ pub fn serve(config: &Config) -> Result<i32> {
     while inflight.load(Ordering::SeqCst) > 0 && drain_started.elapsed() < DRAIN_WAIT {
         std::thread::sleep(Duration::from_millis(10));
     }
+    drop(listener);
     release_lock(&lock);
     if crate::store::is_lost() {
         return Err(crate::store::store_lost());

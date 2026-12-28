@@ -598,7 +598,9 @@ pub mod pipe {
                 fs::set_permissions(parent, permissions)?;
             }
             let _ = fs::remove_file(path);
-            let listener = UnixListener::bind(path)?;
+            let listener = Self {
+                listener: UnixListener::bind(path)?,
+            };
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = fs::metadata(path)?.permissions();
             permissions.set_mode(0o600);
@@ -685,12 +687,22 @@ pub mod pipe {
             let mut permissions = fs::metadata(path)?.permissions();
             permissions.set_mode(0o600);
             fs::set_permissions(path, permissions)?;
-            Ok(Self { listener })
+            Ok(listener)
         }
 
         pub fn accept(&self) -> io::Result<ServerPipe> {
             let (stream, _) = self.listener.accept()?;
             Ok(ServerPipe::new(stream))
+        }
+    }
+
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            if let Ok(address) = self.listener.local_addr()
+                && let Some(path) = address.as_pathname()
+            {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 

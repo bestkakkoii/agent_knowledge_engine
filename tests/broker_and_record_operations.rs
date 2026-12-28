@@ -4,7 +4,9 @@
 use ake::hashes_and_random_ids::{self, hex_encode, sha256};
 use ake::json::{self, Value};
 use ake::trace_id;
-use std::collections::{HashMap, HashSet};
+#[cfg(windows)]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -1028,6 +1030,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     let _ = restored_broker;
 }
 
+#[cfg(windows)]
 fn worker_config_for(scratch: &Scratch, data: &Path, endpoint: &str, token: &Path) -> PathBuf {
     let path = scratch.path("worker-restored.json");
     write_config(&path, data, endpoint, token, false);
@@ -1248,10 +1251,12 @@ fn fault_namespace_count(boundary: &str) -> i64 {
     count
 }
 
+#[cfg(windows)]
 trait WaitFault {
     fn wait_timeout_or_kill(&mut self) -> Option<i32>;
 }
 
+#[cfg(windows)]
 impl WaitFault for Child {
     fn wait_timeout_or_kill(&mut self) -> Option<i32> {
         let start = std::time::Instant::now();
@@ -1318,6 +1323,7 @@ fn provision_with(
     (scratch, broker, worker, namespace_id, epoch)
 }
 
+#[cfg(windows)]
 fn put_evidence(worker: &Path, namespace_id: &str, epoch: &str, body: &str) -> (String, String) {
     let item = evidence(namespace_id, body);
     let evidence_id = item
@@ -1347,6 +1353,7 @@ fn put_evidence(worker: &Path, namespace_id: &str, epoch: &str, body: &str) -> (
     (evidence_id, digest)
 }
 
+#[cfg(windows)]
 fn commit_revisions(worker: &Path, namespace_id: &str, epoch: &str, revisions: Vec<Value>) {
     let (code, revised) = invoke(
         worker,
@@ -1372,9 +1379,12 @@ fn commit_revisions(worker: &Path, namespace_id: &str, epoch: &str, revisions: V
     assert_eq!(code, 0, "{revised:?}");
 }
 
+#[cfg(windows)]
 type GoldDoc = (&'static str, &'static str, &'static str);
+#[cfg(windows)]
 type GoldQuery = (&'static str, Vec<&'static str>);
 
+#[cfg(windows)]
 fn load_gold() -> (Vec<GoldDoc>, Vec<GoldQuery>) {
     let mut docs = Vec::new();
     let mut queries = Vec::new();
@@ -1837,18 +1847,21 @@ fn gate_absent_broker_pid_lock_can_be_cleared() {
     assert!(!lock.exists(), "confirmed absent pid may be cleared");
 }
 
+#[cfg(windows)]
 fn staged_count(data: &Path) -> usize {
     fs::read_dir(data.join("credential-stage"))
         .map(|entries| entries.count())
         .unwrap_or(0)
 }
 
+#[cfg(windows)]
 fn partial_of(token: &Path) -> PathBuf {
     let mut name = token.file_name().expect("name").to_os_string();
     name.push(".ake-partial");
     token.with_file_name(name)
 }
 
+#[cfg(windows)]
 fn init_with_fault(config: &Path, boundary: &str) -> Option<i32> {
     Command::new(bin())
         .arg("--config")
@@ -1861,6 +1874,7 @@ fn init_with_fault(config: &Path, boundary: &str) -> Option<i32> {
         .code()
 }
 
+#[cfg(windows)]
 fn issue_payload(key: &str, principal_id: &str, output: &Path) -> Value {
     Value::object([
         ("idempotency_key", Value::from(key)),
@@ -1872,6 +1886,7 @@ fn issue_payload(key: &str, principal_id: &str, output: &Path) -> Value {
     ])
 }
 
+#[cfg(windows)]
 fn doctor_pending(config: &Path) -> i64 {
     let (code, report) = invoke(config, &["doctor"], None);
     assert_eq!(code, 0, "{report:?}");
@@ -2151,6 +2166,7 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     drop(broker);
 }
 
+#[cfg(windows)]
 fn set(value: &mut Value, name: &str, new: Value) {
     let Value::Object(fields) = value else {
         panic!("not an object");
@@ -2161,6 +2177,7 @@ fn set(value: &mut Value, name: &str, new: Value) {
     }
 }
 
+#[cfg(windows)]
 fn revise_batch(
     namespace_id: &str,
     epoch: &str,
@@ -2187,6 +2204,7 @@ fn revise_batch(
     )])
 }
 
+#[cfg(windows)]
 fn withdrawal(evidence_id: &str, digest: &str) -> Value {
     Value::object([
         ("evidence_id", Value::from(evidence_id)),
@@ -2200,6 +2218,7 @@ fn withdrawal(evidence_id: &str, digest: &str) -> Value {
     ])
 }
 
+#[cfg(windows)]
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value
         .get(name)
@@ -2207,6 +2226,7 @@ fn field<'a>(value: &'a Value, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing {name}: {value:?}"))
 }
 
+#[cfg(windows)]
 fn exact_hit_count(worker: &Path, namespace_id: &str, epoch: &str, key: &str) -> usize {
     let (code, found) = invoke(
         worker,
@@ -2308,6 +2328,7 @@ fn gate_batch_needs_every_grant_for_its_contents() {
     drop(scratch);
 }
 
+#[cfg(windows)]
 fn maintain(worker: &Path, namespace_id: &str) -> (i64, Vec<String>) {
     let (code, receipt) = invoke(
         worker,
