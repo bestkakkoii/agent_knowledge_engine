@@ -6,6 +6,19 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=AKE_BUILD_COMMIT={sha}");
     println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        let manifest = "src/ake.manifest";
+        println!("cargo:rerun-if-changed={manifest}");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo package directory");
+        let manifest = std::path::PathBuf::from(root).join(manifest);
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
+    }
     let mut git_paths_that_track_head_commit = vec![
         "HEAD".to_string(),
         "logs/HEAD".to_string(),

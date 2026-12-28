@@ -16,7 +16,7 @@ FOLDERS = {
     "docs": r"[a-z_]+\.md",
     "examples": r"[a-z_]+\.json",
     "skills/agent-knowledge-engine": r"SKILL\.md",
-    "src": r"[a-z_][a-z_0-9]*\.rs",
+    "src": r"[a-z_][a-z_0-9]*\.rs|ake\.manifest",
     "src/operations": r"[a-z_]+\.rs",
     "tests": r"[a-z_]+\.(?:py|rs)",
     "tests/fixtures": r"[a-z_]+\.txt",
