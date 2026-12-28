@@ -155,14 +155,14 @@ def check(old: str, new: str, root: Path) -> tuple[list[str], list[str]]:
         differences.append("aliases or links were not emptied")
     backup = root / "backup.json"
     request = json.dumps({"destination": str(backup)})
-    must(new, config, ["backup", "create", "--input", "-"], request)
-    must(new, config, ["serve", "stop"])
+    must(new, config, ["backup", "create", "--payload-file", "-"], request)
+    must(new, config, ["broker", "stop"])
     restored = configure(root, "restored")
     request = json.dumps({"backup_path": str(backup)})
-    must(new, restored, ["backup", "restore", "--input", "-"], request)
+    must(new, restored, ["backup", "restore", "--payload-file", "-"], request)
     if pages(new, restored) != after:
         differences.append("the restored store reads differently")
-    must(new, restored, ["serve", "stop"])
+    must(new, restored, ["broker", "stop"])
 
     if pages(old, config) != after:
         differences.append("the earlier build reads the revised store differently")
@@ -188,7 +188,7 @@ def main() -> int:
                 config = root / f"{data}.json"
                 if config.exists():
                     run(old, config, ["serve", "stop"])
-                    run(new, config, ["serve", "stop"])
+                    run(new, config, ["broker", "stop"])
     for line in differences:
         print(line, file=sys.stderr)
     print(json.dumps({"pages": len(KEYS), "recalled": found, "matches": not differences}))

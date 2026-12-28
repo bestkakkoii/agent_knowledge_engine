@@ -145,7 +145,7 @@ def checked_root(text: str) -> Path:
 
 
 def run(binary: Path, config: Path, *arguments: str) -> tuple[int, str]:
-    environment = {name: value for name, value in os.environ.items() if name != "AKE_CONFIG"}
+    environment = {name: value for name, value in os.environ.items() if name != "AKE_CONFIG_PATH"}
     done = subprocess.run(
         [str(binary), "--config", str(config), *arguments],
         capture_output=True,
@@ -628,7 +628,7 @@ def install(arguments: argparse.Namespace) -> int:
     def stop(client: Path) -> None:
         if not (client.is_file() and config.is_file()):
             return
-        code, text = run(client, config, "serve", "stop")
+        code, text = run(client, config, "broker", "stop")
         if code == 0 or "not accepting connections" in text:
             return
         raise failure(f"The broker is still running after {client} was asked to stop it: {text}")
@@ -712,7 +712,7 @@ def install(arguments: argparse.Namespace) -> int:
         encoding="utf-8",
     )
 
-    environment = {name: value for name, value in os.environ.items() if name != "AKE_CONFIG"}
+    environment = {name: value for name, value in os.environ.items() if name != "AKE_CONFIG_PATH"}
     check = subprocess.run(
         [str(binary), "index", "--budget", "200"],
         capture_output=True,
@@ -774,7 +774,7 @@ def uninstall(arguments: argparse.Namespace) -> int:
     for item in placed:
         config = item.with_name("ake.config.json")
         if item.name == EXECUTABLE and item.is_file() and config.is_file():
-            run(item, config, "serve", "stop")
+            run(item, config, "broker", "stop")
             for aside in item.parent.glob(f"{item.name}.*.old"):
                 patiently(aside.unlink, aside)
     for item in placed:

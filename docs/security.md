@@ -84,7 +84,7 @@ For example, pass this literal invocation to Codex's PowerShell tool:
 ```
 
 The flag binds the read to the configuration beside the executable and an
-already-running broker. It refuses `--config` and ignores `AKE_CONFIG`.
+already-running broker. It refuses `--config` and ignores `AKE_CONFIG_PATH`.
 The broker continues checking the credential and namespace authorization
 on every request. The rule does not match an executable on PATH, a shell
 or an unguarded invocation. The write-capable broker keeps its existing ACL.
@@ -108,9 +108,9 @@ row. Before the commit the broker syncs a user-restricted stage under the data
 root and exclusively creates `<output_file>.ake-partial`, which reserves the
 destination against a concurrent issue. After the commit the partial is renamed
 into place, the digest is read back and the stage is removed. `store init` and
-`serve start` settle stages left by an interrupted run: a committed, unrevoked
+`broker start` settle stages left by an interrupted run: a committed, unrevoked
 credential is published; any other stage is discarded with its partial. A stage
-that cannot be published stays pending, is reported by `doctor` as
+that cannot be published stays pending, is reported by `broker diagnose` as
 `pending_credential_stages`, and never blocks the broker. Process kill at the
 commit boundaries is tested; directory entries are not synced separately and
 power loss is not claimed.

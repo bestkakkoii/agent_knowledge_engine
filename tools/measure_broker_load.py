@@ -323,7 +323,7 @@ def prepare(
     if initialized.returncode != 0:
         raise RuntimeError(initialized.stdout + initialized.stderr)
     broker = subprocess.Popen(
-        [binary, "--config", str(config_path), "serve", "start"],
+        [binary, "--config", str(config_path), "broker", "start"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

@@ -57,7 +57,7 @@ state written before a compaction marked older than its summary; a path a
 page cites that is gone named under the page by `get` and `recall`, and one
 that is there not named when it holds a space, quoted or bare, or is
 followed by full-width punctuation; a work page left alone for the days
-`maintain run` is given removed with its history, evidence and receipts,
+`space expire` is given removed with its history, evidence and receipts,
 evidence a kept page's older revision cites kept, an allowance kept whatever
 its age, space `main` refused, a second run finding nothing, and the space
 exported and imported into an empty namespace afterwards, with its revisions
@@ -329,12 +329,12 @@ fixed and leaves this table.
 
 | Limit | Why it stays | Where |
 | --- | --- | --- |
-| `schema migrate` accepts only version 1 to 1 and changes nothing. | Only schema version 1 exists; the migration is written with version 2. | `src/operations/records.rs` `schema_migrate` |
-| `query` never returns a continuation cursor. | No caller pages through it; agents use `recall`, `get` and `index`, which take a budget. | `src/operations/records.rs` `query` |
+| `store migrate` accepts only version 1 to 1 and changes nothing. | Only schema version 1 exists; the migration is written with version 2. | `src/operations/records.rs` `schema_migrate` |
+| `record search` never returns a continuation cursor. | No caller pages through it; agents use `recall`, `get` and `index`, which take a budget. | `src/operations/records.rs` `record search` |
 | A question the store cannot answer still gets a page that shares enough of it (1.4 pages, 937 tokens at a 1500-token budget, above). | Telling a near match from an answer takes a judgment recall does not make; it only says when no page fits closely. The prompt hook, which runs unasked, uses the stricter rule and names titles only. | `src/operations/pages.rs` `recall` |
 | The ranking by meaning reads every vector of the space for each recall, and for a hint once more for their mean. | Linear in pages; at 29,000 pages a whole command takes 0.44 s. | `src/operations/pages.rs` `recall` |
 | A question in another language than its page scores 0.2 to 0.35 by meaning and is given no hint. | A limit of the static model; recall asked for on purpose still finds such pages by their aliases. | `src/harness_hooks_and_kept_work.rs` `prompted` |
-| Each prompt is a page in the `work` space, kept until `maintain run` with `expire_days` removes the work pages left alone that long; nothing runs it unless the deployment schedules it. Allowances are kept whatever their age, and space `main` is never expired. A page still changing keeps every revision: a state or summary revised daily grows by that much. Text an orchestrator injects as a prompt, other than Orca mail and the harness notices, is kept as what the user said. | Schedule `maintain run` with `expire_days` on the work namespace, for example daily with 30. Work pages lie outside the space recall searches and are read by key prefix, so their number costs no recall time. A run removes at most 2,000 pages and says `more` when another run has work. | `src/harness_hooks_and_kept_work.rs` `prompted`; `src/operations/pages.rs` `commit` |
+| Each prompt is a page in the `work` space, kept until `space expire` with `expire_days` removes the work pages left alone that long; nothing runs it unless the deployment schedules it. Allowances are kept whatever their age, and space `main` is never expired. A page still changing keeps every revision: a state or summary revised daily grows by that much. Text an orchestrator injects as a prompt, other than Orca mail and the harness notices, is kept as what the user said. | Schedule `space expire` with `expire_days` on the work namespace, for example daily with 30. Work pages lie outside the space recall searches and are read by key prefix, so their number costs no recall time. A run removes at most 2,000 pages and says `more` when another run has work. | `src/harness_hooks_and_kept_work.rs` `prompted`; `src/operations/pages.rs` `commit` |
 | A page chosen by meaning is excerpted by the question's words, which it may not contain. | Its key and title are shown, and `ake get` gives the whole page. | `src/operations/pages.rs` `excerpt` |
 | Recall searches one space; there are no role, project and global layers, no filter by kind and no listing of spaces. Agents other than the owner credential cannot use a space until a grant is written by hand. | One owner credential serves every agent of a host; spaces keep shared knowledge apart from work state. | `src/operations/pages.rs` |
 | Stray documents already on disk are not collected. A page dumped into a temporary folder with a shell redirection is let through and stays there. | Deleting files other agents wrote is for their owner; the hook stops new ones, and a temporary folder is emptied anyway. | not built |

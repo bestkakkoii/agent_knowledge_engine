@@ -12,7 +12,7 @@
 //!    and removes the stage.
 //!
 //! A crash after step 2 leaves the stage, so a later `store init` or
-//! `serve start` finishes publication without minting a second token. A stage
+//! `broker start` finishes publication without minting a second token. A stage
 //! whose row never committed is discarded together with its partial. Creating
 //! the destination only after COMMIT is not recoverable. Creating it before
 //! COMMIT publishes a token that may never become valid.

@@ -589,8 +589,8 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
     let mut command = std::process::Command::new(program);
     command
         .env("TRACE_ID", &trace)
-        .env("AKE_BROKER_STARTUP_REPORT", &id)
-        .args(["--config", config_path, "serve", "start"])
+        .env("AKE_BROKER_STARTUP_REPORT_ID", &id)
+        .args(["--config", config_path, "broker", "start"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -641,7 +641,7 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
     let mut failure = Error::new(
         Code::Unavailable,
         "broker",
-        "The broker did not start. Run `ake doctor`, and `ake store init` on a new machine.",
+        "The broker did not start. Run `ake broker diagnose`, and `ake store init` on a new machine.",
     );
     failure.message.push_str(&format!(" Starts: {starts}."));
     Err(match last_exit {
@@ -688,7 +688,7 @@ impl Drop for StartupReport {
 }
 
 pub(crate) fn report_startup_failure(error: &Error, trace: &str) {
-    if let Ok(id) = std::env::var("AKE_BROKER_STARTUP_REPORT")
+    if let Ok(id) = std::env::var("AKE_BROKER_STARTUP_REPORT_ID")
         && trace_id::valid_trace(&id)
         && let Ok(mut file) = std::fs::OpenOptions::new()
             .append(true)

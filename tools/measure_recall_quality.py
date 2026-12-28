@@ -175,7 +175,7 @@ def main() -> int:
                         if result.found < result.needed:
                             print(f"  missed {result.needed - result.found}: {item['task']}")
         finally:
-            run(binary, config, ["serve", "stop"])
+            run(binary, config, ["broker", "stop"])
             time.sleep(0.5)
     return 0
 

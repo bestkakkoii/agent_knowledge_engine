@@ -83,7 +83,7 @@ impl Machine {
     fn run(&self, args: &[&str], input: Option<&str>) -> (i32, String) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ake"));
         command
-            .env("AKE_CONFIG", &self.config)
+            .env("AKE_CONFIG_PATH", &self.config)
             .env_remove("TRACE_ID")
             .args(args)
             .stdin(Stdio::piped())
@@ -163,7 +163,7 @@ impl Drop for Repository {
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        let _ = self.run(&["serve", "stop"], None);
+        let _ = self.run(&["broker", "stop"], None);
         for _ in 0..50 {
             if fs::remove_dir_all(&self.root).is_ok() || !Path::new(&self.root).exists() {
                 break;
@@ -385,7 +385,7 @@ fn a_page_written_before_the_model_is_found_by_meaning_once_there_is_one() {
         "--body",
         "Tag it.",
     ]);
-    machine.ok(&["serve", "stop"]);
+    machine.ok(&["broker", "stop"]);
     fs::write(&machine.config, configured).expect("config");
     let mut found = machine.recalled(&["部署"]);
     for _ in 0..50 {
@@ -409,7 +409,7 @@ fn an_installed_copy_reads_the_configuration_beside_it() {
     fs::copy(env!("CARGO_BIN_EXE_ake"), &installed).expect("copy");
     let run = || {
         Command::new(&installed)
-            .env_remove("AKE_CONFIG")
+            .env_remove("AKE_CONFIG_PATH")
             .arg("index")
             .stdin(Stdio::null())
             .output()
@@ -433,7 +433,7 @@ fn guarded_reads_use_only_the_installed_running_broker() {
     fs::copy(&machine.config, installed.with_file_name("ake.config.json")).expect("config");
     let invoke = |args: &[&str]| {
         let output = Command::new(&installed)
-            .env("AKE_CONFIG", machine.root.join("missing.json"))
+            .env("AKE_CONFIG_PATH", machine.root.join("missing.json"))
             .args(args)
             .current_dir(&machine.root)
             .stdin(Stdio::null())
@@ -489,7 +489,7 @@ fn a_command_right_after_a_stop_starts_the_broker_again() {
     let machine = Machine::new();
     machine.ok(&["remember", "a.b", "--title", "t", "--body", "b"]);
     for _ in 0..3 {
-        machine.run(&["serve", "stop"], None);
+        machine.run(&["broker", "stop"], None);
         assert_eq!(machine.ok(&["index"]), "1 pages\na.b — t\n");
     }
 }
@@ -555,7 +555,7 @@ impl Machine {
 
     fn run_in(&self, directory: &Path, args: &[&str], input: &str) -> String {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ake"))
-            .env("AKE_CONFIG", &self.config)
+            .env("AKE_CONFIG_PATH", &self.config)
             .env_remove("TRACE_ID")
             .env("CLAUDE_CONFIG_DIR", self.harness())
             .env_remove("CODEX_HOME")
@@ -1524,7 +1524,7 @@ impl Machine {
     /// An engine command with a JSON payload on stdin: exit code and output.
     fn engine(&self, args: &[&str], payload: &Value) -> (i32, Value) {
         let mut full = args.to_vec();
-        full.extend(["--input", "-"]);
+        full.extend(["--payload-file", "-"]);
         let (code, out) = self.run(&full, Some(&payload.canonical()));
         let value = json::parse(out.trim().as_bytes()).unwrap_or_else(|_| panic!("{out}"));
         (code, owned_data(value))
@@ -1736,7 +1736,7 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
 
     let refused = |space: &str, days: Value| {
         let (code, out) = restored.engine(
-            &["maintain", "run"],
+            &["space", "expire"],
             &Value::object([("space", Value::from(space)), ("expire_days", days)]),
         );
         assert_eq!(code, 2, "{out:?}");
@@ -1746,7 +1746,7 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
     refused("work", Value::from(3651));
     let expire = || {
         let (code, out) = restored.engine(
-            &["maintain", "run"],
+            &["space", "expire"],
             &Value::object([
                 ("space", Value::from("work")),
                 ("expire_days", Value::from(30)),

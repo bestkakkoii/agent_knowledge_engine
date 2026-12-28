@@ -40,13 +40,13 @@ pub fn database_path(root: &Path) -> PathBuf {
     root.join("store")
 }
 
-/// A lost device, simulated with `AKE_FAULT=lost_device:<file>`. While
+/// A lost device, simulated with `AKE_TEST_INJECT_FAULT=lost_device:<file>`. While
 /// `<file>` exists and is empty, the volume is gone: every store read,
 /// commit and volume probe fails as Windows does. When `<file>` holds
 /// process ids, only those processes fail: their handles died with a
 /// volume that is back, while data_root and a new broker work.
 fn simulated_loss() -> Option<std::io::Error> {
-    let fault = std::env::var("AKE_FAULT").ok()?;
+    let fault = std::env::var("AKE_TEST_INJECT_FAULT").ok()?;
     let marker = fault.strip_prefix("lost_device:")?;
     let held = std::fs::read_to_string(marker).ok()?;
     let me = std::process::id().to_string();
@@ -66,9 +66,9 @@ fn read_guard() -> Result<()> {
     }
 }
 
-/// Exit at a named commit boundary. Crash tests set `AKE_FAULT`.
+/// Exit at a named commit boundary. Crash tests set `AKE_TEST_INJECT_FAULT`.
 pub fn fault(boundary: &str) {
-    if std::env::var("AKE_FAULT").ok().as_deref() == Some(boundary) {
+    if std::env::var("AKE_TEST_INJECT_FAULT").ok().as_deref() == Some(boundary) {
         std::process::exit(91);
     }
 }

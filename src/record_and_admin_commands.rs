@@ -16,33 +16,34 @@ use std::path::Path;
 
 const COMMANDS: &[&str] = &[
     "capabilities",
-    "doctor",
+    "broker diagnose",
     "credential issue",
     "credential revoke",
     "namespace create",
     "policy apply",
     "store init",
-    "serve start",
-    "serve status",
-    "serve stop",
+    "broker start",
+    "broker status",
+    "broker stop",
     "evidence put",
     "evidence withdraw",
     "record get",
-    "query",
-    "compile prepare",
-    "compile commit",
+    "record search",
+    "batch prepare",
+    "batch commit",
     "record revise",
     "record revoke",
     "record generalize",
-    "operation get",
-    "lint",
-    "maintain run",
+    "write outcome",
+    "record check",
+    "jobs close",
+    "space expire",
     "bundle export",
     "bundle import",
     "backup create",
     "backup restore",
-    "schema migrate",
-    "rag context",
+    "store migrate",
+    "record context",
 ];
 
 struct Invocation {
@@ -65,7 +66,7 @@ pub fn run() -> Result<i32> {
         Ok(code) => Ok(code),
         Err(error) => {
             let trace = trace_id::current_trace();
-            if matches!(args.as_slice(), [.., serve, start] if serve == "serve" && start == "start")
+            if matches!(args.as_slice(), [.., serve, start] if serve == "broker" && start == "start")
             {
                 crate::page_commands::report_startup_failure(&error, &trace);
             }
@@ -102,7 +103,7 @@ fn execute(args: &[String]) -> Result<i32> {
             Some(_) => {
                 return Err(invalid(
                     "namespace",
-                    "--namespace does not match the payload namespace_id.",
+                    "--namespace-id does not match the payload namespace_id.",
                 ));
             }
         }
@@ -114,7 +115,7 @@ fn execute(args: &[String]) -> Result<i32> {
             emit(&value);
             Ok(0)
         }
-        "serve start" => broker::serve(&config),
+        "broker start" => broker::serve(&config),
         "backup restore" => {
             broker::ensure_stopped(&config)?;
             let path = payload_path(&payload, "backup_path")?;
@@ -127,14 +128,25 @@ fn execute(args: &[String]) -> Result<i32> {
             emit(&value);
             Ok(0)
         }
-        "schema migrate" => {
+        "store migrate" => {
             broker::ensure_stopped(&config)?;
             let value = block_on(local_owner(&config, "schema_migrate", &payload))?;
             emit(&value);
             Ok(0)
         }
         other => {
-            let operation = other.replace(' ', "_");
+            let operation = match other {
+                "broker diagnose" => "doctor".to_string(),
+                "broker status" => "serve_status".to_string(),
+                "broker stop" => "serve_stop".to_string(),
+                "record search" => "query".to_string(),
+                "batch prepare" => "compile_prepare".to_string(),
+                "batch commit" => "compile_commit".to_string(),
+                "write outcome" => "operation_get".to_string(),
+                "record check" => "lint".to_string(),
+                "record context" => "rag_context".to_string(),
+                _ => other.replace(' ', "_"),
+            };
             let result = match broker::call(&config, &operation, &payload)? {
                 CallResult::Rejected(envelope) => crate::page_commands::again_after_loss(
                     &config,
@@ -248,18 +260,18 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
 }
 
 /// The configuration and the path it was read from: `--config`, then
-/// `AKE_CONFIG`, then `ake.config.json` beside the executable. The last is
+/// `AKE_CONFIG_PATH`, then `ake.config.json` beside the executable. The last is
 /// how an installed copy finds its store from any process, whatever
 /// environment that process was started with.
 pub(crate) fn load_config(path: Option<&str>) -> Result<(Config, String)> {
     let configured = path
         .map(str::to_string)
-        .or_else(|| std::env::var("AKE_CONFIG").ok())
+        .or_else(|| std::env::var("AKE_CONFIG_PATH").ok())
         .or_else(|| installed_config()?.to_str().map(str::to_string))
         .ok_or_else(|| {
             invalid(
                 "config",
-                "No configuration: pass --config, set AKE_CONFIG, or install with tools/install.py.",
+                "No configuration: pass --config, set AKE_CONFIG_PATH, or install with tools/install.py.",
             )
         })?;
     Ok((Config::load(Path::new(&configured))?, configured))
@@ -278,7 +290,10 @@ fn load_payload(path: Option<&str>) -> Result<Value> {
     } else {
         let file = Path::new(path);
         if !file.is_absolute() {
-            return Err(invalid("input", "--input path must be absolute or '-'."));
+            return Err(invalid(
+                "input",
+                "--payload-file path must be absolute or '-'.",
+            ));
         }
         platform::reject_reparse(file)?;
         std::fs::read(file).map_err(|error| invalid("input", error.to_string()))?
@@ -296,27 +311,19 @@ fn payload_path(payload: &Value, key: &str) -> Result<String> {
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
     let args = args.into_iter().collect::<Vec<_>>();
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        return Ok(Invocation {
-            config: None,
-            input: None,
-            namespace: None,
-            command: String::new(),
-        });
-    }
+    let mut help = false;
     let mut config = None;
     let mut input = None;
     let mut namespace = None;
-    let mut quiet = false;
     let mut words = Vec::new();
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
             "--config" => config = Some(take_value(&args, &mut index, "--config")?),
-            "--input" => input = Some(take_value(&args, &mut index, "--input")?),
-            "--namespace" => namespace = Some(take_value(&args, &mut index, "--namespace")?),
-            "--quiet" => quiet = true,
+            "--payload-file" => input = Some(take_value(&args, &mut index, "--payload-file")?),
+            "--namespace-id" => namespace = Some(take_value(&args, &mut index, "--namespace-id")?),
+            "--help" | "-h" => help = true,
             "--json" => {}
             "--trace-id" => {
                 let _ = take_value(&args, &mut index, "--trace-id")?;
@@ -328,7 +335,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         }
         index += 1;
     }
-    let _ = quiet;
     let command = words.join(" ");
     if command.is_empty() {
         return Ok(Invocation {
@@ -344,6 +350,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
             "Command is not recognized. Agents use: ake recall <question>, ake get <key>, ake index <prefix>, ake remember <key>.",
         ));
     }
+    let command = if help { String::new() } else { command };
     Ok(Invocation {
         config,
         input,
@@ -395,12 +402,12 @@ fn print_help() {
         "ake {CONTRACT_VERSION} ({BUILD_COMMIT})\n\n{}\n\n\
          Engine commands (JSON in and out):\n  \
          ake capabilities\n  \
-         ake --config <absolute-path> <command> [--input <absolute-path|->] [--namespace <id>] [--quiet] [--trace-id <id>]\n  \
-         commands: {}\n\n\
+         ake --config <absolute-path> <command> [--payload-file <absolute-path|->] [--namespace-id <id>] [--trace-id <id>]\n  \
+         commands (use --help or -h for this list):\n  {}\n\n\
          Engine commands always print one JSON envelope on stdout. \
          `--trace-id` or TRACE_ID names the call.",
         crate::page_commands::HELP,
-        COMMANDS.join(", ")
+        COMMANDS.join("\n  ")
     );
 }
 

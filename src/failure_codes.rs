@@ -62,7 +62,7 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
         (
             Code::Unavailable,
             "broker",
-            "The broker did not start. Run `ake doctor`, and `ake store init` on a new machine.",
+            "The broker did not start. Run `ake broker diagnose`, and `ake store init` on a new machine.",
         ) => "ake.broker.broker_did_not_start_run_ake_doctor_ake_store_in",
         (Code::Conflict, "store", "The data root is not empty.") => "ake.store.data_root_not_empty",
         (Code::Conflict, "credential", "The credential file already exists.") => {
@@ -100,14 +100,14 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
         (
             Code::InvalidInput,
             "namespace",
-            "--namespace does not match the payload namespace_id.",
+            "--namespace-id does not match the payload namespace_id.",
         ) => "ake.namespace.namespace_does_not_match_payload_namespace_id",
         (
             Code::InvalidInput,
             "config",
-            "No configuration: pass --config, set AKE_CONFIG, or install with tools/install.py.",
+            "No configuration: pass --config, set AKE_CONFIG_PATH, or install with tools/install.py.",
         ) => "ake.config.no_configuration_pass_config_set_ake_config_inst",
-        (Code::InvalidInput, "input", "--input path must be absolute or '-'.") => {
+        (Code::InvalidInput, "input", "--payload-file path must be absolute or '-'.") => {
             "ake.input.input_path_must_absolute"
         }
         (Code::InvalidInput, "restore", "backup_path must be absolute.") => {
@@ -1099,7 +1099,7 @@ pub static ALL: &[Registered] = &[
     Registered {
         code: "ake.broker.broker_did_not_start_run_ake_doctor_ake_store_in",
         exit: 6,
-        meaning: "The broker did not start. Run `ake doctor`, and `ake store init` on a new machine.",
+        meaning: "The broker did not start. Run `ake broker diagnose`, and `ake store init` on a new machine.",
     },
     Registered {
         code: "ake.store.data_root_not_empty",
@@ -1159,17 +1159,17 @@ pub static ALL: &[Registered] = &[
     Registered {
         code: "ake.namespace.namespace_does_not_match_payload_namespace_id",
         exit: 2,
-        meaning: "--namespace does not match the payload namespace_id.",
+        meaning: "--namespace-id does not match the payload namespace_id.",
     },
     Registered {
         code: "ake.config.no_configuration_pass_config_set_ake_config_inst",
         exit: 2,
-        meaning: "No configuration: pass --config, set AKE_CONFIG, or install with tools/install.py.",
+        meaning: "No configuration: pass --config, set AKE_CONFIG_PATH, or install with tools/install.py.",
     },
     Registered {
         code: "ake.input.input_path_must_absolute",
         exit: 2,
-        meaning: "--input path must be absolute or '-'.",
+        meaning: "--payload-file path must be absolute or '-'.",
     },
     Registered {
         code: "ake.restore.backup_path_must_absolute",

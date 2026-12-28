@@ -12,7 +12,7 @@ fn run(args: &[&str], trace: Option<&str>, env_trace: Option<&str>) -> (i32, Str
     command
         .args(args)
         .env_remove("TRACE_ID")
-        .env_remove("AKE_CONFIG");
+        .env_remove("AKE_CONFIG_PATH");
     if let Some(trace) = trace {
         command.args(["--trace-id", trace]);
     }
@@ -122,7 +122,7 @@ fn a_hook_failure_stays_on_stderr_and_exits_zero() {
     command
         .arg("hook")
         .env_remove("TRACE_ID")
-        .env_remove("AKE_CONFIG")
+        .env_remove("AKE_CONFIG_PATH")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -1962,10 +1962,19 @@ pub fn lint(service: &Service, session: &Session, payload: &Value) -> Result<Val
 /// longer needs: a page not changed for that many days, with its whole
 /// history, unless it is a decision. Space `main`, which
 /// holds knowledge, is refused.
-pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+pub fn maintain_run(
+    service: &Service,
+    session: &Session,
+    payload: &Value,
+    expiring: bool,
+) -> Result<Value> {
     json::reject_unknown(
         payload,
-        &["namespace_id", "space", "expire_days"],
+        if expiring {
+            &["namespace_id", "space", "expire_days"]
+        } else {
+            &["namespace_id", "space"]
+        },
         "maintain",
     )?;
     let namespace_id = match payload.get("space").and_then(Value::as_str) {
@@ -1979,6 +1988,9 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
     };
     record_field_checks::id(&namespace_id, "maintain")?;
     let expire_days = match payload.get("expire_days") {
+        None | Some(Value::Null) if expiring => {
+            return Err(invalid("maintain", "expire_days is 1 to 3650."));
+        }
         None | Some(Value::Null) => None,
         Some(value) => Some(
             value
@@ -2027,9 +2039,11 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
                 None => None,
             };
             let mut jobs = Vec::new();
-            for job in txn.scan(&JOBS, &[&namespace_id])? {
-                if job.str("state")? == "queued" && job.str("kind")? == "recompile" {
-                    jobs.push((job.integer("attempts")?, job.text("job_id")?, job));
+            if !expiring {
+                for job in txn.scan(&JOBS, &[&namespace_id])? {
+                    if job.str("state")? == "queued" && job.str("kind")? == "recompile" {
+                        jobs.push((job.integer("attempts")?, job.text("job_id")?, job));
+                    }
                 }
             }
             jobs.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));

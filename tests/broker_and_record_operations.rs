@@ -92,9 +92,12 @@ impl Broker {
     fn start(config: &Path, fault: Option<&str>) -> Self {
         let pre_lock = lock_snapshot(config);
         let mut command = Command::new(bin());
-        command.arg("--config").arg(config).args(["serve", "start"]);
+        command
+            .arg("--config")
+            .arg(config)
+            .args(["broker", "start"]);
         if let Some(fault) = fault {
-            command.env("AKE_FAULT", fault);
+            command.env("AKE_TEST_INJECT_FAULT", fault);
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().expect("spawn broker");
@@ -208,7 +211,7 @@ fn invoke(config: &Path, words: &[&str], payload: Option<&Value>) -> (i32, Value
     ));
     if let Some(payload) = payload {
         fs::write(&input_path, payload.canonical()).expect("payload");
-        command.arg("--input").arg(&input_path);
+        command.arg("--payload-file").arg(&input_path);
     }
     command.env_remove("TRACE_ID");
     let output = command.output().expect("run ake");
@@ -349,7 +352,7 @@ fn doctor_counts_background_failures_without_content() {
         );
     }
     let broker = Broker::start(&config, None);
-    let (code, doctor) = invoke(&config, &["doctor"], None);
+    let (code, doctor) = invoke(&config, &["broker", "diagnose"], None);
     drop(broker);
     drop(files);
     assert_eq!(code, 0, "{doctor:?}");
@@ -845,7 +848,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     for text in ["佇列", "bounded", "snake", "camel", "c++", "name"] {
         let (code, found) = invoke(
             &worker_config,
-            &["query"],
+            &["record", "search"],
             Some(&query(&namespace_id, &epoch, "lexical", Some(text), None)),
         );
         assert_eq!(code, 0, "{text} {found:?}");
@@ -860,7 +863,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     }
     let (code, exact) = invoke(
         &worker_config,
-        &["query"],
+        &["record", "search"],
         Some(&query(
             &namespace_id,
             &epoch,
@@ -879,7 +882,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     );
     let (code, semantic) = invoke(
         &worker_config,
-        &["query"],
+        &["record", "search"],
         Some(&query(
             &namespace_id,
             &epoch,
@@ -895,7 +898,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     );
     let (code, context) = invoke(
         &worker_config,
-        &["rag", "context"],
+        &["record", "context"],
         Some(&Value::object([(
             "query",
             query(
@@ -937,7 +940,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     write_config(&outsider_config, &data, &endpoint, &outsider, false);
     let (code, leaked) = invoke(
         &outsider_config,
-        &["query"],
+        &["record", "search"],
         Some(&query(
             &namespace_id,
             &epoch,
@@ -972,7 +975,7 @@ fn broker_persists_and_retrieves_without_semantic() {
         .filter(|entry| entry.file_name().to_string_lossy().contains(".partial-"))
         .count();
     assert_eq!(beside, 0);
-    let (code, stopped) = invoke(&owner_config, &["serve", "stop"], None);
+    let (code, stopped) = invoke(&owner_config, &["broker", "stop"], None);
     assert_eq!(code, 0, "{stopped:?}");
     drop(_broker);
     let restored = scratch.path("restored");
@@ -1006,7 +1009,7 @@ fn broker_persists_and_retrieves_without_semantic() {
     let restored_worker = worker_config_for(&scratch, &restored, &restored_endpoint, &worker_token);
     let (code, stale) = invoke(
         &restored_worker,
-        &["query"],
+        &["record", "search"],
         Some(&query(&namespace_id, &epoch, "lexical", Some("佇列"), None)),
     );
     assert_ne!(code, 0, "{stale:?}");
@@ -1020,7 +1023,7 @@ fn broker_persists_and_retrieves_without_semantic() {
             .filter(|(name, _)| name != "expected_generation_epoch")
             .collect(),
     );
-    let (code, again) = invoke(&restored_worker, &["query"], Some(&unpinned));
+    let (code, again) = invoke(&restored_worker, &["record", "search"], Some(&unpinned));
     assert_eq!(code, 0, "{again:?}");
     assert_ne!(
         again.get("generation_epoch").and_then(Value::as_str),
@@ -1166,7 +1169,7 @@ fn opted_in_semantic_query_uses_the_embedding_model() {
     assert_eq!(code, 0, "{revised:?}");
     let (code, semantic) = invoke(
         &worker_config,
-        &["query"],
+        &["record", "search"],
         Some(&query(&namespace_id, &epoch, "semantic", Some(body), None)),
     );
     assert_eq!(code, 0, "{semantic:?}");
@@ -1179,7 +1182,7 @@ fn opted_in_semantic_query_uses_the_embedding_model() {
     );
     let (code, hybrid) = invoke(
         &worker_config,
-        &["query"],
+        &["record", "search"],
         Some(&query(
             &namespace_id,
             &epoch,
@@ -1236,7 +1239,7 @@ fn fault_namespace_count(boundary: &str) -> i64 {
     );
     broker.wait_for_fault(boundary);
     let restarted = Broker::start(&config, None);
-    let (code, report) = invoke(&config, &["doctor"], None);
+    let (code, report) = invoke(&config, &["broker", "diagnose"], None);
     assert_eq!(code, 0, "{report:?}");
     let count = report
         .get("namespace_count")
@@ -1454,7 +1457,7 @@ fn word_search_relevance_gate_at_20() {
     for (text, keys) in &queries {
         let (code, found) = invoke(
             &worker,
-            &["query"],
+            &["record", "search"],
             Some(&query(&namespace_id, &epoch, "lexical", Some(text), None)),
         );
         assert_eq!(code, 0, "{text} {found:?}");
@@ -1478,7 +1481,7 @@ fn word_search_relevance_gate_at_20() {
     for absent in ["裏", "里", "cafe"] {
         let (code, found) = invoke(
             &worker,
-            &["query"],
+            &["record", "search"],
             Some(&query(&namespace_id, &epoch, "lexical", Some(absent), None)),
         );
         assert_eq!(code, 0, "{absent} {found:?}");
@@ -1509,7 +1512,7 @@ fn gate_withdrawal_and_compile() {
     commit_revisions(&worker, &namespace_id, &epoch, vec![marker]);
     let (code, found) = invoke(
         &worker,
-        &["query"],
+        &["record", "search"],
         Some(&query(
             &namespace_id,
             &epoch,
@@ -1549,7 +1552,7 @@ fn gate_withdrawal_and_compile() {
     assert_eq!(code, 0, "{withdrawn:?}");
     let (code, hidden) = invoke(
         &worker,
-        &["query"],
+        &["record", "search"],
         Some(&query(
             &namespace_id,
             &epoch,
@@ -1562,7 +1565,7 @@ fn gate_withdrawal_and_compile() {
     assert!(hit_ids(&hidden).is_empty(), "{hidden:?}");
     let (code, exact) = invoke(
         &worker,
-        &["query"],
+        &["record", "search"],
         Some(&query(
             &namespace_id,
             &epoch,
@@ -1604,9 +1607,9 @@ fn gate_withdrawal_and_compile() {
             Value::Array(vec![Value::from(record_id.as_str())]),
         ),
     ]);
-    let (code, plan) = invoke(&worker, &["compile", "prepare"], Some(&prepare));
+    let (code, plan) = invoke(&worker, &["batch", "prepare"], Some(&prepare));
     assert_eq!(code, 0, "{plan:?}");
-    let (code, again) = invoke(&worker, &["compile", "prepare"], Some(&prepare));
+    let (code, again) = invoke(&worker, &["batch", "prepare"], Some(&prepare));
     assert_eq!(code, 0, "{again:?}");
     assert_eq!(again, plan);
     assert_eq!(
@@ -1644,7 +1647,7 @@ fn gate_withdrawal_and_compile() {
     ]);
     let (code, committed) = invoke(
         &worker,
-        &["compile", "commit"],
+        &["batch", "commit"],
         Some(&Value::object([
             ("plan_id", Value::from(plan_id.as_str())),
             ("batch", batch.clone()),
@@ -1661,7 +1664,7 @@ fn gate_withdrawal_and_compile() {
     }
     let (code, second) = invoke(
         &worker,
-        &["compile", "commit"],
+        &["batch", "commit"],
         Some(&Value::object([
             ("plan_id", Value::from(plan_id.as_str())),
             ("batch", replay),
@@ -1674,7 +1677,7 @@ fn gate_withdrawal_and_compile() {
     {
         slot.1 = Value::Bool(true);
     }
-    let (code, page) = invoke(&worker, &["query"], Some(&compiled_query));
+    let (code, page) = invoke(&worker, &["record", "search"], Some(&compiled_query));
     assert_eq!(code, 0, "{page:?}");
     assert_eq!(hit_ids(&page).len(), 1, "{page:?}");
     drop(broker);
@@ -1765,7 +1768,7 @@ fn gate_concurrent_revisions_commit() {
         assert!(seen.insert(key.clone()), "{key}");
         let (code, found) = invoke(
             &worker,
-            &["query"],
+            &["record", "search"],
             Some(&query(&namespace_id, &epoch, "exact", None, Some(key))),
         );
         assert_eq!(code, 0, "{key} {found:?}");
@@ -1841,7 +1844,7 @@ fn init_with_fault(config: &Path, boundary: &str) -> Option<i32> {
         .arg("--config")
         .arg(config)
         .args(["store", "init"])
-        .env("AKE_FAULT", boundary)
+        .env("AKE_TEST_INJECT_FAULT", boundary)
         .output()
         .expect("run ake")
         .status
@@ -1860,7 +1863,7 @@ fn issue_payload(key: &str, principal_id: &str, output: &Path) -> Value {
 }
 
 fn doctor_pending(config: &Path) -> i64 {
-    let (code, report) = invoke(config, &["doctor"], None);
+    let (code, report) = invoke(config, &["broker", "diagnose"], None);
     assert_eq!(code, 0, "{report:?}");
     report
         .get("pending_credential_stages")
@@ -2004,7 +2007,7 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
 
         let worker = scratch.path("worker.json");
         write_config(&worker, &data, &endpoint, &worker_token, false);
-        let (code, report) = invoke(&worker, &["doctor"], None);
+        let (code, report) = invoke(&worker, &["broker", "diagnose"], None);
         assert_eq!(code, 0, "{boundary}: {report:?}");
 
         let other = issue_payload(
@@ -2104,7 +2107,7 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     assert_eq!(code, 0, "{revoked:?}");
     let worker = scratch.path("worker.json");
     write_config(&worker, &data, &endpoint, &worker_token, false);
-    let (code, denied) = invoke(&worker, &["doctor"], None);
+    let (code, denied) = invoke(&worker, &["broker", "diagnose"], None);
     assert_eq!(
         code, 4,
         "revoking the receipt's credential must disable the published token: {denied:?}"
@@ -2177,7 +2180,7 @@ fn field<'a>(value: &'a Value, name: &str) -> &'a str {
 fn exact_hit_count(worker: &Path, namespace_id: &str, epoch: &str, key: &str) -> usize {
     let (code, found) = invoke(
         worker,
-        &["query"],
+        &["record", "search"],
         Some(&query(namespace_id, epoch, "exact", None, Some(key))),
     );
     assert_eq!(code, 0, "{found:?}");
@@ -2277,7 +2280,7 @@ fn gate_batch_needs_every_grant_for_its_contents() {
 fn maintain(worker: &Path, namespace_id: &str) -> (i64, Vec<String>) {
     let (code, receipt) = invoke(
         worker,
-        &["maintain", "run"],
+        &["jobs", "close"],
         Some(&Value::object([(
             "namespace_id",
             Value::from(namespace_id),
@@ -2384,7 +2387,7 @@ fn gate_maintain_closes_only_repaired_records() {
     let (scratch, broker, worker, namespace_id, _epoch) = provision(false);
     let (code, refused) = invoke(
         &worker,
-        &["maintain", "run"],
+        &["jobs", "close"],
         Some(&Value::object([(
             "namespace_id",
             Value::from(namespace_id.as_str()),

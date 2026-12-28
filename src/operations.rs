@@ -317,7 +317,7 @@ fn resume_initialize(config: &Config) -> Result<Value> {
 }
 
 /// Finish or discard every staged credential. Call only while no credential
-/// issue is in flight: `store init` with the broker stopped, or `serve start`
+/// issue is in flight: `store init` with the broker stopped, or `broker start`
 /// before the first connection is accepted.
 fn settle_stages(root: &Path, view: &dyn Reader) -> Result<StageReport> {
     let mut report = StageReport::default();
@@ -497,7 +497,8 @@ impl Service {
             "record_generalize" => records::record_generalize(self, &live, request_id, payload),
             "operation_get" => records::operation_get(self, &live, payload),
             "lint" => records::lint(self, &live, payload),
-            "maintain_run" => records::maintain_run(self, &live, payload),
+            "jobs_close" => records::maintain_run(self, &live, payload, false),
+            "space_expire" => records::maintain_run(self, &live, payload, true),
             "bundle_export" => records::bundle_export(self, &live, payload),
             "bundle_import" => records::bundle_import(self, &live, request_id, payload),
             "backup_create" => records::backup_create(self, &live, payload),
