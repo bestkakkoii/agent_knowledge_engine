@@ -2,11 +2,11 @@
 //! current-thread runtime. A blocked session never delays another one.
 
 use crate::config::Config;
-use crate::crypto;
 use crate::error::{self, Code, Error, Result, conflict, invalid, unavailable};
 use crate::json::{self, Value};
 use crate::operations::{self, Service};
 use crate::platform::{self, pipe};
+use crate::trace_id;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -106,7 +106,7 @@ fn authenticated_broker(config: &Config) -> Result<bool> {
             .with_io("connect", &error));
         }
     };
-    let trace = crypto::current_or_new();
+    let trace = trace_id::current_or_new();
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
@@ -226,7 +226,7 @@ pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallRes
             .with_io("connect", &error)
         }
     })?;
-    let trace = crypto::current_or_new();
+    let trace = trace_id::current_or_new();
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
@@ -284,12 +284,12 @@ pub fn serve(config: &Config) -> Result<i32> {
         })?;
     let service = runtime.block_on(operations::open_service(config))?;
     let lock = acquire_lock(&config.data_root)?;
-    let trace = crypto::current_or_new();
+    let trace = trace_id::current_or_new();
     // No connection is accepted yet, so no credential issue is in flight.
-    let recovery_trace = crypto::trace_id();
-    crypto::set_trace(recovery_trace.clone());
+    let recovery_trace = trace_id::trace_id();
+    trace_id::set_trace(recovery_trace.clone());
     let recovered = runtime.block_on(service.recover_credentials());
-    crypto::set_trace(trace.clone());
+    trace_id::set_trace(trace.clone());
     match recovered {
         Ok(report) => {
             for (_, error) in report.unresolved {
@@ -319,7 +319,7 @@ pub fn serve(config: &Config) -> Result<i32> {
         let endpoint = config.endpoint.clone();
         crate::store::on_lost(Box::new(move |lost_trace, error| {
             if !stop.swap(true, Ordering::SeqCst) {
-                error::write_failure(error, lost_trace, false);
+                crate::response_envelope::write_failure(error, lost_trace, false);
                 let endpoint = endpoint.clone();
                 std::thread::spawn(move || {
                     let _ = pipe::connect(&endpoint);
@@ -331,7 +331,7 @@ pub fn serve(config: &Config) -> Result<i32> {
     {
         let service = service.clone();
         std::thread::spawn(move || {
-            let trace = crypto::current_or_new();
+            let trace = trace_id::current_or_new();
             if let Err(error) = operations::embed_missing(
                 &service.store,
                 service.model.clone(),
@@ -468,7 +468,7 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
             return;
         }
     };
-    let ack = error::success_envelope(
+    let ack = crate::response_envelope::success_envelope(
         &trace,
         &Value::object([
             ("authenticated", Value::Bool(true)),
@@ -493,7 +493,7 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
         };
         let trace = frame_trace(&frame);
         let response = match dispatch_frame(service, &session, &frame, &trace).await {
-            Ok(value) => error::success_envelope(&trace, &value),
+            Ok(value) => crate::response_envelope::success_envelope(&trace, &value),
             Err(error) => error.envelope(&trace),
         };
         if write_json(&mut *pipe, &response).is_err() {
@@ -505,19 +505,19 @@ async fn session_loop(service: &Service, pipe: &mut pipe::ServerPipe) {
 /// A broker frame with no usable trace id gets a new one, and that replacement is logged.
 fn frame_trace(frame: &Value) -> String {
     let trace = match frame.get("trace_id").and_then(Value::as_str) {
-        Some(id) if crypto::valid_trace(id) => id.to_string(),
+        Some(id) if trace_id::valid_trace(id) => id.to_string(),
         other => {
             let id = fresh_trace();
-            error::log_replaced(&id, other.unwrap_or(""));
+            crate::response_envelope::log_replaced(&id, other.unwrap_or(""));
             id
         }
     };
-    crypto::set_trace(trace.clone());
+    trace_id::set_trace(trace.clone());
     trace
 }
 
 fn fresh_trace() -> String {
-    crypto::trace_id()
+    trace_id::trace_id()
 }
 
 async fn authenticate_frame(service: &Service, frame: &Value) -> Result<operations::Session> {
@@ -591,8 +591,10 @@ fn write_json(writer: &mut impl Write, value: &Value) -> Result<()> {
 }
 
 fn emit(value: &Value) {
-    let trace = crypto::current_or_new();
-    error::write_stdout(&error::success_envelope(&trace, value));
+    let trace = trace_id::current_or_new();
+    crate::response_envelope::write_stdout(&crate::response_envelope::success_envelope(
+        &trace, value,
+    ));
 }
 
 #[cfg(test)]

@@ -20,8 +20,8 @@
 //! Directory entries are not synced separately. Process kill and restart are
 //! covered. Power loss is not claimed.
 
-use crate::crypto;
 use crate::error::{self, Result, conflict, invalid, unavailable};
+use crate::hashes_and_random_ids;
 use crate::platform;
 use crate::record_field_checks;
 use std::io::{self, Write};
@@ -85,7 +85,7 @@ pub fn write_stage(
     if destination_text.contains(['\n', '\r']) {
         return Err(invalid("credential", "output_file must be a single line."));
     }
-    let token_hash = crypto::token_hash(token)?;
+    let token_hash = hashes_and_random_ids::token_hash(token)?;
     let partial = partial_path(destination)?;
     let _files = lock_stage_files();
     platform::reject_reparse(destination)?;
@@ -240,7 +240,7 @@ fn parse_stage(text: &str) -> Result<StagedCredential> {
             "Staged output_file must be absolute.",
         ));
     }
-    if crypto::token_hash(&token)? != token_hash {
+    if hashes_and_random_ids::token_hash(&token)? != token_hash {
         return Err(error::corrupt(
             "credential",
             "Credential stage digest does not match.",
@@ -285,7 +285,7 @@ fn token_digest(path: &Path) -> Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(None),
         Err(error) => return Err(unavailable("credential", error.to_string())),
     };
-    Ok(crypto::token_hash(text.trim()).ok())
+    Ok(hashes_and_random_ids::token_hash(text.trim()).ok())
 }
 
 #[cfg(test)]
@@ -293,16 +293,18 @@ mod tests {
     use super::{
         discard_stage, list_ids, partial_path, publish_stage, read_stage, stage_dir, write_stage,
     };
-    use crate::crypto;
     use crate::error::Code;
+    use crate::hashes_and_random_ids;
     use std::path::PathBuf;
 
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new() -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("ake-stage-{}", crypto::random_id().expect("id")));
+            let root = std::env::temp_dir().join(format!(
+                "ake-stage-{}",
+                hashes_and_random_ids::random_id().expect("id")
+            ));
             std::fs::create_dir_all(root.join("data")).expect("scratch");
             Self(root)
         }
@@ -323,8 +325,8 @@ mod tests {
     }
 
     fn staged(scratch: &Scratch, name: &str) -> (String, String, PathBuf) {
-        let id = crypto::random_id().expect("id");
-        let token = crypto::random_token().expect("token");
+        let id = hashes_and_random_ids::random_id().expect("id");
+        let token = hashes_and_random_ids::random_token().expect("token");
         let destination = scratch.out(name);
         write_stage(&scratch.data(), &id, &destination, &token).expect("stage");
         (id, token, destination)
@@ -359,8 +361,8 @@ mod tests {
     fn second_stage_for_the_same_destination_conflicts() {
         let scratch = Scratch::new();
         let (first, _, destination) = staged(&scratch, "shared.token");
-        let other = crypto::random_id().expect("id");
-        let token = crypto::random_token().expect("token");
+        let other = hashes_and_random_ids::random_id().expect("id");
+        let token = hashes_and_random_ids::random_token().expect("token");
         let error = write_stage(&scratch.data(), &other, &destination, &token)
             .expect_err("reserved destination");
         assert_eq!(error.code, Code::Conflict);
@@ -385,7 +387,7 @@ mod tests {
 
         let (id, _, destination) = staged(&scratch, "foreign.token");
         let partial = partial_path(&destination).expect("partial");
-        let foreign = crypto::random_token().expect("token");
+        let foreign = hashes_and_random_ids::random_token().expect("token");
         std::fs::write(&partial, format!("{foreign}\n")).expect("replace partial");
         discard_stage(&scratch.data(), &id).expect("discard");
         assert_eq!(
@@ -407,7 +409,7 @@ mod tests {
 
         // Crash after rename but before the stage was removed.
         let stage_file = stage_dir(&scratch.data()).join(&id);
-        let digest = crypto::token_hash(&token).expect("digest");
+        let digest = hashes_and_random_ids::token_hash(&token).expect("digest");
         std::fs::write(
             &stage_file,
             format!(
@@ -428,7 +430,7 @@ mod tests {
     fn publish_keeps_a_different_destination_and_the_stage() {
         let scratch = Scratch::new();
         let (id, _, destination) = staged(&scratch, "taken.token");
-        let foreign = crypto::random_token().expect("token");
+        let foreign = hashes_and_random_ids::random_token().expect("token");
         std::fs::write(&destination, format!("{foreign}\n")).expect("occupy destination");
         let error = publish_stage(&scratch.data(), &id).expect_err("occupied destination");
         assert_eq!(error.code, Code::Conflict);
@@ -444,9 +446,9 @@ mod tests {
         let scratch = Scratch::new();
         let (id, _, destination) = staged(&scratch, "tampered.token");
         let stage_file = stage_dir(&scratch.data()).join(&id);
-        let other = crypto::random_token().expect("token");
-        let digest = crypto::token_hash(&other).expect("digest");
-        let forged = crypto::random_token().expect("token");
+        let other = hashes_and_random_ids::random_token().expect("token");
+        let digest = hashes_and_random_ids::token_hash(&other).expect("digest");
+        let forged = hashes_and_random_ids::random_token().expect("token");
         std::fs::write(
             &stage_file,
             format!(

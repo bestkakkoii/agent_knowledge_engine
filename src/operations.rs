@@ -7,8 +7,8 @@ pub use records::{embed_missing, restore_backup};
 
 use crate::config::Config;
 use crate::credential_stage;
-use crate::crypto::{self, random_id};
 use crate::error::{Result, conflict, denied, invalid, missing, unavailable};
+use crate::hashes_and_random_ids::{self, random_id};
 use crate::json::{self, Value};
 use crate::platform;
 use crate::record_field_checks;
@@ -170,9 +170,9 @@ pub async fn initialize(config: &Config) -> Result<Value> {
     let instance_id = random_id()?;
     let principal_id = random_id()?;
     let credential_id = random_id()?;
-    let token = crypto::random_token()?;
-    let token_hash = crypto::token_hash(&token)?;
-    let secret = crypto::random_token()?;
+    let token = hashes_and_random_ids::random_token()?;
+    let token_hash = hashes_and_random_ids::token_hash(&token)?;
+    let secret = hashes_and_random_ids::random_token()?;
     let created = time_utc::now();
     let expires = time_utc::plus_days(&created, 365)?;
     let receipt_instance = instance_id.clone();
@@ -367,7 +367,7 @@ pub fn read_token(path: &Path) -> Result<String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| invalid("credential", error.to_string()))?;
     let token = text.trim();
-    crypto::token_hash(token)?;
+    hashes_and_random_ids::token_hash(token)?;
     Ok(token.to_string())
 }
 
@@ -458,7 +458,7 @@ impl Service {
     }
 
     pub async fn authenticate(&self, token: &str) -> Result<Session> {
-        let hash = crypto::token_hash(token)?;
+        let hash = hashes_and_random_ids::token_hash(token)?;
         let view = self.store.snapshot();
         let row = view
             .find(&CREDENTIALS, "token_hash", &[&hash])?

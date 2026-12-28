@@ -1,9 +1,11 @@
 //! Structural checks for contract objects accepted by the runtime.
 //! The offline JSON Schema remains the cross-language definition.
 
-use crate::crypto::{self, evidence_bytes};
+use crate::base64::evidence_bytes;
 use crate::error::{Result, invalid};
+use crate::hashes_and_random_ids;
 use crate::json::{self, Value};
+use crate::secret_detection;
 use crate::time_utc;
 
 pub fn id(value: &str, stage: &'static str) -> Result<()> {
@@ -111,7 +113,8 @@ pub fn parse_evidence(value: &Value, namespace_id: &str) -> Result<EvidenceDoc> 
     if raw.len() > 4 * 1024 * 1024 {
         return Err(invalid("evidence", "Decoded evidence exceeds 4 MiB."));
     }
-    if crypto::looks_like_secret(&body) || crypto::looks_like_secret(&String::from_utf8_lossy(&raw))
+    if secret_detection::looks_like_secret(&body)
+        || secret_detection::looks_like_secret(&String::from_utf8_lossy(&raw))
     {
         return Err(invalid(
             "capture",
@@ -120,7 +123,7 @@ pub fn parse_evidence(value: &Value, namespace_id: &str) -> Result<EvidenceDoc> 
     }
     let body_sha256 = json::string_field(value, "body_sha256", "evidence")?.to_string();
     sha256_hex(&body_sha256, "evidence")?;
-    if body_sha256 != crypto::hex_encode(&crypto::sha256(&raw)) {
+    if body_sha256 != hashes_and_random_ids::hex_encode(&hashes_and_random_ids::sha256(&raw)) {
         return Err(invalid(
             "evidence",
             "Evidence digest does not match the body.",

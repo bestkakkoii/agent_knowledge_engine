@@ -9,11 +9,12 @@
 //! syncs once, and then answers all of them. Writers never conflict and
 //! never retry. Readers use snapshots and never wait for the writer.
 
-use crate::crypto;
 use crate::error::{self, Result, corrupt, unavailable};
+use crate::hashes_and_random_ids;
 use crate::json::{self, Value};
 use crate::text_tokens;
 use crate::time_utc;
+use crate::trace_id;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -537,7 +538,7 @@ fn storage(error: fjall::Error) -> error::Error {
         if !STORE_LOST.swap(true, Ordering::SeqCst)
             && let Some(notify) = ON_LOST.get()
         {
-            notify(&crypto::current_or_new(), &failure);
+            notify(&trace_id::current_or_new(), &failure);
         }
         return failure;
     }
@@ -1040,7 +1041,7 @@ impl WriteTxn<'_> {
         self.put(&Row::new(
             &AUDIT,
             vec![
-                Value::from(crypto::random_id()?),
+                Value::from(hashes_and_random_ids::random_id()?),
                 namespace_id.map_or(Value::Null, Value::from),
                 Value::from(time_utc::now()),
                 Value::from(actor),
@@ -1360,7 +1361,7 @@ impl Store {
         let request = Request {
             job: Box::new(move |txn| job(txn).map(|value| Box::new(value) as Box<dyn Any + Send>)),
             deadline,
-            trace_id: crypto::current_or_new(),
+            trace_id: trace_id::current_or_new(),
             reply,
         };
         self.inner
@@ -1417,7 +1418,7 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
         let mut commit_trace = None;
         let mut answers = Vec::with_capacity(requests.len());
         for request in requests {
-            crypto::set_trace(request.trace_id);
+            trace_id::set_trace(request.trace_id);
             let outcome = if Instant::now() >= request.deadline {
                 Err(error::Error::new(
                     error::Code::BudgetExceeded,
@@ -1444,7 +1445,7 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
                 let local = txn.local;
                 if outcome.is_ok() {
                     if !local.is_empty() && commit_trace.is_none() {
-                        commit_trace = Some(crypto::current_trace());
+                        commit_trace = Some(trace_id::current_trace());
                     }
                     group.extend(local);
                 }
@@ -1455,7 +1456,7 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
         let committed = if group.is_empty() {
             Ok(())
         } else {
-            crypto::set_trace(commit_trace.expect("nonempty group has a contributing request"));
+            trace_id::set_trace(commit_trace.expect("nonempty group has a contributing request"));
             fault("before_commit");
             let mut batch = db.batch().durability(Some(PersistMode::SyncAll));
             for ((space, key), value) in group {
@@ -1523,7 +1524,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "ake-store-{name}-{}-{}",
             std::process::id(),
-            crypto::random_id().expect("id")
+            hashes_and_random_ids::random_id().expect("id")
         ));
         std::fs::create_dir_all(&dir).expect("scratch");
         let path = dir.join("store");

@@ -4,12 +4,12 @@
 
 use crate::broker::{self, CallResult};
 use crate::config::Config;
-use crate::crypto;
-use crate::error::{self, Result, invalid};
+use crate::error::{Result, invalid};
 use crate::json::{self, Value};
 use crate::operations;
 use crate::platform;
 use crate::record_field_checks;
+use crate::trace_id;
 use crate::{BUILD_COMMIT, CONTRACT_VERSION, SEMANTIC_MODEL};
 use std::io::Read;
 use std::path::Path;
@@ -65,12 +65,12 @@ pub fn run() -> Result<i32> {
         Ok(code) => Ok(code),
         Err(error) => {
             // Agent commands render their own failures. This is an engine command.
-            let trace = crypto::current_trace();
+            let trace = trace_id::current_trace();
             if matches!(args.as_slice(), [.., serve, start] if serve == "serve" && start == "start")
             {
                 crate::page_commands::report_startup_failure(&error, &trace);
             }
-            error::write_failure(&error, &trace, true);
+            crate::response_envelope::write_failure(&error, &trace, true);
             Ok(error.code.exit_code())
         }
     }
@@ -152,8 +152,8 @@ fn execute(args: &[String]) -> Result<i32> {
                     Ok(0)
                 }
                 CallResult::Rejected(envelope) => {
-                    error::write_stdout(&envelope);
-                    Ok(error::exit_of_envelope(&envelope))
+                    crate::response_envelope::write_stdout(&envelope);
+                    Ok(crate::response_envelope::exit_of_envelope(&envelope))
                 }
             }
         }
@@ -242,7 +242,7 @@ async fn local_owner(config: &Config, operation: &str, payload: &Value) -> Resul
     let service = operations::open_service(config).await?;
     let token = operations::read_token(&config.credential_file)?;
     let session = service.authenticate(&token).await?;
-    let request_id = crypto::current_or_new();
+    let request_id = trace_id::current_or_new();
     service
         .dispatch(&session, operation, &request_id, payload)
         .await
@@ -365,16 +365,19 @@ fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String> 
 }
 
 fn emit(value: &Value) {
-    error::write_stdout(&error::success_envelope(&crypto::current_trace(), value));
+    crate::response_envelope::write_stdout(&crate::response_envelope::success_envelope(
+        &trace_id::current_trace(),
+        value,
+    ));
 }
 
 fn adopt_args(args: &[String]) {
     let from_env = std::env::var("TRACE_ID").ok();
-    match crypto::adopt_trace(explicit_trace(args), from_env.as_deref()) {
-        crypto::TraceChoice::Ready(id) => crypto::set_trace(id),
-        crypto::TraceChoice::Replaced { id, provided } => {
-            crypto::set_trace(id.clone());
-            error::log_replaced(&id, &provided);
+    match trace_id::adopt_trace(explicit_trace(args), from_env.as_deref()) {
+        trace_id::TraceChoice::Ready(id) => trace_id::set_trace(id),
+        trace_id::TraceChoice::Replaced { id, provided } => {
+            trace_id::set_trace(id.clone());
+            crate::response_envelope::log_replaced(&id, &provided);
         }
     }
 }

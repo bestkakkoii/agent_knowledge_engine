@@ -4,8 +4,8 @@
 
 use super::records::{aliases_of, namespace_row, write_batch};
 use super::{ACTIONS, Service, Session, authorize};
-use crate::crypto::{self, random_id};
 use crate::error::{Result, invalid, missing};
+use crate::hashes_and_random_ids::{self, random_id};
 use crate::json::{self, Value};
 use crate::record_field_checks;
 use crate::section;
@@ -587,7 +587,9 @@ pub fn remember(
                     _ => (random_id()?, 1, Value::Null),
                 };
                 let now = time_utc::now();
-                let digest = crypto::hex_encode(&crypto::sha256(body.as_bytes()));
+                let digest = hashes_and_random_ids::hex_encode(&hashes_and_random_ids::sha256(
+                    body.as_bytes(),
+                ));
                 let evidence_id = random_id()?;
                 let (source_kind, source_uri) = match &source {
                     Some(uri) if uri.starts_with("http://") || uri.starts_with("https://") => {

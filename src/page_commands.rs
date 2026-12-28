@@ -4,11 +4,12 @@
 
 use crate::broker::{self, CallResult, broker_io};
 use crate::config::Config;
-use crate::crypto;
 use crate::error::{self, Code, Error, Result, invalid};
+use crate::hashes_and_random_ids;
 use crate::json::Value;
 use crate::record_and_admin_commands;
 use crate::time_utc;
+use crate::trace_id;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
@@ -188,7 +189,7 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
         Ok(Some(arguments)) => arguments,
         Ok(None) => return Ok(None),
         Err(error) => {
-            error::write_failure(&error, &crypto::current_trace(), json);
+            crate::response_envelope::write_failure(&error, &trace_id::current_trace(), json);
             return Ok(Some(error.code.exit_code()));
         }
     };
@@ -218,7 +219,11 @@ pub fn try_run(args: &[String]) -> Result<Option<i32>> {
                     arguments.command,
                 ));
             }
-            error::write_failure(&error, &crypto::current_trace(), arguments.json());
+            crate::response_envelope::write_failure(
+                &error,
+                &trace_id::current_trace(),
+                arguments.json(),
+            );
             Ok(Some(error.code.exit_code()))
         }
     }
@@ -294,7 +299,10 @@ fn run_agent(arguments: &Arguments) -> Result<i32> {
         &payload,
     )? {
         CallResult::Done(value) if arguments.json() => {
-            error::write_stdout(&error::success_envelope(&crypto::current_trace(), &value));
+            crate::response_envelope::write_stdout(&crate::response_envelope::success_envelope(
+                &trace_id::current_trace(),
+                &value,
+            ));
             Ok(0)
         }
         CallResult::Done(value) => {
@@ -306,8 +314,8 @@ fn run_agent(arguments: &Arguments) -> Result<i32> {
             Ok(0)
         }
         CallResult::Rejected(envelope) => {
-            error::present(&envelope, arguments.json());
-            Ok(error::exit_of_envelope(&envelope))
+            crate::response_envelope::present(&envelope, arguments.json());
+            Ok(crate::response_envelope::exit_of_envelope(&envelope))
         }
     }
 }
@@ -579,9 +587,9 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
 
 /// Start the broker as its own process and wait until it accepts.
 fn start_broker(config: &Config, config_path: &str) -> Result<()> {
-    let trace = crypto::current_or_new();
+    let trace = trace_id::current_or_new();
     remove_old_startup_reports(&std::env::temp_dir());
-    let id = crypto::random_id()?;
+    let id = hashes_and_random_ids::random_id()?;
     let path = startup_report_path(&id);
     let report = crate::platform::create_exclusive(&path)
         .map_err(|error| broker_io("create_startup_report", &error))?;
@@ -676,7 +684,7 @@ fn remove_old_startup_reports(directory: &std::path::Path) {
             .to_str()
             .and_then(|name| name.strip_prefix("ake-startup-"))
             .and_then(|name| name.strip_suffix(".json"))
-            .is_some_and(crypto::valid_trace)
+            .is_some_and(trace_id::valid_trace)
             && entry.file_type().is_ok_and(|kind| kind.is_file())
             && entry
                 .metadata()
@@ -699,14 +707,14 @@ impl Drop for StartupReport {
 
 pub(crate) fn report_startup_failure(error: &Error, trace: &str) {
     if let Ok(id) = std::env::var("AKE_BROKER_STARTUP_REPORT")
-        && crypto::valid_trace(&id)
+        && trace_id::valid_trace(&id)
         && let Ok(mut file) = std::fs::OpenOptions::new()
             .append(true)
             .open(startup_report_path(&id))
         && let Err(io) = file.write_all(error.envelope(trace).canonical().as_bytes())
     {
         let error = broker_io("write_startup_report", &io);
-        error::write_failure(&error, trace, false);
+        crate::response_envelope::write_failure(&error, trace, false);
     }
 }
 

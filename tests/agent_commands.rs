@@ -1,6 +1,6 @@
 //! The agent commands end to end: the CLI starts the broker by itself.
 
-use ake::crypto;
+use ake::hashes_and_random_ids;
 use ake::json::{self, Value};
 use std::fs;
 
@@ -36,7 +36,7 @@ impl Machine {
     /// A machine whose embedding model knows the given subjects; see
     /// `ake::text_embedding_model::write_fixture`. No subjects, no model.
     fn with_model(subjects: &[&[&str]]) -> Self {
-        let id = crypto::random_id().expect("id");
+        let id = hashes_and_random_ids::random_id().expect("id");
         let root = std::env::temp_dir().join(format!("ake-agent-{id}"));
         fs::create_dir_all(&root).expect("scratch");
         let config = root.join("config.json");
@@ -840,7 +840,11 @@ fn resume_and_handoff_keep_the_brokers_refusal() {
     ]);
     let mut config = json::parse(&fs::read(&machine.config).expect("config")).expect("config JSON");
     let unavailable = machine.root.join("unissued.token");
-    fs::write(&unavailable, crypto::random_token().expect("fixture token")).expect("token file");
+    fs::write(
+        &unavailable,
+        hashes_and_random_ids::random_token().expect("fixture token"),
+    )
+    .expect("token file");
     set(&mut config, "credential_file", path_value(&unavailable));
     let config_path = machine.root.join("unissued.json");
     fs::write(&config_path, config.canonical()).expect("unissued config");
@@ -1628,7 +1632,7 @@ impl Machine {
 
     /// A second machine holding the store of `backup`, with the same owner.
     fn restored(&self, backup: &Path) -> Machine {
-        let id = crypto::random_id().expect("id");
+        let id = hashes_and_random_ids::random_id().expect("id");
         let root = std::env::temp_dir().join(format!("ake-agent-{id}"));
         fs::create_dir_all(&root).expect("scratch");
         let config = root.join("config.json");
@@ -1898,7 +1902,7 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
             &Value::object([
                 (
                     "idempotency_key",
-                    Value::from(crypto::random_id().expect("id").as_str()),
+                    Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
                 ),
                 (
                     "policy",
@@ -1922,7 +1926,7 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
                 ("expected_generation_epoch", field("generation_epoch")),
                 (
                     "idempotency_key",
-                    Value::from(crypto::random_id().expect("id").as_str()),
+                    Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
                 ),
             ]),
         );

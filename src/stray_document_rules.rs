@@ -2,7 +2,7 @@
 //! shell command writes, and how a place of work is named. Nothing here
 //! reads the store, so a hook can ask on every file an agent creates.
 
-use crate::crypto;
+use crate::hashes_and_random_ids;
 use std::path::{Component, Path, PathBuf};
 
 /// Extensions of files written to be read.
@@ -399,7 +399,8 @@ pub fn within(path: &Path, directory: &Path) -> bool {
 /// A short name for a path that is the same for every process: sixteen
 /// hexadecimal digits.
 pub fn path_id(path: &Path) -> String {
-    crypto::hex_encode(&crypto::sha256(normal(path).as_bytes()))[..16].to_string()
+    hashes_and_random_ids::hex_encode(&hashes_and_random_ids::sha256(normal(path).as_bytes()))[..16]
+        .to_string()
 }
 
 /// The page key prefix of a place: its last two directory names, readable,

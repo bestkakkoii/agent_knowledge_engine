@@ -1,8 +1,9 @@
 //! Windows named-pipe round trip for the authenticated broker.
 //! Unix sockets are not executed by this file.
 
-use ake::crypto::{self, hex_encode, sha256};
+use ake::hashes_and_random_ids::{self, hex_encode, sha256};
 use ake::json::{self, Value};
+use ake::trace_id;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -22,8 +23,10 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(format!("ake-rt-{}", crypto::random_id().expect("id")));
+        let root = std::env::temp_dir().join(format!(
+            "ake-rt-{}",
+            hashes_and_random_ids::random_id().expect("id")
+        ));
         fs::create_dir_all(&root).expect("scratch");
         Self { root }
     }
@@ -175,7 +178,10 @@ fn invoke(config: &Path, words: &[&str], payload: Option<&Value>) -> (i32, Value
     let mut command = Command::new(bin());
     command.arg("--config").arg(config);
     command.args(words);
-    let input_path = config.with_extension(format!("in-{}.json", crypto::random_id().expect("id")));
+    let input_path = config.with_extension(format!(
+        "in-{}.json",
+        hashes_and_random_ids::random_id().expect("id")
+    ));
     if let Some(payload) = payload {
         fs::write(&input_path, payload.canonical()).expect("payload");
         command.arg("--input").arg(&input_path);
@@ -211,7 +217,7 @@ fn cli_replaces_zero_trace_id_and_names_failure_version() {
         .and_then(Value::as_str)
         .expect("trace");
     assert_ne!(trace, zero);
-    assert!(crypto::valid_trace(trace));
+    assert!(trace_id::valid_trace(trace));
     assert_eq!(
         failure.get("version").and_then(Value::as_str),
         Some(env!("CARGO_PKG_VERSION"))
@@ -227,7 +233,7 @@ fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
     let token = scratch.path("owner.token");
     let endpoint = format!(
         r"\\.\pipe\ake-start-failure-{}",
-        crypto::random_id().unwrap()
+        hashes_and_random_ids::random_id().unwrap()
     );
     write_config(&config, &data, &endpoint, &token, false);
     assert_eq!(invoke(&config, &["store", "init"], None).0, 0);
@@ -235,8 +241,14 @@ fn failed_autostart_counts_child_exits_and_keeps_last_cause() {
 
     let temp = scratch.path("temp");
     fs::create_dir(&temp).expect("temp directory");
-    let stale = temp.join(format!("ake-startup-{}.json", crypto::random_id().unwrap()));
-    let fresh = temp.join(format!("ake-startup-{}.json", crypto::random_id().unwrap()));
+    let stale = temp.join(format!(
+        "ake-startup-{}.json",
+        hashes_and_random_ids::random_id().unwrap()
+    ));
+    let fresh = temp.join(format!(
+        "ake-startup-{}.json",
+        hashes_and_random_ids::random_id().unwrap()
+    ));
     let unrelated = temp.join("unrelated.json");
     fs::File::create(&fresh).expect("fresh report");
     let past = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
@@ -291,7 +303,10 @@ fn doctor_counts_background_failures_without_content() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let config = scratch.path("config.json");
-    let endpoint = format!(r"\\.\pipe\ake-doctor-{}", crypto::random_id().unwrap());
+    let endpoint = format!(
+        r"\\.\pipe\ake-doctor-{}",
+        hashes_and_random_ids::random_id().unwrap()
+    );
     write_config(
         &config,
         &data,
@@ -305,7 +320,7 @@ fn doctor_counts_background_failures_without_content() {
     let mut files = Vec::new();
     let marker = "private text fixture never shown by doctor";
     for _ in 0..2 {
-        let file = stages.join(crypto::random_id().unwrap());
+        let file = stages.join(hashes_and_random_ids::random_id().unwrap());
         fs::write(&file, marker).expect("orphan stage");
         files.push(
             fs::OpenOptions::new()
@@ -340,7 +355,7 @@ fn doctor_counts_background_failures_without_content() {
             .get("trace_id")
             .and_then(Value::as_str)
             .expect("occurrence trace");
-        assert!(crypto::valid_trace(trace));
+        assert!(trace_id::valid_trace(trace));
     }
     assert!(!report.canonical().contains(marker));
 }
@@ -361,7 +376,7 @@ fn evidence(namespace_id: &str, body: &str) -> Value {
         ("namespace_id", Value::from(namespace_id)),
         (
             "evidence_id",
-            Value::from(crypto::random_id().expect("id").as_str()),
+            Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
         ),
         ("classification", Value::from("restricted")),
         ("body", Value::from(body)),
@@ -398,11 +413,11 @@ fn revision(
         ("namespace_id", Value::from(namespace_id)),
         (
             "record_id",
-            Value::from(crypto::random_id().expect("id").as_str()),
+            Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
         ),
         (
             "revision_id",
-            Value::from(crypto::random_id().expect("id").as_str()),
+            Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
         ),
         ("revision_number", Value::from(1)),
         ("parent_revision_id", Value::Null),
@@ -458,7 +473,7 @@ fn revision(
                     ("compiler_version", Value::from("0")),
                     (
                         "job_id",
-                        Value::from(crypto::random_id().expect("id").as_str()),
+                        Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
                     ),
                     ("rules_sha256", Value::from(rules)),
                     ("input_revisions", Value::Array(vec![])),
@@ -476,7 +491,7 @@ fn namespace_create(config: &Path) -> Value {
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             (
                 "policy",
@@ -511,7 +526,7 @@ fn grant_worker(
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             ("principal_id", Value::from(principal_id)),
             ("namespace_id", Value::from(namespace_id)),
@@ -530,7 +545,7 @@ fn grant_worker(
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             ("expected_policy_revision", Value::from(1)),
             ("expected_generation_epoch", Value::from(epoch)),
@@ -594,7 +609,10 @@ fn broker_times_out_incomplete_pipe_frames() {
     let scratch = Scratch::new();
     let owner_config = scratch.path("owner.json");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(r"\\.\pipe\ake-frame-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-frame-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     write_config(
         &owner_config,
         &scratch.path("data"),
@@ -606,7 +624,7 @@ fn broker_times_out_incomplete_pipe_frames() {
     let _broker = Broker::start(&owner_config, None);
     let silent = pipe::connect(&endpoint).expect("silent client");
     let token = fs::read_to_string(owner_token).expect("token");
-    let trace = crypto::trace_id();
+    let trace = trace_id::trace_id();
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
@@ -655,7 +673,7 @@ fn broker_times_out_incomplete_pipe_frames() {
             envelope
                 .get("trace_id")
                 .and_then(Value::as_str)
-                .is_some_and(crypto::valid_trace)
+                .is_some_and(trace_id::valid_trace)
         );
         assert!(closed, "timed-out connection remained open");
     }
@@ -679,7 +697,10 @@ fn broker_persists_and_retrieves_without_semantic() {
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(r"\\.\pipe\ake-rt-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-rt-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let owner_config = scratch.path("owner.json");
     let worker_config = scratch.path("worker.json");
     write_config(&owner_config, &data, &endpoint, &owner_token, false);
@@ -692,7 +713,7 @@ fn broker_persists_and_retrieves_without_semantic() {
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             (
                 "expected_generation_epoch",
@@ -720,7 +741,7 @@ fn broker_persists_and_retrieves_without_semantic() {
         .and_then(Value::as_str)
         .expect("epoch")
         .to_string();
-    let principal = crypto::random_id().expect("principal");
+    let principal = hashes_and_random_ids::random_id().expect("principal");
     let actions = Value::Array(
         ["read", "write_evidence", "revise", "compile", "revoke"]
             .into_iter()
@@ -748,7 +769,7 @@ fn broker_persists_and_retrieves_without_semantic() {
         .and_then(Value::as_str)
         .expect("digest")
         .to_string();
-    let key = crypto::random_id().expect("idempotency");
+    let key = hashes_and_random_ids::random_id().expect("idempotency");
     let put = Value::object([
         ("idempotency_key", Value::from(key.as_str())),
         ("expected_generation_epoch", Value::from(epoch.as_str())),
@@ -798,7 +819,7 @@ fn broker_persists_and_retrieves_without_semantic() {
                 ("namespace_id", Value::from(namespace_id.as_str())),
                 (
                     "idempotency_key",
-                    Value::from(crypto::random_id().expect("id").as_str()),
+                    Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
                 ),
                 ("expected_generation_epoch", Value::from(epoch.as_str())),
                 ("policy_revision", Value::from(2)),
@@ -899,7 +920,7 @@ fn broker_persists_and_retrieves_without_semantic() {
             .get("generation_epoch")
             .and_then(Value::as_str)
             .expect("epoch"),
-        &crypto::random_id().expect("principal"),
+        &hashes_and_random_ids::random_id().expect("principal"),
         Value::Array(vec![Value::from("read")]),
         &outsider,
     );
@@ -947,7 +968,10 @@ fn broker_persists_and_retrieves_without_semantic() {
     drop(_broker);
     let restored = scratch.path("restored");
     let restored_config = scratch.path("restored.json");
-    let restored_pipe = format!(r"\\.\pipe\ake-rt-{}", crypto::random_id().expect("id"));
+    let restored_pipe = format!(
+        r"\\.\pipe\ake-rt-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     write_config(
         &restored_config,
         &restored,
@@ -1049,7 +1073,10 @@ fn opted_in_semantic_query_uses_the_embedding_model() {
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(r"\\.\pipe\ake-sem-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-sem-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let owner_config = scratch.path("owner.json");
     write_config(&owner_config, &data, &endpoint, &owner_token, true);
     let (code, init) = invoke(&owner_config, &["store", "init"], None);
@@ -1070,7 +1097,7 @@ fn opted_in_semantic_query_uses_the_embedding_model() {
         &owner_config,
         &namespace_id,
         &epoch,
-        &crypto::random_id().expect("principal"),
+        &hashes_and_random_ids::random_id().expect("principal"),
         Value::Array(
             ["read", "write_evidence", "revise"]
                 .into_iter()
@@ -1099,7 +1126,7 @@ fn opted_in_semantic_query_uses_the_embedding_model() {
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             ("expected_generation_epoch", Value::from(epoch.as_str())),
             ("policy_revision", Value::from(2)),
@@ -1126,7 +1153,7 @@ fn opted_in_semantic_query_uses_the_embedding_model() {
                 ("namespace_id", Value::from(namespace_id.as_str())),
                 (
                     "idempotency_key",
-                    Value::from(crypto::random_id().expect("id").as_str()),
+                    Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
                 ),
                 ("expected_generation_epoch", Value::from(epoch.as_str())),
                 ("policy_revision", Value::from(2)),
@@ -1186,7 +1213,10 @@ fn fault_namespace_count(boundary: &str) -> i64 {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(r"\\.\pipe\ake-fault-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-fault-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
     let (code, init) = invoke(&config, &["store", "init"], None);
@@ -1198,7 +1228,7 @@ fn fault_namespace_count(boundary: &str) -> i64 {
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             (
                 "policy",
@@ -1260,7 +1290,10 @@ fn provision_with(
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(r"\\.\pipe\ake-gate-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-gate-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let owner_config = scratch.path("owner.json");
     write_config(&owner_config, &data, &endpoint, &owner_token, semantic);
     let (code, init) = invoke(&owner_config, &["store", "init"], None);
@@ -1282,7 +1315,7 @@ fn provision_with(
         &owner_config,
         &namespace_id,
         &epoch,
-        &crypto::random_id().expect("principal"),
+        &hashes_and_random_ids::random_id().expect("principal"),
         actions,
         &worker_token,
     );
@@ -1309,7 +1342,7 @@ fn put_evidence(worker: &Path, namespace_id: &str, epoch: &str, body: &str) -> (
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             ("expected_generation_epoch", Value::from(epoch)),
             ("policy_revision", Value::from(2)),
@@ -1330,7 +1363,7 @@ fn commit_revisions(worker: &Path, namespace_id: &str, epoch: &str, revisions: V
                 ("namespace_id", Value::from(namespace_id)),
                 (
                     "idempotency_key",
-                    Value::from(crypto::random_id().expect("id").as_str()),
+                    Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
                 ),
                 ("expected_generation_epoch", Value::from(epoch)),
                 ("policy_revision", Value::from(2)),
@@ -1507,7 +1540,7 @@ fn gate_withdrawal_and_compile() {
             ("namespace_id", Value::from(namespace_id.as_str())),
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             ("expected_generation_epoch", Value::from(epoch.as_str())),
             ("policy_revision", Value::from(2)),
@@ -1517,7 +1550,7 @@ fn gate_withdrawal_and_compile() {
                     ("evidence_id", Value::from(evidence_id.as_str())),
                     (
                         "event_id",
-                        Value::from(crypto::random_id().expect("id").as_str()),
+                        Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
                     ),
                     ("body_sha256", Value::from(digest.as_str())),
                     ("reason", Value::from("The source was retired.")),
@@ -1603,7 +1636,7 @@ fn gate_withdrawal_and_compile() {
         ("namespace_id", Value::from(namespace_id.as_str())),
         (
             "idempotency_key",
-            Value::from(crypto::random_id().expect("id").as_str()),
+            Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
         ),
         ("expected_generation_epoch", Value::from(epoch.as_str())),
         ("policy_revision", Value::from(2)),
@@ -1638,7 +1671,7 @@ fn gate_withdrawal_and_compile() {
             .iter_mut()
             .find(|(name, _)| name == "idempotency_key")
     {
-        slot.1 = Value::from(crypto::random_id().expect("id").as_str());
+        slot.1 = Value::from(hashes_and_random_ids::random_id().expect("id").as_str());
     }
     let (code, second) = invoke(
         &worker,
@@ -1678,7 +1711,7 @@ fn gate_concurrent_revisions_commit() {
                 let key = format!("concurrent.{slot}.{index}");
                 let body = format!(
                     "concurrent body {slot} {index} {}",
-                    crypto::random_id().expect("id")
+                    hashes_and_random_ids::random_id().expect("id")
                 );
                 let item = evidence(&namespace_id, &body);
                 let evidence_id = item
@@ -1710,7 +1743,9 @@ fn gate_concurrent_revisions_commit() {
                             ("namespace_id", Value::from(namespace_id.as_str())),
                             (
                                 "idempotency_key",
-                                Value::from(crypto::random_id().expect("id").as_str()),
+                                Value::from(
+                                    hashes_and_random_ids::random_id().expect("id").as_str(),
+                                ),
                             ),
                             ("expected_generation_epoch", Value::from(epoch.as_str())),
                             ("policy_revision", Value::from(2)),
@@ -1761,7 +1796,10 @@ fn gate_unproven_broker_lock_is_kept() {
     fs::create_dir_all(&data).expect("data");
     let lock = data.join("broker.lock");
     fs::write(&lock, format!("{}\n", std::process::id())).expect("lock");
-    let endpoint = format!(r"\\.\pipe\ake-lock-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-lock-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let config = scratch.path("owner.json");
     write_config(
         &config,
@@ -1789,7 +1827,10 @@ fn gate_absent_broker_pid_lock_can_be_cleared() {
     fs::create_dir_all(&data).expect("data");
     let lock = data.join("broker.lock");
     fs::write(&lock, "4294967294\n").expect("lock");
-    let endpoint = format!(r"\\.\pipe\ake-lock-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-lock-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let config = scratch.path("owner.json");
     write_config(
         &config,
@@ -1853,7 +1894,10 @@ fn gate_interrupted_init_publishes_owner_credential_once() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(r"\\.\pipe\ake-init-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-init-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
 
@@ -1891,7 +1935,7 @@ fn gate_interrupted_init_publishes_owner_credential_once() {
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             (
                 "policy",
@@ -1914,7 +1958,10 @@ fn gate_init_killed_before_commit_never_publishes_a_token() {
     let scratch = Scratch::new();
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
-    let endpoint = format!(r"\\.\pipe\ake-init-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-init-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
 
@@ -1941,14 +1988,17 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         let data = scratch.path("data");
         let owner_token = scratch.path("owner.token");
         let worker_token = scratch.path("worker.token");
-        let endpoint = format!(r"\\.\pipe\ake-issue-{}", crypto::random_id().expect("id"));
+        let endpoint = format!(
+            r"\\.\pipe\ake-issue-{}",
+            hashes_and_random_ids::random_id().expect("id")
+        );
         let config = scratch.path("owner.json");
         write_config(&config, &data, &endpoint, &owner_token, false);
         let (code, init) = invoke(&config, &["store", "init"], None);
         assert_eq!(code, 0, "{init:?}");
 
-        let key = crypto::random_id().expect("id");
-        let principal = crypto::random_id().expect("id");
+        let key = hashes_and_random_ids::random_id().expect("id");
+        let principal = hashes_and_random_ids::random_id().expect("id");
         let payload = issue_payload(&key, &principal, &worker_token);
         let mut broker = Broker::start(&config, Some(boundary));
         let _ = invoke(&config, &["credential", "issue"], Some(&payload));
@@ -1998,7 +2048,11 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         assert_eq!(code, 0, "{boundary}: {report:?}");
 
         // A different request may not take over a published destination.
-        let other = issue_payload(&crypto::random_id().expect("id"), &principal, &worker_token);
+        let other = issue_payload(
+            &hashes_and_random_ids::random_id().expect("id"),
+            &principal,
+            &worker_token,
+        );
         let (code, refused) = invoke(&config, &["credential", "issue"], Some(&other));
         assert_eq!(code, 3, "{boundary}: {refused:?}");
         assert_eq!(staged_count(&data), 0, "{boundary}");
@@ -2013,7 +2067,10 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     let data = scratch.path("data");
     let owner_token = scratch.path("owner.token");
     let worker_token = scratch.path("worker.token");
-    let endpoint = format!(r"\\.\pipe\ake-race-{}", crypto::random_id().expect("id"));
+    let endpoint = format!(
+        r"\\.\pipe\ake-race-{}",
+        hashes_and_random_ids::random_id().expect("id")
+    );
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
     let (code, init) = invoke(&config, &["store", "init"], None);
@@ -2026,8 +2083,8 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
             let config = config.clone();
             let ready = ready.clone();
             let payload = issue_payload(
-                &crypto::random_id().expect("id"),
-                &crypto::random_id().expect("id"),
+                &hashes_and_random_ids::random_id().expect("id"),
+                &hashes_and_random_ids::random_id().expect("id"),
                 &worker_token,
             );
             thread::spawn(move || {
@@ -2085,7 +2142,7 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
         Some(&Value::object([
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             ("credential_id", Value::from(winner.as_str())),
         ])),
@@ -2130,7 +2187,7 @@ fn revise_batch(
             ("namespace_id", Value::from(namespace_id)),
             (
                 "idempotency_key",
-                Value::from(crypto::random_id().expect("id").as_str()),
+                Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
             ),
             ("expected_generation_epoch", Value::from(epoch)),
             ("policy_revision", Value::from(2)),
@@ -2148,7 +2205,7 @@ fn withdrawal(evidence_id: &str, digest: &str) -> Value {
         ("evidence_id", Value::from(evidence_id)),
         (
             "event_id",
-            Value::from(crypto::random_id().expect("id").as_str()),
+            Value::from(hashes_and_random_ids::random_id().expect("id").as_str()),
         ),
         ("body_sha256", Value::from(digest)),
         ("reason", Value::from("The source was retired.")),

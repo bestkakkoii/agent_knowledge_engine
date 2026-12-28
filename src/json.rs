@@ -447,7 +447,9 @@ pub fn string_field<'a>(value: &'a Value, key: &str, stage: &'static str) -> Res
 }
 
 pub fn canonical_hash(value: &Value) -> String {
-    crate::crypto::hex_encode(&crate::crypto::sha256(value.canonical().as_bytes()))
+    crate::hashes_and_random_ids::hex_encode(&crate::hashes_and_random_ids::sha256(
+        value.canonical().as_bytes(),
+    ))
 }
 
 #[cfg(test)]

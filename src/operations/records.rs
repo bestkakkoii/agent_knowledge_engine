@@ -1,11 +1,12 @@
 use super::{INSTANCE_SCOPE, Service, Session, authorize, credential_live};
 use crate::config::Config;
 use crate::credential_stage;
-use crate::crypto::{self, random_id};
 use crate::error::{Code, Error, Result, conflict, denied, invalid, missing};
+use crate::hashes_and_random_ids::{self, random_id};
 use crate::json::{self, Value};
 use crate::platform;
 use crate::record_field_checks;
+use crate::secret_detection;
 use crate::store::{
     self, BRIDGES, CITATIONS, CREDENTIALS, EVIDENCE, IDEMPOTENCY, JOBS, NAMESPACES, PLANS, RECORDS,
     REVISIONS, Reader, Row, SPACES, Store, WITHDRAWALS, WriteTxn,
@@ -216,8 +217,8 @@ pub fn credential_issue(service: &Service, session: &Session, payload: &Value) -
     )
     .canonical();
     let credential_id = random_id()?;
-    let token = crypto::random_token()?;
-    let token_hash = crypto::token_hash(&token)?;
+    let token = hashes_and_random_ids::random_token()?;
+    let token_hash = hashes_and_random_ids::token_hash(&token)?;
     let actor = session.principal_id.clone();
     let hash = json::canonical_hash(payload);
     let created = time_utc::now();
@@ -760,7 +761,8 @@ pub(super) fn write_batch(
     let mut stored_evidence = Vec::new();
     for value in array_field(batch, "evidence", "commit")? {
         let document = record_field_checks::parse_evidence(value, namespace_id)?;
-        let content_sha = crypto::hex_encode(&crypto::sha256(&document.raw));
+        let content_sha =
+            hashes_and_random_ids::hex_encode(&hashes_and_random_ids::sha256(&document.raw));
         if let Some(existing) = find_duplicate(&*txn, namespace_id, &content_sha)? {
             id_map.insert(document.evidence_id.clone(), existing.clone());
             stored_evidence.push(existing);
@@ -955,8 +957,8 @@ fn write_revision(
         Value::String(value) => Some(value.clone()),
         _ => return Err(invalid("revision", "parent_revision_id is invalid.")),
     };
-    if crypto::looks_like_secret(json::string_field(revision, "body", "revision")?)
-        || crypto::looks_like_secret(json::string_field(revision, "title", "revision")?)
+    if secret_detection::looks_like_secret(json::string_field(revision, "body", "revision")?)
+        || secret_detection::looks_like_secret(json::string_field(revision, "title", "revision")?)
     {
         return Err(invalid(
             "capture",
@@ -964,7 +966,7 @@ fn write_revision(
         ));
     }
     let body = json::string_field(revision, "body", "revision")?;
-    let digest = crypto::hex_encode(&crypto::sha256(body.as_bytes()));
+    let digest = hashes_and_random_ids::hex_encode(&hashes_and_random_ids::sha256(body.as_bytes()));
     if json::string_field(revision, "body_sha256", "revision")? != digest {
         return Err(invalid(
             "revision",
@@ -2508,7 +2510,7 @@ pub fn backup_create(service: &Service, session: &Session, payload: &Value) -> R
 }
 pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) -> Result<Value> {
     platform::reject_reparse(backup_path)?;
-    let token_hash = crypto::token_hash(token)?;
+    let token_hash = hashes_and_random_ids::token_hash(token)?;
     let document = json::parse_file(
         &std::fs::read(backup_path).map_err(|error| invalid("restore", error.to_string()))?,
     )?;

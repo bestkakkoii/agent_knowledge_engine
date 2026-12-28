@@ -6,13 +6,14 @@
 
 use crate::broker::CallResult;
 use crate::config::Config;
-use crate::crypto;
 use crate::error::{Result, invalid, truncate};
+use crate::hashes_and_random_ids;
 use crate::json::{self, Value};
 use crate::page_commands::{self, Arguments, field, items};
 use crate::stray_document_rules;
 use crate::text_tokens::{estimate_tokens, fill_level};
 use crate::time_utc;
+use crate::trace_id;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -74,7 +75,7 @@ impl Engine {
             match page_commands::call(&self.config, self.path.as_deref(), operation, payload)? {
                 CallResult::Done(value) => Some(value),
                 CallResult::Rejected(envelope) => {
-                    crate::error::present(&envelope, false);
+                    crate::response_envelope::present(&envelope, false);
                     None
                 }
             },
@@ -131,7 +132,9 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
         // A hook that fails must not stop the agent it watches.
         match hook(arguments) {
             Ok(text) => print(&text),
-            Err(error) => crate::error::write_failure(&error, &crypto::current_trace(), false),
+            Err(error) => {
+                crate::response_envelope::write_failure(&error, &trace_id::current_trace(), false)
+            }
         }
         return Ok(0);
     }
@@ -238,18 +241,17 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
         Ok(text) => {
             if arguments.json() {
                 let data = Value::from(text.trim_end());
-                crate::error::write_stdout(&crate::error::success_envelope(
-                    &crypto::current_trace(),
-                    &data,
-                ));
+                crate::response_envelope::write_stdout(
+                    &crate::response_envelope::success_envelope(&trace_id::current_trace(), &data),
+                );
             } else {
                 print(&text);
             }
             0
         }
         Err(envelope) => {
-            crate::error::present(&envelope, arguments.json());
-            crate::error::exit_of_envelope(&envelope)
+            crate::response_envelope::present(&envelope, arguments.json());
+            crate::response_envelope::exit_of_envelope(&envelope)
         }
     })
 }
@@ -643,7 +645,10 @@ fn answer(
             // the rest of the work, as a page revised at every reply cannot.
             let reply = event.text("last_assistant_message", "lastAssistantMessage");
             let stamp = time_utc::now().replace(['-', ':'], "");
-            let part = format!("reply.{stamp}-{}", &crypto::random_id()?[..4]);
+            let part = format!(
+                "reply.{stamp}-{}",
+                &hashes_and_random_ids::random_id()?[..4]
+            );
             keep(&Engine::open(arguments)?, work, &part, "Last reply", reply)?;
             Ok(String::new())
         }
@@ -652,7 +657,7 @@ fn answer(
             let text = match resume(&engine, work, SESSION)? {
                 Ok(text) => text,
                 Err(envelope) => {
-                    crate::error::present(&envelope, false);
+                    crate::response_envelope::present(&envelope, false);
                     return Ok(String::new());
                 }
             };
@@ -1080,7 +1085,10 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
     });
     if !repeated {
         let stamp = now.replace(['-', ':'], "");
-        let key = work.page(&format!("said.{stamp}-{}", &crypto::random_id()?[..4]));
+        let key = work.page(&format!(
+            "said.{stamp}-{}",
+            &hashes_and_random_ids::random_id()?[..4]
+        ));
         let title = dispatch_task(prompt).lines().next().unwrap_or(prompt);
         // A message shaped like a credential is refused, which is right.
         engine.ask(
