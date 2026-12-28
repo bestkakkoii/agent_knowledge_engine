@@ -158,7 +158,7 @@ impl Broker {
                 "child {child_pid} pre {pre_lock} stdout {line} stderr {err} {detail} config {config_text} parsed {receipt:?}"
             );
         }
-        receipt.expect("serve receipt");
+        receipt.expect("broker receipt");
         thread::sleep(Duration::from_millis(200));
         Self { child }
     }
@@ -2287,6 +2287,7 @@ fn maintain(worker: &Path, namespace_id: &str) -> (i64, Vec<String>) {
         )])),
     );
     assert_eq!(code, 0, "{receipt:?}");
+    assert_eq!(receipt.get("expired"), Some(&Value::Null));
     let pending = receipt
         .get("pending_record_ids")
         .and_then(Value::as_array)
@@ -2379,6 +2380,16 @@ fn gate_maintain_closes_only_repaired_records() {
         1
     );
 
+    let (code, expiry) = invoke(
+        &worker,
+        &["space", "expire"],
+        Some(&Value::object([
+            ("namespace_id", Value::from(namespace_id.as_str())),
+            ("expire_days", Value::from(30)),
+        ])),
+    );
+    assert_eq!(code, 0, "{expiry:?}");
+    assert_eq!(expiry.get("processed"), Some(&Value::from(0)));
     assert_eq!(maintain(&worker, &namespace_id), (1, vec![]));
     assert_eq!(maintain(&worker, &namespace_id), (0, vec![]));
     drop(broker);

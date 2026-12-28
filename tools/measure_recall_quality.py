@@ -160,12 +160,18 @@ def main() -> int:
         try:
             loaded, total = load_corpus(binary, config, arguments.corpus)
             print(
-                f"{loaded}/{total} pages, {len(tasks)} tasks, budget {arguments.token_budget} tokens"
+                f"{loaded}/{total} pages, {len(tasks)} tasks, "
+                f"budget {arguments.token_budget} tokens"
             )
             for strategy in arguments.strategies.split(","):
                 options = [
-                    "--ranking", strategy, "--token-budget", arguments.token_budget, "--max-pages", arguments.max_pages
-                ]  # fmt: skip
+                    "--ranking",
+                    strategy,
+                    "--token-budget",
+                    arguments.token_budget,
+                    "--max-pages",
+                    arguments.max_pages,
+                ]
                 outcomes = [
                     ask(binary, config, item["task"], item["needs"], options) for item in tasks
                 ]

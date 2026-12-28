@@ -2455,6 +2455,7 @@ fn a_page_agents_leave_unread_is_not_named_forever() {
 #[test]
 fn retired_cli_names_are_usage_errors_even_with_help() {
     for retired in [
+        "-h",
         "show",
         "search",
         "list",
@@ -2485,13 +2486,28 @@ fn retired_cli_names_are_usage_errors_even_with_help() {
         "capabilities --input x",
         "capabilities --namespace x",
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_ake"))
-            .args(retired.split_whitespace())
-            .arg("--help")
-            .env_remove("AKE_CONFIG_PATH")
-            .output()
-            .expect("usage");
-        assert_eq!(output.status.code(), Some(2), "{retired}: {output:?}");
+        let expected = if retired.contains('-') {
+            "ake.cli.flag_unknown"
+        } else {
+            "ake.cli.command_not_recognized"
+        };
+        for help in [None, Some("--help")] {
+            let output = Command::new(env!("CARGO_BIN_EXE_ake"))
+                .args(retired.split_whitespace())
+                .arg("--json")
+                .args(help)
+                .env_remove("AKE_CONFIG_PATH")
+                .stdin(Stdio::null())
+                .output()
+                .expect("usage");
+            assert_eq!(output.status.code(), Some(2), "{retired}: {output:?}");
+            let error = json::parse(&output.stdout).expect("usage envelope");
+            assert_eq!(
+                error.get("code").and_then(Value::as_str),
+                Some(expected),
+                "{retired}: {error:?}"
+            );
+        }
     }
 }
 

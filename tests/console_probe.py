@@ -66,7 +66,7 @@ if sys.platform == "win32":
         assert (allocation, result.value) == (0, ALLOC_CONSOLE_RESULT_NEW_CONSOLE)
         try:
             assert console.GetConsoleProcessList(processes, len(processes)) > 0
-            commands = '"%AKE_CONSOLE_PROBE_EXE%" hook && "%AKE_CONSOLE_PROBE_EXE%" --help'
+            commands = '"%AKE_CONSOLE_PROBE_EXE%" harness-hook && "%AKE_CONSOLE_PROBE_EXE%" --help'
             command_line = f'cmd.exe /d /s /c "{commands} && echo shell-finished"'
             with subprocess.Popen(
                 command_line,

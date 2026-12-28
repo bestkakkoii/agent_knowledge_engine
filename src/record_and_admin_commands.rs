@@ -1,5 +1,5 @@
 //! `ake` command line. Help and capabilities do not touch a store.
-//! Store init, serve, restore and schema migration run only while the broker is stopped.
+//! Store init, broker start, restore and schema migration require a stopped broker.
 //! Every other operation is sent to the authenticated local broker.
 
 use crate::broker::{self, CallResult};
@@ -66,7 +66,7 @@ pub fn run() -> Result<i32> {
         Ok(code) => Ok(code),
         Err(error) => {
             let trace = trace_id::current_trace();
-            if matches!(args.as_slice(), [.., serve, start] if serve == "broker" && start == "start")
+            if matches!(args.as_slice(), [.., broker, start] if broker == "broker" && start == "start")
             {
                 crate::page_commands::report_startup_failure(&error, &trace);
             }
@@ -323,7 +323,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
             "--config" => config = Some(take_value(&args, &mut index, "--config")?),
             "--payload-file" => input = Some(take_value(&args, &mut index, "--payload-file")?),
             "--namespace-id" => namespace = Some(take_value(&args, &mut index, "--namespace-id")?),
-            "--help" | "-h" => help = true,
+            "--help" => help = true,
             "--json" => {}
             "--trace-id" => {
                 let _ = take_value(&args, &mut index, "--trace-id")?;
@@ -403,7 +403,7 @@ fn print_help() {
          Engine commands (JSON in and out):\n  \
          ake capabilities\n  \
          ake --config <absolute-path> <command> [--payload-file <absolute-path|->] [--namespace-id <id>] [--trace-id <id>]\n  \
-         commands (use --help or -h for this list):\n  {}\n\n\
+         commands (use --help for this list):\n  {}\n\n\
          Engine commands always print one JSON envelope on stdout. \
          `--trace-id` or TRACE_ID names the call.",
         crate::page_commands::HELP,

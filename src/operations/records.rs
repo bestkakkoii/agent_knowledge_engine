@@ -1949,34 +1949,8 @@ pub fn lint(service: &Service, session: &Session, payload: &Value) -> Result<Val
         ("findings", Value::Array(findings)),
     ]))
 }
-/// Settle queued repair jobs for one namespace.
-///
-/// A `recompile` job records that a withdrawal made a record ineligible. The
-/// engine does not write knowledge itself, so a job is closed only when the
-/// record is eligible again or has left the active lifecycle. Every other job
-/// stays queued and is returned as a repair obligation for an authorized
-/// agent. Nothing is marked done on the engine's own word. One run visits
-/// the 32 least-visited jobs.
-///
-/// With `expire_days`, the run also removes what a space of work state no
-/// longer needs: a page not changed for that many days, with its whole
-/// history, unless it is a decision. Space `main`, which
-/// holds knowledge, is refused.
-pub fn maintain_run(
-    service: &Service,
-    session: &Session,
-    payload: &Value,
-    expiring: bool,
-) -> Result<Value> {
-    json::reject_unknown(
-        payload,
-        if expiring {
-            &["namespace_id", "space", "expire_days"]
-        } else {
-            &["namespace_id", "space"]
-        },
-        "maintain",
-    )?;
+
+fn maintenance_namespace(service: &Service, payload: &Value) -> Result<String> {
     let namespace_id = match payload.get("space").and_then(Value::as_str) {
         Some(space) => service
             .store
@@ -1987,37 +1961,53 @@ pub fn maintain_run(
         None => json::string_field(payload, "namespace_id", "maintain")?.to_string(),
     };
     record_field_checks::id(&namespace_id, "maintain")?;
-    let expire_days = match payload.get("expire_days") {
-        None | Some(Value::Null) if expiring => {
-            return Err(invalid("maintain", "expire_days is 1 to 3650."));
-        }
-        None | Some(Value::Null) => None,
-        Some(value) => Some(
-            value
-                .as_i64()
-                .filter(|days| (1..=3650).contains(days))
-                .ok_or_else(|| invalid("maintain", "expire_days is 1 to 3650."))?,
+    Ok(namespace_id)
+}
+
+fn maintenance_receipt(expired: Value, closed: i64, pending: BTreeSet<String>) -> Value {
+    Value::object([
+        ("schema_version", Value::from(1)),
+        ("object_type", Value::from("maintain_receipt")),
+        ("expired", expired),
+        ("processed", Value::from(closed)),
+        (
+            "pending",
+            Value::from(i64::try_from(pending.len()).unwrap_or(i64::MAX)),
         ),
-    };
-    let cutoff = expire_days
-        .map(|days| time_utc::plus_days(&time_utc::now(), -days))
-        .transpose()?;
-    let expiry = match &cutoff {
-        Some(cutoff) => {
-            let view = service.store.snapshot();
-            authorize(&view, session, &namespace_id, "maintain")?;
-            if view
-                .get(&SPACES, &["main"])?
-                .is_some_and(|row| row.str("namespace_id").ok() == Some(&namespace_id))
-            {
-                return Err(invalid(
-                    "maintain",
-                    "Space main holds knowledge and is never expired.",
-                ));
-            }
-            Some((cutoff.clone(), choose(&view, &namespace_id, cutoff)?))
+        (
+            "pending_record_ids",
+            Value::Array(pending.iter().map(|id| Value::from(id.as_str())).collect()),
+        ),
+        ("rewritten_records", Value::from(0)),
+    ])
+}
+
+pub fn space_expire(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+    json::reject_unknown(
+        payload,
+        &["namespace_id", "space", "expire_days"],
+        "maintain",
+    )?;
+    let namespace_id = maintenance_namespace(service, payload)?;
+    let days = payload
+        .get("expire_days")
+        .and_then(Value::as_i64)
+        .filter(|days| (1..=3650).contains(days))
+        .ok_or_else(|| invalid("maintain", "expire_days is 1 to 3650."))?;
+    let cutoff = time_utc::plus_days(&time_utc::now(), -days)?;
+    let expiry = {
+        let view = service.store.snapshot();
+        authorize(&view, session, &namespace_id, "maintain")?;
+        if view
+            .get(&SPACES, &["main"])?
+            .is_some_and(|row| row.str("namespace_id").ok() == Some(&namespace_id))
+        {
+            return Err(invalid(
+                "maintain",
+                "Space main holds knowledge and is never expired.",
+            ));
         }
-        None => None,
+        choose(&view, &namespace_id, &cutoff)?
     };
     let actor = session.clone();
     service
@@ -2025,25 +2015,36 @@ pub fn maintain_run(
         .write(store::request_deadline(service.deadline_ms), move |txn| {
             credential_live(&*txn, &actor)?;
             authorize(&*txn, &actor, &namespace_id, "maintain")?;
-            let expired = match &expiry {
-                Some((cutoff, expiry)) => {
-                    let expired = expire(txn, &namespace_id, cutoff, expiry)?;
-                    txn.audit(
-                        Some(&namespace_id),
-                        &actor.principal_id,
-                        "maintain_expire",
-                        &expired.canonical(),
-                    )?;
-                    Some(expired)
-                }
-                None => None,
-            };
+            let expired = expire(txn, &namespace_id, &cutoff, &expiry)?;
+            txn.audit(
+                Some(&namespace_id),
+                &actor.principal_id,
+                "maintain_expire",
+                &expired.canonical(),
+            )?;
+            Ok(maintenance_receipt(expired, 0, BTreeSet::new()))
+        })
+}
+
+/// A `recompile` job records that a withdrawal made a record ineligible. The
+/// engine does not write knowledge itself, so a job is closed only when the
+/// record is eligible again or has left the active lifecycle. Every other job
+/// stays queued and is returned as a repair obligation for an authorized
+/// agent. Nothing is marked done on the engine's own word. One run visits
+/// the 32 least-visited jobs.
+pub fn jobs_close(service: &Service, session: &Session, payload: &Value) -> Result<Value> {
+    json::reject_unknown(payload, &["namespace_id", "space"], "maintain")?;
+    let namespace_id = maintenance_namespace(service, payload)?;
+    let actor = session.clone();
+    service
+        .store
+        .write(store::request_deadline(service.deadline_ms), move |txn| {
+            credential_live(&*txn, &actor)?;
+            authorize(&*txn, &actor, &namespace_id, "maintain")?;
             let mut jobs = Vec::new();
-            if !expiring {
-                for job in txn.scan(&JOBS, &[&namespace_id])? {
-                    if job.str("state")? == "queued" && job.str("kind")? == "recompile" {
-                        jobs.push((job.integer("attempts")?, job.text("job_id")?, job));
-                    }
+            for job in txn.scan(&JOBS, &[&namespace_id])? {
+                if job.str("state")? == "queued" && job.str("kind")? == "recompile" {
+                    jobs.push((job.integer("attempts")?, job.text("job_id")?, job));
                 }
             }
             jobs.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
@@ -2077,21 +2078,7 @@ pub fn maintain_run(
                     &format!("{{\"closed\":{closed}}}"),
                 )?;
             }
-            Ok(Value::object([
-                ("schema_version", Value::from(1)),
-                ("object_type", Value::from("maintain_receipt")),
-                ("expired", expired.unwrap_or(Value::Null)),
-                ("processed", Value::from(closed)),
-                (
-                    "pending",
-                    Value::from(i64::try_from(pending.len()).unwrap_or(i64::MAX)),
-                ),
-                (
-                    "pending_record_ids",
-                    Value::Array(pending.iter().map(|id| Value::from(id.as_str())).collect()),
-                ),
-                ("rewritten_records", Value::from(0)),
-            ]))
+            Ok(maintenance_receipt(Value::Null, closed, pending))
         })
 }
 

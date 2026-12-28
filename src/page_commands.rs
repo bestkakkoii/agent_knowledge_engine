@@ -32,7 +32,7 @@ Agent commands (plain text out, --json for JSON):
   ake recall <task or question>... [--token-budget <tokens>] [--max-pages <n>] [--key-prefix <key prefix>]
                [--ranking <auto|topk|hint>]
                --key-prefix keeps to one branch of keys, such as one project.
-  ake remember <key> --title <text> [--kind <kind>] [--body <text> | --body-file <path>]
+  ake remember <key> [--title <text>] [--kind <kind>] [--body <text> | --body-file <path>]
                [--alias <text>]... [--link <relation>:<key>]... [--source <uri>] [--reason <text>]
                [--verification <the command you ran and what it showed>] [--no-aliases] [--no-links]
                The body replaces the page's body. A revision keeps the title, kind, aliases,
@@ -46,7 +46,7 @@ Agent commands (plain text out, --json for JSON):
   ake get <key> --outline               the headings of a long page with their sizes
   ake get <key> --section <heading>     one section; a part of the heading is enough
   ake index [<key prefix>] [--token-budget <tokens>]
-  ake status <key> <text>              one line shown beside the title: draft, settled, stale: see <key>; \"\" clears it
+  ake status <key> <text> [--reason <text>]    set the line beside the title, or clear it with \"\"
   ake forget <key> --reason <text>
   ake resume [--work-name <name>] [--token-budget <tokens>]        the state of work in this directory's repository
   ake <recall|get|index|resume> --read-only ...   use the installed config and running broker
@@ -55,7 +55,8 @@ Agent commands (plain text out, --json for JSON):
   ake allow-document <path> --reason <text>      let a deliverable be created: one the owner named or the project ships
   ake harness-hook [--work-name <name>]                              answer an agent harness hook read from standard input
   Use -- before literal operands. Use --help for usage.
-  Every command takes [--space <name>] (default: main), [--json] and [--trace-id <id>].
+  Agent commands take [--space <name>] (default: main), [--json] and [--trace-id <id>].
+  Use --config <absolute-path> or AKE_CONFIG_PATH to select a configuration unless using --read-only.
   TRACE_ID names the call when --trace-id is absent. A failure on stderr is
   `error code=ake.<domain>.<reason> trace_id=<id> op=<op>`.
   The body of `remember` is read from standard input when neither --body nor --body-file is given, or with --body -.
