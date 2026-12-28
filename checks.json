@@ -1,1 +1,1 @@
-{"schema": 1, "github_actions": {"workflow": "repository_checks"}}
+{"schema": 1, "github_actions": {"workflow": "ci.yml"}}
