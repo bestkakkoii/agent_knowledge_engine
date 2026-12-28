@@ -15,6 +15,9 @@ write side effects. Other operations require one absolute configuration path:
 which the installer writes. An unset, unreadable, malformed or conflicting
 configuration is an error, not a request to initialize storage.
 There are no automatic cwd/parent-directory/project-marker or home fallbacks.
+The executable rejects unknown `AKE_` variables before dispatch, even for help.
+Besides `AKE_CONFIG_PATH`, it accepts `AKE_BROKER_STARTUP_REPORT_ID` for the
+broker's startup handshake and `AKE_TEST_INJECT_FAULT` for fault tests.
 
 Configuration includes instance identity, absolute data root, local endpoint,
 authentication source, policy location, size/deadline limits and explicitly

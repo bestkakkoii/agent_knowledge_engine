@@ -15,7 +15,7 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.cli.give_most_one_key_prefix` | 2 | Give at most one key prefix. |
 | `ake.cli.no_aliases_no_links_take_place_alias_link` | 2 | --no-aliases and --no-links take the place of --alias and --link. |
 | `ake.cli.link_takes_relation_key` | 2 | --link takes <relation>:<key>. |
-| `ake.broker.broker_did_not_start_run_ake_doctor_ake_store_in` | 6 | The broker did not start. Run `ake broker diagnose`, and `ake store init` on a new machine. |
+| `ake.broker.start_failed` | 6 | The broker did not start. Run `ake broker diagnose`, and `ake store init` on a new machine. |
 | `ake.store.data_root_not_empty` | 3 | The data root is not empty. |
 | `ake.credential.credential_file_already_exists` | 3 | The credential file already exists. |
 | `ake.store.data_root_holds_database_never_initialized_remov` | 3 | The data root holds a database that was never initialized. Remove the data root and run store init again. |
@@ -28,7 +28,7 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.request.operation_not_recognized` | 2 | Operation is not recognized. |
 | `ake.policy.grants_must_array` | 2 | Grants must be an array. |
 | `ake.namespace.namespace_does_not_match_payload_namespace_id` | 2 | --namespace-id does not match the payload namespace_id. |
-| `ake.config.no_configuration_pass_config_set_ake_config_inst` | 2 | No configuration: pass --config, set AKE_CONFIG_PATH, or install with tools/install.py. |
+| `ake.config.missing` | 2 | No configuration: pass --config, set AKE_CONFIG_PATH, or install with tools/install.py. |
 | `ake.input.input_path_must_absolute` | 2 | --payload-file path must be absolute or '-'. |
 | `ake.restore.backup_path_must_absolute` | 2 | backup_path must be absolute. |
 | `ake.cli.command_not_recognized` | 2 | Command is not recognized. |
@@ -268,6 +268,7 @@ Registry of `ake` failure codes. The exit code is the class from the response co
 | `ake.generalize.operation_not_granted` | 4 | Operation is not granted. |
 | `ake.generalize.record_not_available` | 4 | Record is not available. |
 | `ake.restore.operation_not_granted` | 4 | Operation is not granted. |
+| `ake.cli.unknown_environment_variable` | 2 | An AKE_ environment variable is not recognized. |
 | `ake.cli.flag_unknown` | 2 | A flag is not recognized. |
 | `ake.cli.flag_missing_value` | 2 | A flag that takes a value was given none. |
 | `ake.cli.not_integer` | 2 | A numeric flag was not a whole number. |

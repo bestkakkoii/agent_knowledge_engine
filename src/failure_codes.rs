@@ -63,7 +63,7 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
             Code::Unavailable,
             "broker",
             "The broker did not start. Run `ake broker diagnose`, and `ake store init` on a new machine.",
-        ) => "ake.broker.broker_did_not_start_run_ake_doctor_ake_store_in",
+        ) => "ake.broker.start_failed",
         (Code::Conflict, "store", "The data root is not empty.") => "ake.store.data_root_not_empty",
         (Code::Conflict, "credential", "The credential file already exists.") => {
             "ake.credential.credential_file_already_exists"
@@ -106,7 +106,7 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
             Code::InvalidInput,
             "config",
             "No configuration: pass --config, set AKE_CONFIG_PATH, or install with tools/install.py.",
-        ) => "ake.config.no_configuration_pass_config_set_ake_config_inst",
+        ) => "ake.config.missing",
         (Code::InvalidInput, "input", "--payload-file path must be absolute or '-'.") => {
             "ake.input.input_path_must_absolute"
         }
@@ -845,6 +845,9 @@ pub fn code_of(class: Code, stage: &str, message: &str) -> &'static str {
 }
 
 fn dynamic(_stage: &str, message: &str) -> Option<&'static str> {
+    if message.starts_with("Unknown environment variable ") {
+        return Some("ake.cli.unknown_environment_variable");
+    }
     if message.contains("Unknown flag ") {
         return Some("ake.cli.flag_unknown");
     }
@@ -1097,7 +1100,7 @@ pub static ALL: &[Registered] = &[
         meaning: "--link takes <relation>:<key>.",
     },
     Registered {
-        code: "ake.broker.broker_did_not_start_run_ake_doctor_ake_store_in",
+        code: "ake.broker.start_failed",
         exit: 6,
         meaning: "The broker did not start. Run `ake broker diagnose`, and `ake store init` on a new machine.",
     },
@@ -1162,7 +1165,7 @@ pub static ALL: &[Registered] = &[
         meaning: "--namespace-id does not match the payload namespace_id.",
     },
     Registered {
-        code: "ake.config.no_configuration_pass_config_set_ake_config_inst",
+        code: "ake.config.missing",
         exit: 2,
         meaning: "No configuration: pass --config, set AKE_CONFIG_PATH, or install with tools/install.py.",
     },
@@ -2360,6 +2363,11 @@ pub static ALL: &[Registered] = &[
         code: "ake.restore.operation_not_granted",
         exit: 4,
         meaning: "Operation is not granted.",
+    },
+    Registered {
+        code: "ake.cli.unknown_environment_variable",
+        exit: 2,
+        meaning: "An AKE_ environment variable is not recognized.",
     },
     Registered {
         code: "ake.cli.flag_unknown",

@@ -27,7 +27,7 @@ pub mod time_utc;
 pub mod trace_id;
 
 pub const CONTRACT_VERSION: u32 = 1;
-pub const BUILD_COMMIT: &str = env!("AKE_BUILD_COMMIT");
+pub const BUILD_COMMIT: &str = env!("ENGINE_BUILD_COMMIT");
 pub const ANALYZER_VERSION: &str = "ake-lex-1";
 pub const SEMANTIC_MODEL: &str = "static_embedding_int8";
 pub const SCHEMA_SQL_VERSION: i64 = 1;

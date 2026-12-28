@@ -32,6 +32,38 @@ fn envelope(stdout: &str) -> Value {
 }
 
 #[test]
+fn unknown_environment_names_fail_before_dispatch_without_disclosing_values() {
+    for name in [
+        "AKE_CONFIG",
+        "AKE_FAULT",
+        "AKE_BROKER_STARTUP_REPORT",
+        "AKE_UNKNOWN",
+    ] {
+        let output = Command::new(bin())
+            .arg("capabilities")
+            .env(name, "private-value")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            envelope(&stdout).get("code").and_then(Value::as_str),
+            Some("ake.cli.unknown_environment_variable")
+        );
+        for expected in [
+            name,
+            "AKE_CONFIG_PATH",
+            "AKE_BROKER_STARTUP_REPORT_ID",
+            "AKE_TEST_INJECT_FAULT",
+        ] {
+            assert!(stdout.contains(expected), "{stdout}");
+        }
+        assert!(!stdout.contains("private-value"));
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
 fn an_unknown_command_is_a_usage_envelope() {
     let (code, stdout, stderr) = run(&["nosuch"], None, None);
     assert_eq!(code, 2, "{stdout} {stderr}");

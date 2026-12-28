@@ -77,6 +77,28 @@ pub fn run() -> Result<i32> {
 }
 
 fn execute(args: &[String]) -> Result<i32> {
+    const SETTINGS: &[&str] = &[
+        "AKE_CONFIG_PATH",
+        "AKE_BROKER_STARTUP_REPORT_ID",
+        "AKE_TEST_INJECT_FAULT",
+    ];
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        let name = if cfg!(windows) {
+            name.to_ascii_uppercase()
+        } else {
+            name.into_owned()
+        };
+        if name.starts_with("AKE_") && !SETTINGS.contains(&name.as_str()) {
+            return Err(invalid(
+                "cli",
+                format!(
+                    "Unknown environment variable {name:?}. Known names: {}.",
+                    SETTINGS.join(", ")
+                ),
+            ));
+        }
+    }
     if let Some(code) = crate::page_commands::try_run(args)? {
         return Ok(code);
     }

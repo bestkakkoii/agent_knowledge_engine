@@ -4,7 +4,7 @@ fn main() {
     let sha = git(&["rev-parse", "HEAD"])
         .filter(|sha| sha.len() == 40 && sha.chars().all(|ch| ch.is_ascii_hexdigit()))
         .unwrap_or_else(|| "unknown".to_string());
-    println!("cargo:rustc-env=AKE_BUILD_COMMIT={sha}");
+    println!("cargo:rustc-env=ENGINE_BUILD_COMMIT={sha}");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")

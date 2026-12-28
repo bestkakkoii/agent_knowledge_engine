@@ -158,7 +158,7 @@ def main() -> int:
                 if "\n" in value or "\r" in value:
                     raise ValueError("multiline executable paths are unsupported")
             with Path(github_env).open("a", encoding="utf-8", newline="\n") as output:
-                output.write(f"AKE_VERIFIER_PYTHON={executable}\n")
+                output.write(f"VERIFIER_PYTHON={executable}\n")
             with Path(github_path).open("a", encoding="utf-8", newline="\n") as output:
                 output.write(f"{executable_directory}\n")
         print(f"Prepared verifier: {executable}")
