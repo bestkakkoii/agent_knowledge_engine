@@ -81,15 +81,12 @@ struct Broker {
 }
 
 impl Broker {
-    fn wait_for_fault(&mut self, endpoint: &str, boundary: &str) {
+    fn wait_for_fault(&mut self, boundary: &str) {
         assert_eq!(
             self.child.wait_timeout_or_kill(),
             Some(91),
             "fault boundary {boundary}"
         );
-        if cfg!(unix) {
-            fs::remove_file(endpoint).expect("remove socket left by fault injection");
-        }
     }
 
     fn start(config: &Path, fault: Option<&str>) -> Self {
@@ -1237,7 +1234,7 @@ fn fault_namespace_count(boundary: &str) -> i64 {
             ),
         ])),
     );
-    broker.wait_for_fault(&endpoint, boundary);
+    broker.wait_for_fault(boundary);
     let restarted = Broker::start(&config, None);
     let (code, report) = invoke(&config, &["doctor"], None);
     assert_eq!(code, 0, "{report:?}");
@@ -1971,7 +1968,7 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         let payload = issue_payload(&key, &principal, &worker_token);
         let mut broker = Broker::start(&config, Some(boundary));
         let _ = invoke(&config, &["credential", "issue"], Some(&payload));
-        broker.wait_for_fault(&endpoint, boundary);
+        broker.wait_for_fault(boundary);
         assert!(!worker_token.exists(), "{boundary}: no token before settle");
         assert_eq!(staged_count(&data), 1, "{boundary}");
         assert!(partial_of(&worker_token).is_file(), "{boundary}");
