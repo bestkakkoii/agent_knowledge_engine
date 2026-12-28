@@ -162,16 +162,18 @@ def write_lock(payload: str) -> None:
 
 
 def main() -> int:
-    """Print a proposed resolution by default; writes require --write explicitly."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    """Print a proposed resolution by default; writes require --replace-lock explicitly."""
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="validate the existing lock offline")
     mode.add_argument(
-        "--write", action="store_true", help="resolve and atomically replace the lock"
+        "--check-lock", action="store_true", help="validate the existing lock offline"
+    )
+    mode.add_argument(
+        "--replace-lock", action="store_true", help="resolve and atomically replace the lock"
     )
     arguments = parser.parse_args()
     try:
-        if arguments.check:
+        if arguments.check_lock:
             value: object = json.loads(lock_path.read_text(encoding="utf-8"))
             validate_lock(value)
             print("Source lock structure verified offline; builds and freshness are not verified.")
@@ -187,7 +189,7 @@ def main() -> int:
         }
         validate_lock(lock)
         payload = json.dumps(lock, indent=2, ensure_ascii=False) + "\n"
-        if arguments.write:
+        if arguments.replace_lock:
             write_lock(payload)
             print(f"Resolved {len(entries)} official source heads to {lock_path.name}.")
         else:

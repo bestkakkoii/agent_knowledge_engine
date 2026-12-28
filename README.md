@@ -18,16 +18,16 @@ It needs Python 3.13 or later and, when `target/release/ake` is not built,
 a Rust toolchain (`cargo`). It builds the executable, creates the store,
 fetches the embedding model and checks its hash, places the Skill, adds hook
 entries to each agent harness it finds (Claude Code, Codex, Grok), turns
-off Grok's own memory, which no other harness reads (`--keep-harness-memory`
+off Grok's own memory, which no other harness reads (`--keep-grok-memory`
 leaves it on; a memory setting already in Grok's `config.toml` is kept), and
 ends by asking the installed copy a question. Read its last lines: they say where
 everything went, whether `ake` is on PATH, and which harness still needs its
 hooks trusted. Running it again updates everything and keeps the store.
-`--entry-dir` places launchers that put `ake` on PATH without a second copy of
+`--launcher-dir` places launchers that put `ake` on PATH without a second copy of
 the executable; without it, agents are told the executable's full path.
 
 ```text
-python tools/install.py install --root <absolute directory> --entry-dir <directory on PATH>
+python tools/install.py install --data-root <absolute directory> --launcher-dir <directory on PATH>
 python tools/install.py install --harness none        # no hooks, no Skill
 python tools/install.py uninstall [--delete-data]     # removes what was placed, its hook entries and settings
 ```

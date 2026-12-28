@@ -8,8 +8,8 @@ choices or claims that every recorded source was built.
 ## Resolve before a verification run
 
 `python tools/lock_verification_sources.py` prints a proposed network resolution without
-changing files. `--write` explicitly replaces the complete lock after each symbolic
-HEAD and its branch agree. `--check` validates the checked-in lock offline without
+changing files. `--replace-lock` explicitly replaces the complete lock after each symbolic
+HEAD and its branch agree. `--check-lock` validates the checked-in lock offline without
 refreshing anything. Update CI action SHAs together with the lock. A verification
 run never resolves newer commits or floating package versions.
 
@@ -53,7 +53,7 @@ python tools/verify.py
 The CI workflow executes the same command on Linux and Windows. It selects the
 newest complete CPython already in the runner's official tool cache and pins that
 choice for the run. Its setup action does not request an arbitrary older runtime.
-Missing compatible runtimes or wheels fail explicitly. `--github-env` activates the
+Missing compatible runtimes or wheels fail explicitly. `--export-to-github-env` activates the
 isolated verifier for later CI steps; no check is replaced by a passing placeholder.
 
 ## Narrow verification-only wheel exception

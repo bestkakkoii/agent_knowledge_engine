@@ -139,32 +139,38 @@ def report(name: str, outcomes: list[outcome]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__.splitlines()[0])
     parser.add_argument("--binary", required=True)
     parser.add_argument("--corpus", required=True, type=Path)
     parser.add_argument("--tasks", required=True, type=Path)
-    parser.add_argument("--budget", default="1500")
-    parser.add_argument("--pages", default="8")
+    parser.add_argument("--token-budget", default="1500")
+    parser.add_argument("--max-pages", default="8")
     parser.add_argument("--strategies", default="auto,topk")
-    parser.add_argument("--misses", action="store_true", help="list the tasks that missed a page")
-    parser.add_argument("--model", type=Path, help="embedding table; tokenizer.json beside it")
+    parser.add_argument(
+        "--list-misses", action="store_true", help="list the tasks that missed a page"
+    )
+    parser.add_argument(
+        "--model-table", type=Path, help="embedding table; tokenizer.json beside it"
+    )
     arguments = parser.parse_args()
     binary = str(Path(arguments.binary).resolve())
     tasks = json.loads(arguments.tasks.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory(prefix="ake-eval-", ignore_cleanup_errors=True) as scratch:
-        config = make_store(binary, Path(scratch), arguments.model)
+        config = make_store(binary, Path(scratch), arguments.model_table)
         try:
             loaded, total = load_corpus(binary, config, arguments.corpus)
-            print(f"{loaded}/{total} pages, {len(tasks)} tasks, budget {arguments.budget} tokens")
+            print(
+                f"{loaded}/{total} pages, {len(tasks)} tasks, budget {arguments.token_budget} tokens"
+            )
             for strategy in arguments.strategies.split(","):
                 options = [
-                    "--strategy", strategy, "--budget", arguments.budget, "--pages", arguments.pages
+                    "--strategy", strategy, "--budget", arguments.token_budget, "--pages", arguments.max_pages
                 ]  # fmt: skip
                 outcomes = [
                     ask(binary, config, item["task"], item["needs"], options) for item in tasks
                 ]
                 report(strategy, outcomes)
-                if arguments.misses:
+                if arguments.list_misses:
                     for item, result in zip(tasks, outcomes, strict=True):
                         if result.found < result.needed:
                             print(f"  missed {result.needed - result.found}: {item['task']}")

@@ -84,7 +84,7 @@ jobs:
           subprocess.run([
               sys.executable, "-m", "verification_tools.create_verification_environment",
               "--destination", str(Path(os.environ["RUNNER_TEMP"]) / "ake_verification_tools"),
-              "--github-env",
+              "--export-to-github-env",
           ], check=True)
 
       - name: Install the pinned toolchain

@@ -14,7 +14,7 @@ only rebuilds what changed), and places, recording each in
     <root>/owner.token           the owner credential
     <harness home>/skills/agent-knowledge-engine/SKILL.md
     hook entries in each agent harness found on the machine
-    `rules/ake-read-only.rules` in Codex with `--codex-read-policy`
+    `rules/ake-read-only.rules` in Codex with `--install-codex-read-rule`
     `[memory_v2] enabled = false` in Grok's config.toml
 
 `<root>` defaults to `%LOCALAPPDATA%/ake` on Windows and
@@ -24,10 +24,10 @@ Claude Code (`settings.json`), Codex (`hooks.json`) and Grok
 call `ake hook`, which refuses stray documents, keeps what the user said and
 gives a new session the state of the work in its directory. Grok's own
 memory is turned off, unless its configuration already sets it or
-`--keep-harness-memory` is given: no other harness reads it, and it spends
+`--keep-grok-memory` is given: no other harness reads it, and it spends
 a model call after each turn.
 
-It never edits PATH or the environment. `--entry-dir <directory on PATH>`
+It never edits PATH or the environment. `--launcher-dir <directory on PATH>`
 places launchers there that run the installed executable, without a second
 copy of it. When `ake` on PATH is not the installed one, the configuration
 and the installed Skill name the executable by its path. Running it again
@@ -137,7 +137,7 @@ def is_link(path: Path) -> bool:
 def checked_root(text: str) -> Path:
     root = Path(text)
     if not root.is_absolute():
-        raise failure("--root must be an absolute path.")
+        raise failure("--data-root must be an absolute path.")
     for part in (root, *root.parents):
         if part.exists() and is_link(part):
             raise failure(f"{part} is a link; give the directory it points to.")
@@ -580,7 +580,7 @@ def endpoint_of(root: Path) -> str:
 
 
 def install(arguments: argparse.Namespace) -> int:
-    root = checked_root(arguments.root) if arguments.root else default_root()
+    root = checked_root(arguments.data_root) if arguments.data_root else default_root()
     homes = harness_homes(arguments)
     source = Path(arguments.binary).resolve() if arguments.binary else built()
     if not source.is_file():
@@ -607,12 +607,12 @@ def install(arguments: argparse.Namespace) -> int:
         quieted = dict(manifest.get("quieted", {}))
         policies = dict(manifest.get("codex_read_policies", {}))
     policy_file = None
-    if arguments.codex_read_policy:
+    if arguments.install_codex_read_rule:
         if os.name != "nt" or "codex" not in homes:
-            raise failure("--codex-read-policy needs the Windows Codex harness.")
+            raise failure("--install-codex-read-rule needs the Windows Codex harness.")
         policy_file = homes["codex"] / "rules" / CODEX_READ_POLICY
         check_policy(policy_file, policies)
-    elif arguments.codex_read_policy is False:
+    elif arguments.install_codex_read_rule is False:
         for name in policies:
             check_policy(Path(name), policies)
         unplace_policies(policies)
@@ -636,8 +636,8 @@ def install(arguments: argparse.Namespace) -> int:
     put_executable(source, binary, stop)
 
     entries: list[Path] = []
-    if arguments.entry_dir:
-        entries = place_launchers(Path(arguments.entry_dir).resolve(), binary, placed)
+    if arguments.launcher_dir:
+        entries = place_launchers(Path(arguments.launcher_dir).resolve(), binary, placed)
         placed += [str(entry) for entry in entries]
     found = shutil.which("ake")
     on_path = found is not None and Path(found).resolve() in (
@@ -655,11 +655,11 @@ def install(arguments: argparse.Namespace) -> int:
         "max_output_bytes": 32768,
         "deadline_ms": 15000,
     }
-    if arguments.model != "none":
-        local = Path(arguments.model_source).resolve() if arguments.model_source else None
+    if arguments.model_dimensions != "none":
+        local = Path(arguments.model_dir).resolve() if arguments.model_dir else None
         fetch("tokenizer.json", TOKENIZER, root / "model", local)
-        name = Path(TABLES[arguments.model][0]).name
-        table = fetch(name, TABLES[arguments.model], root / "model", local)
+        name = Path(TABLES[arguments.model_dimensions][0]).name
+        table = fetch(name, TABLES[arguments.model_dimensions], root / "model", local)
         document["semantic_enabled"] = True
         document["embedding_model"] = str(table)
     config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -671,8 +671,8 @@ def install(arguments: argparse.Namespace) -> int:
     placed += [str(binary), str(config)]
 
     skill_roots = (
-        [Path(arguments.skill_root).resolve()]
-        if arguments.skill_root
+        [Path(arguments.skill_dir).resolve()]
+        if arguments.skill_dir
         else [home / "skills" for home in homes.values()]
     )
     for skill_root in skill_roots:
@@ -682,8 +682,8 @@ def install(arguments: argparse.Namespace) -> int:
         wired.setdefault(str(file), before)
     if policy_file is not None:
         place_policy(policy_file, codex_read_policy(binary), policies)
-    memory = "kept on: --keep-harness-memory"
-    if "grok" in homes and not arguments.keep_harness_memory:
+    memory = "kept on: --keep-grok-memory"
+    if "grok" in homes and not arguments.keep_grok_memory:
         config_toml = homes["grok"] / "config.toml"
         before = "present" if config_toml.is_file() else "absent"
         if quiet_memory(homes["grok"]) is None:
@@ -691,7 +691,7 @@ def install(arguments: argparse.Namespace) -> int:
         else:
             quieted.setdefault(str(config_toml), before)
             memory = f"off in {config_toml}"
-    elif arguments.keep_harness_memory:
+    elif arguments.keep_grok_memory:
         for quiet, before in list(quieted.items()):
             unquiet_memory(Path(quiet), before)
             del quieted[quiet]
@@ -704,7 +704,7 @@ def install(arguments: argparse.Namespace) -> int:
                 "quieted": quieted,
                 "codex_read_policies": policies,
                 "source_commit": stamp,
-                "model": MODEL if arguments.model != "none" else None,
+                "model": MODEL if arguments.model_dimensions != "none" else None,
             },
             indent=2,
         )
@@ -756,7 +756,7 @@ def remove_tree(path: Path) -> None:
 
 
 def uninstall(arguments: argparse.Namespace) -> int:
-    root = checked_root(arguments.root) if arguments.root else default_root()
+    root = checked_root(arguments.data_root) if arguments.data_root else default_root()
     manifest_path = root / "install.json"
     if not manifest_path.is_file():
         raise failure(f"{manifest_path} is missing: nothing here was installed by this tool.")
@@ -801,33 +801,33 @@ def uninstall(arguments: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    add = commands.add_parser("install")
-    add.add_argument("--root", help="absolute directory for the store and model")
+    add = commands.add_parser("install", allow_abbrev=False)
+    add.add_argument("--data-root", help="absolute directory for the store and model")
     add.add_argument("--binary", help="the built ake executable; default: build this checkout")
     add.add_argument("--harness", default="auto", help="auto, none, or of claude,codex,grok")
     add.add_argument("--claude-home", help="default: CLAUDE_CONFIG_DIR, else ~/.claude")
     add.add_argument("--codex-home", help="default: CODEX_HOME, else ~/.codex")
     add.add_argument("--grok-home", help="default: ~/.grok")
     add.add_argument("--bin-dir", help="where the executable goes; default <root>/bin")
-    add.add_argument("--entry-dir", help="a directory on PATH to place `ake` launchers in")
-    add.add_argument("--skill-root", help="one Skill directory in place of each harness's own")
-    add.add_argument("--model", choices=[*TABLES, "none"], default="512")
-    add.add_argument("--model-source", help="directory holding the model files; no download")
+    add.add_argument("--launcher-dir", help="a directory on PATH to place `ake` launchers in")
+    add.add_argument("--skill-dir", help="one Skill directory in place of each harness's own")
+    add.add_argument("--model-dimensions", choices=[*TABLES, "none"], default="512")
+    add.add_argument("--model-dir", help="directory holding the model files; no download")
     add.add_argument(
-        "--codex-read-policy",
+        "--install-codex-read-rule",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="allow four guarded Windows Codex reads outside the sandbox",
     )
     add.add_argument(
-        "--keep-harness-memory",
+        "--keep-grok-memory",
         action="store_true",
         help="leave Grok's own memory on; default: turned off in its config.toml",
     )
-    remove = commands.add_parser("uninstall")
-    remove.add_argument("--root")
+    remove = commands.add_parser("uninstall", allow_abbrev=False)
+    remove.add_argument("--data-root")
     remove.add_argument("--delete-data", action="store_true")
     arguments = parser.parse_args()
     try:

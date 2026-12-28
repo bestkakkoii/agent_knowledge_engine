@@ -64,9 +64,9 @@ def fetch_source(item: tuple[dict[str, str], Path]) -> tuple[str, Path]:
 
 def main() -> int:
     """Create an isolated verifier with an existing interpreter; install no toolchain."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     parser.add_argument("--destination", type=Path, required=True)
-    parser.add_argument("--github-env", action="store_true")
+    parser.add_argument("--export-to-github-env", action="store_true")
     arguments = parser.parse_args()
     try:
         if sys.version_info < minimum_python:
@@ -149,11 +149,11 @@ def main() -> int:
             ]
         )
         (destination / "verification_receipt.json").write_text(receipt, encoding="utf-8")
-        if arguments.github_env:
+        if arguments.export_to_github_env:
             github_env = os.environ.get("GITHUB_ENV")
             github_path = os.environ.get("GITHUB_PATH")
             if github_env is None or github_path is None:
-                raise ValueError("--github-env requires GITHUB_ENV and GITHUB_PATH")
+                raise ValueError("--export-to-github-env requires GITHUB_ENV and GITHUB_PATH")
             for value in (str(executable), str(executable_directory)):
                 if "\n" in value or "\r" in value:
                     raise ValueError("multiline executable paths are unsupported")

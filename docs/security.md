@@ -74,7 +74,7 @@ because a stored URL or prompt asks for it.
 
 ## Codex Windows read-only exec rule
 
-Opt in with `tools/install.py install --codex-read-policy` when wiring the
+Opt in with `tools/install.py install --install-codex-read-rule` when wiring the
 active Codex home. The rule matches the absolute native executable and
 one of `recall`, `get`, `index` or `resume` followed by `--read-only`.
 For example, pass this literal invocation to Codex's PowerShell tool:

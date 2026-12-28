@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON_SOURCES = ("tools", "tests", "verification_tools")
 CHECKS = (
     (sys.executable, "tools/check_source.py"),
-    (sys.executable, "tools/lock_verification_sources.py", "--check"),
+    (sys.executable, "tools/lock_verification_sources.py", "--check-lock"),
     (sys.executable, "tools/check_contracts.py"),
     (sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"),
     (sys.executable, "-m", "compileall", "-q", *PYTHON_SOURCES),

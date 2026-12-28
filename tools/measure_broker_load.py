@@ -610,9 +610,9 @@ def measure_round(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--binary", required=True)
-    parser.add_argument("--root", required=True)
+    parser.add_argument("--store-root", required=True)
     parser.add_argument("--records", type=int, default=200)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--warmup-seconds", type=float, default=0)
@@ -620,7 +620,7 @@ def main() -> None:
     parser.add_argument("--repetitions", type=int, default=1)
     raw = parser.parse_args()
     binary = cast(str, raw.binary)
-    root = Path(cast(str, raw.root))
+    root = Path(cast(str, raw.store_root))
     records = cast(int, raw.records)
     clients = cast(int, raw.clients)
     warmup_seconds = cast(float, raw.warmup_seconds)

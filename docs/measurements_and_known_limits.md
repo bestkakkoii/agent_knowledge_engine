@@ -13,7 +13,7 @@ python tools/verify.py
 CI runs this command on Windows and Linux. It checks source rules, contracts,
 the verifier lock, Python syntax and types, formatting, lint and both test suites.
 Run gitleaks before each commit. For a change to how a store is read or written,
-run `python tools/check_store_compatibility.py --old <ake of main> --new <ake of the candidate>`.
+run `python tools/check_store_compatibility.py --earlier-binary <ake of main> --later-binary <ake of the candidate>`.
 
 `cargo test` covers, among others: a failed or panicking write job changes
 nothing; concurrent revisions all commit; a broker that exits just before the
@@ -140,7 +140,7 @@ unanswerable question costs:
 One task is 2.9 points, so differences of one or two tasks between rows are
 not findings. The first version of recall scored 34% on the split form. The
 broker starts in 0.3 s with the 103 MB model. The corpus and tasks are
-private to the development host; the tool takes any corpus and `--model`.
+private to the development host; the tool takes any corpus and `--model-table`.
 The tasks were written by the developer of the engine from the documents'
 descriptions, which favours a ranking by names; agents asking in their own
 words have not been measured.
@@ -345,4 +345,4 @@ fixed and leaves this table.
 | Grok is given earlier work and page hints at its first tool call that a hook sees, not before; a turn with no such call is given nothing. Its hook then runs on every tool call, 34 to 50 ms each. Each Grok session leaves two forgotten pages in the `work` space. In a session that is not `grok -p` its hooks wait until the folder is trusted, and Codex needs new hooks trusted once. | Harness limits. | `src/harness_hooks_and_kept_work.rs` `hook` |
 | Grok also loads the hooks in the settings of Claude Code unless its `[compat.claude] hooks` is off. | The prompt is then kept once; whether Grok runs the tool-call hook twice there is not observed. | `tools/install.py` |
 | A page is checked for the paths it cites only on Windows, for drive paths, eight per page, and only in the text shown. A path is read up to a quote, a bracket or punctuation, ASCII or full-width, and counts as there when any reading of it up to six words exists. A gone path that holds a space is named by its first word. A path followed by `*`, `?`, `<`, `{`, `$` or `%` is a pattern or a placeholder and is not checked; an example path that was never on the host is named as gone. UNC paths, relative paths and paths written with `~` or a variable are not checked. | The pages in use cite Windows drive paths. Each reading checked costs a file lookup, and a path is reported only when no reading exists, so a path that is there is never named. | `src/operations/pages.rs` `missing_paths` |
-| The installer puts `ake` on PATH only when given `--entry-dir`; otherwise agents are told the full path. | The installer never edits PATH; a host that wants `ake` there names the directory. | `tools/install.py` |
+| The installer puts `ake` on PATH only when given `--launcher-dir`; otherwise agents are told the full path. | The installer never edits PATH; a host that wants `ake` there names the directory. | `tools/install.py` |

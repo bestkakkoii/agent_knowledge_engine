@@ -7,7 +7,7 @@ build then revises a page, empties the aliases and links of another, backs
 the store up and restores it as a second store; the earlier build reads
 both stores again. Nothing is written outside a temporary directory.
 
-    python tools/check_store_compatibility.py --old <earlier ake> --new <new ake>
+    python tools/check_store_compatibility.py --earlier-binary <earlier ake> --later-binary <new ake>
 
 Exit status 0 when everything matches; otherwise the differences are
 printed and the status is 1.
@@ -174,11 +174,11 @@ def check(old: str, new: str, root: Path) -> tuple[list[str], list[str]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--old", required=True, help="the earlier ake executable")
-    parser.add_argument("--new", required=True, help="the new ake executable")
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--earlier-binary", required=True, help="the earlier ake executable")
+    parser.add_argument("--later-binary", required=True, help="the new ake executable")
     arguments = parser.parse_args()
-    old, new = str(arguments.old), str(arguments.new)
+    old, new = str(arguments.earlier_binary), str(arguments.later_binary)
     with tempfile.TemporaryDirectory(prefix="ake-upgrade-") as directory:
         root = Path(directory)
         try:
