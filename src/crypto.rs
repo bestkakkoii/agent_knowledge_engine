@@ -350,7 +350,10 @@ fn has_token(text: &str, prefix: &str, length: usize, allowed: impl Fn(u8) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_base64, encode_base64, hex_encode, looks_like_secret, sha256};
+    use super::{
+        TraceChoice, adopt_trace, decode_base64, encode_base64, hex_encode, looks_like_secret,
+        sha256, trace_id, valid_trace,
+    };
 
     #[test]
     fn secrets_are_found_and_prose_is_not() {
