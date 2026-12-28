@@ -245,7 +245,6 @@ pub fn written_by(command: &str) -> Vec<String> {
             (Some(_), _) => word.push(ch),
             (None, '\'' | '"') => quote = Some(ch),
             (None, '>') => {
-                // `2>` and `&>` name a stream, not a file.
                 if word.chars().all(|ch| ch.is_ascii_digit() || ch == '&') {
                     word.clear();
                 }
@@ -256,7 +255,6 @@ pub fn written_by(command: &str) -> Vec<String> {
                 pieces.push(Piece::Redirect);
             }
             (None, ';' | '|' | '&' | '(' | ')' | '\n') => {
-                // `>&2` copies a stream.
                 if ch == '&' && matches!(pieces.last(), Some(Piece::Redirect)) && word.is_empty() {
                     pieces.pop();
                     let _ = chars.next_if(|next| next.is_ascii_digit());
@@ -277,8 +275,6 @@ pub fn written_by(command: &str) -> Vec<String> {
     let mut redirected = false;
     let mut first = true;
     let mut moving = false;
-    // Where relative paths now start: None for the session's directory,
-    // Some(None) for a directory that cannot be known.
     let mut moved: Option<Option<String>> = None;
     let mut target = |word: String, moved: &Option<Option<String>>| {
         if unknowable(&word) {
@@ -470,8 +466,6 @@ mod tests {
             "/home/agent/memory/feedback_review_style.md",
             "/home/agent/orca/chat-scratch/7230/report.md",
             "/data/claude_temp/session/notes.md",
-            // A test repository inside a session scratchpad, refused by a
-            // build of 2026-12-07 before scratchpads were exempt.
             "/data/session/scratchpad/gitleaks_gate/agent_probe_A/notes.txt",
             "/repo/notes",
             "/backup/archives/fix_20261207/README.txt",
@@ -493,7 +487,6 @@ mod tests {
         ] {
             assert!(outside_of(Path::new(path), repository), "{path}");
         }
-        // Run results are data; a knowledge name there is caught by name.
         assert!(!outside_of(Path::new("/output/result.txt"), repository));
         assert!(knowledge(Path::new("/ake-guard-none/output/findings.txt")));
         assert!(!knowledge(Path::new("/ake-guard-none/output/report.json")));
@@ -537,8 +530,6 @@ mod tests {
             ["/dev/null"]
         );
         assert!(written_by("grep -n report src/lib.rs").is_empty());
-        // A `cd` moves where a relative target lands; a variable is not
-        // guessed at.
         assert_eq!(
             written_by("cd scratchpad && cat > review.md"),
             ["scratchpad/review.md"]

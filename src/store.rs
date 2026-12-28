@@ -517,7 +517,6 @@ fn index_key(index: &Index, row: &Row) -> Result<Option<Vec<u8>>> {
     for column in index.columns {
         match row.part(column)? {
             Some(part) => parts.push(part),
-            // A null column is not indexed.
             None => return Ok(None),
         }
     }
@@ -590,7 +589,6 @@ fn write_uncertain(lost: &error::Error) -> error::Error {
 /// The store cannot be used any more through the handles this process holds.
 fn lost(error: &fjall::Error) -> bool {
     match error {
-        // A journal write or flush failed before: Fjall refuses all writes.
         fjall::Error::Poisoned => true,
         fjall::Error::Io(io) | fjall::Error::Storage(fjall::LsmError::Io(io)) => device_gone(io),
         _ => false,
@@ -792,7 +790,6 @@ pub trait Reader {
         starts: &str,
         limit: usize,
     ) -> Result<Vec<(String, Value)>> {
-        // No closing separator: the last part is a prefix.
         let prefix = key_of(CATALOG, &[namespace_id, starts]);
         catalog_entries(&self.raw_scan(Space::Index, &prefix, limit)?)
     }
@@ -1245,7 +1242,6 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        // Closing the queue lets the writer finish what is queued and stop.
         self.queue.take();
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
@@ -1431,8 +1427,6 @@ fn write_loop(db: &Database, spaces: &Spaces, pending: &mpsc::Receiver<Request>)
                     group: &group,
                     local: Overlay::new(),
                 };
-                // One job that panics fails alone. Its changes are dropped
-                // with its overlay and the writer keeps serving.
                 let job = request.job;
                 let outcome =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut txn)))
@@ -1487,8 +1481,6 @@ mod tests {
 
     #[test]
     fn lost_device_is_its_own_code_and_other_failures_are_not() {
-        // `storage` of a lost device marks this whole process lost, which
-        // would fail every other test here; check the parts instead.
         let other = storage(fjall::Error::Locked);
         assert_eq!(other.stable, "ake.storage.storage_operation_rejected");
         assert!(!is_lost());
@@ -1555,7 +1547,6 @@ mod tests {
     fn key_parts_survive_separator_bytes() {
         let key = key_of("r", &["a\0b", "c\u{1}d", ""]);
         assert_eq!(parts_of(&key).expect("parts"), vec!["a\0b", "c\u{1}d", ""]);
-        // "ns1" must not be a prefix of "ns10".
         assert!(!key_of("r", &["ns10", "x"]).starts_with(&prefix_of("r", &["ns1"])));
     }
 

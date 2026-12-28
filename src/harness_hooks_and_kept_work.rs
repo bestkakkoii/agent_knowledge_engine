@@ -129,7 +129,6 @@ fn print(text: &str) {
 
 pub fn run(arguments: &Arguments) -> Result<i32> {
     if arguments.command == "hook" {
-        // A hook that fails must not stop the agent it watches.
         match hook(arguments) {
             Ok(text) => print(&text),
             Err(error) => {
@@ -161,8 +160,6 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
         "handoff" if arguments.done => close(&engine, &work)?,
         "handoff" => {
             let title = format!("State of work at {}", work.place.display());
-            // The state is a page: it is written whole, or one section of
-            // it or an addition as `remember` takes them.
             let page = arguments.for_page(work.page("state"), &truncate(&title, 200));
             let mut payload = page_commands::payload_of(&page)?;
             if let Value::Object(fields) = &mut payload {
@@ -187,8 +184,6 @@ pub fn run(arguments: &Arguments) -> Result<i32> {
                     )
                 })?;
             let path = here()?.join(local(path));
-            // One allowance must not switch the rule off for a whole place
-            // of work or for more than one.
             let place = stray_document_rules::place_of(&here()?);
             let names = path
                 .components()
@@ -325,8 +320,6 @@ fn clip(text: &str, tokens: usize) -> (String, bool) {
         shown.push('\n');
     }
     if shown.is_empty() {
-        // One line longer than the allowance: a non-ASCII character is a
-        // token and four ASCII characters are one.
         let mut left = tokens * 4;
         shown = text
             .chars()
@@ -382,7 +375,6 @@ fn resume(
         if part != "last" {
             return kept;
         }
-        // The newest reply, or the page replies were all written to before.
         [kept, reply]
             .into_iter()
             .flatten()
@@ -391,13 +383,9 @@ fn resume(
     let closed = page("closed").map_or("", |page| field(page, "at"));
     let summarized = page("summary").map_or("", |page| field(page, "at"));
     let mut out = String::new();
-    // A quarter is held back for what the user said: a summary retells
-    // it, and only the kept messages have it word for word.
     let held = budget / 4;
     let mut left = budget - held;
-    // Each is shown when it is newer than what was shown before it.
     let mut since = closed;
-    // A state the agent wrote carries the instructions given before it.
     let mut heard = closed;
     let parts = [
         ("state", "state written by the agent here", budget / 2),
@@ -412,9 +400,7 @@ fn resume(
         let Some(page) = page(part).filter(|page| field(page, "at") > since) else {
             continue;
         };
-        // A summary kept before the draft was left out still holds it.
         let (text, cut) = clip(digest(field(page, "text")), share.min(left));
-        // A state written before the last compaction is no longer current.
         let older = part == "state" && summarized > field(page, "at");
         out.push_str(&format!(
             "{label}, {}{}:\n{text}\n",
@@ -439,9 +425,6 @@ fn resume(
             heard = field(page, "at");
         }
     }
-    // What the user typed comes whole. Long messages, pasted or sent by
-    // a machine, share what is left, and the oldest of them go first when
-    // that is too little: mail does not push out a one-line instruction.
     let prefix = work.page("said.");
     let mut said = pages
         .iter()
@@ -548,9 +531,6 @@ fn hook(arguments: &Arguments) -> Result<String> {
     if !event.camel {
         return Ok(text);
     }
-    // Grok discards what a session-start hook or a prompt hook prints, and
-    // gives a model what a tool-call hook returns as context. What those
-    // two have to say waits in a page for the next tool call of the session.
     let part = |part: &str| {
         let session = stray_document_rules::slug(event.text("session_id", "sessionId"));
         format!("pending.{session}.{part}")
@@ -585,7 +565,6 @@ fn hook(arguments: &Arguments) -> Result<String> {
             )])
             .canonical())
         }
-        // A turn that called no tool leaves nothing for the next one.
         "stop" => waiting(arguments, &work, [part("start"), part("prompt")]).map(|_| text),
         _ => Ok(text),
     }
@@ -641,8 +620,6 @@ fn answer(
             Ok(String::new())
         }
         "stop" => {
-            // Each reply is a page of its own, so it expires whole with
-            // the rest of the work, as a page revised at every reply cannot.
             let reply = event.text("last_assistant_message", "lastAssistantMessage");
             let stamp = time_utc::now().replace(['-', ':'], "");
             let part = format!(
@@ -661,8 +638,6 @@ fn answer(
                     return Ok(String::new());
                 }
             };
-            // A context that was only compacted, resumed or forked still
-            // holds the work; one line says where the rest is.
             Ok(match event.text("source", "source") {
                 "compact" | "resume" | "fork" | "load" if !text.is_empty() => format!(
                     "work state and the user's messages verbatim: `{} resume`",
@@ -932,7 +907,6 @@ fn mirrored(arguments: &Arguments, owner: &str, path: &Path, content: &str) -> R
     if content.trim().is_empty() {
         return Ok(());
     }
-    // Front matter between `---` lines describes the memory; the rest is it.
     let (front, body) = match content.trim_start().strip_prefix("---") {
         Some(rest) => rest.split_once("\n---").unwrap_or(("", content)),
         None => ("", content),
@@ -986,11 +960,7 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
             continue;
         }
         let engine = Engine::open(arguments)?;
-        // Named as knowledge and outside every repository, it is knowledge
-        // whoever asked for the file: no allowance lets it through.
         let knowledge = stray_document_rules::knowledge(&path);
-        // Otherwise the file, or a directory it lies in, may have been
-        // allowed. Without an engine to ask, the file is let through.
         if !knowledge {
             let allowances = path
                 .ancestors()
@@ -1008,8 +978,6 @@ fn guarded(arguments: &Arguments, event: &Event, directory: &Path) -> Result<Str
                 continue;
             }
         }
-        // Grok gives the model the first 256 characters of a refusal, so
-        // each way out is named before that and the rest comes last.
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -1064,9 +1032,6 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
     }
     let now = time_utc::now();
     let body = truncate(prompt, LONGEST);
-    // A harness that also reads the hook file of another harness runs this
-    // hook twice for one prompt. Pages of one second are in no order, so
-    // the newest few are looked at.
     let newest = engine.ask(
         "get",
         &Value::object([
@@ -1090,7 +1055,6 @@ fn prompted(engine: &Engine, work: &Work, event: &Event) -> Result<String> {
             &hashes_and_random_ids::random_id()?[..4]
         ));
         let title = dispatch_task(prompt).lines().next().unwrap_or(prompt);
-        // A message shaped like a credential is refused, which is right.
         engine.ask(
             "remember",
             &Value::object([

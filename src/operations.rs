@@ -141,8 +141,6 @@ pub async fn initialize(config: &Config) -> Result<Value> {
     }
     platform::reject_reparse(&config.data_root)?;
     if config.data_root.exists() {
-        // An init that stopped before creating the store leaves only the
-        // stage directory. Without a store no staged credential committed.
         let entries = std::fs::read_dir(&config.data_root)
             .map_err(|error| invalid("store", error.to_string()))?;
         for entry in entries {
@@ -335,12 +333,10 @@ fn settle_stages(root: &Path, view: &dyn Reader) -> Result<StageReport> {
 
 fn settle_stage(root: &Path, view: &dyn Reader, id: &str) -> Result<Option<PathBuf>> {
     let Some(row) = view.get(&CREDENTIALS, &[id])? else {
-        // The row never committed, so the token never became valid.
         credential_stage::discard_stage(root, id)?;
         return Ok(None);
     };
     if !row.is_null("revoked_at")? {
-        // A revoked token is not worth publishing.
         credential_stage::discard_stage(root, id)?;
         return Ok(None);
     }
@@ -517,8 +513,6 @@ impl Service {
     }
 
     fn status_document(&self) -> Value {
-        // One small read, so a broker whose handles died with a lost volume
-        // finds out here and says so instead of `accepting: true`.
         let _ = self.store.snapshot().meta("schema_version");
         Value::object([
             ("schema_version", Value::from(1)),
@@ -629,8 +623,6 @@ pub(crate) fn authorize(
     action: &str,
 ) -> Result<()> {
     record_field_checks::id(namespace_id, "namespace")?;
-    // The owner can issue itself any grant, so asking it to do so first
-    // would add a step and no protection.
     if session.owner_admin {
         return if view.exists(&NAMESPACES, &[namespace_id])? {
             Ok(())

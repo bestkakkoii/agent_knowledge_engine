@@ -218,7 +218,6 @@ impl Model {
     pub fn page<'a>(&self, names: impl Iterator<Item = &'a str>, body: &str) -> Vec<u8> {
         let mut ids = Vec::new();
         for name in names {
-            // A key is words joined by separators, not a sentence.
             let words = name.replace(['.', '-', '_', '/'], " ");
             self.ids(&words, LIMIT, &mut ids);
         }
@@ -445,7 +444,6 @@ mod tests {
 
     #[test]
     fn what_all_pages_share_does_not_make_a_text_near_them() {
-        // Two subjects on two axes and a third axis every text leans on.
         let page = |subject: [f32; 2]| pack(&[subject[0], subject[1], 1.0]);
         let pages = (0..40)
             .map(|at| page(if at % 2 == 0 { [1.0, 0.0] } else { [0.0, 1.0] }))
@@ -457,11 +455,9 @@ mod tests {
         let middle = middle(pages.iter().map(Vec::as_slice), 3);
         let none = vec![0.0; 3];
 
-        // A text on neither subject is near every page only by what all share.
         let general = unit([0.0, 0.0, 1.0]);
         assert!(similarity(&general, &pages[0]) > 0.7);
         assert!(Query::new(&general, &middle).similarity(&pages[0]) < 0.2);
-        // A text on a subject stays near its pages and leaves the others.
         let first = unit([1.0, 0.0, 1.0]);
         let about = Query::new(&first, &middle);
         assert!(
@@ -470,11 +466,8 @@ mod tests {
             about.similarity(&pages[0])
         );
         assert!(about.similarity(&pages[1]) < 0.0);
-        // With no middle it is the plain cosine.
         let plain = Query::new(&first, &none).similarity(&pages[1]);
         assert!((plain - similarity(&first, &pages[1])).abs() < 1e-6);
-        // Few pages say little about what all share: one page is not
-        // taken out of itself.
         let alone = super::middle(pages[..1].iter().map(Vec::as_slice), 3);
         assert!(Query::new(&first, &alone).similarity(&pages[0]) > 0.9);
         assert_eq!(Query::new(&[0.0; 3], &middle).similarity(&pages[0]), 0.0);

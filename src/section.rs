@@ -118,7 +118,6 @@ mod tests {
     #[test]
     fn a_section_runs_to_the_next_heading_of_its_level() {
         assert_eq!(sections(BODY).len(), 3);
-        // The whole heading wins over a longer one that holds it.
         let state = shown("state");
         assert!(state.starts_with("## State\nOne."), "{state}");
         assert!(state.contains("# no heading"), "{state}");

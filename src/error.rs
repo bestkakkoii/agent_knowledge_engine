@@ -21,15 +21,10 @@ pub enum Code {
 impl Code {
     pub fn exit_code(self) -> i32 {
         match self {
-            // usage
             Self::InvalidInput => 2,
-            // refused: a valid request the state or a rule refuses
             Self::CapabilityUnavailable | Self::Conflict | Self::BudgetExceeded => 3,
-            // not_found and denied share exit 4; the code tells them apart
             Self::NotFound | Self::AccessDenied => 4,
-            // unavailable
             Self::Unavailable => 6,
-            // internal, including a broken store invariant
             Self::CorruptData | Self::Internal => 1,
         }
     }

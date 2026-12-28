@@ -57,7 +57,6 @@ pub fn tokens(original: &str) -> Vec<String> {
         }
         index += 1;
     }
-    // A word is indexed as its stem, so `tests` finds `testing`.
     for token in &mut out {
         if let Some(stemmed) = crate::stem::stem(token) {
             *token = stemmed;

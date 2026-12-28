@@ -64,7 +64,6 @@ pub fn run() -> Result<i32> {
     match execute(&args) {
         Ok(code) => Ok(code),
         Err(error) => {
-            // Agent commands render their own failures. This is an engine command.
             let trace = trace_id::current_trace();
             if matches!(args.as_slice(), [.., serve, start] if serve == "serve" && start == "start")
             {
@@ -392,7 +391,6 @@ fn explicit_trace(args: &[String]) -> Option<&str> {
 }
 
 fn print_help() {
-    // Agents read the commands they use first; the engine's own follow.
     println!(
         "ake {CONTRACT_VERSION} ({BUILD_COMMIT})\n\n{}\n\n\
          Engine commands (JSON in and out):\n  \

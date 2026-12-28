@@ -318,8 +318,6 @@ impl Parser<'_> {
             return Err(invalid("json", "JSON exceeds depth 64."));
         }
         let mut fields: Vec<(String, Value)> = Vec::new();
-        // Names seen so far, kept once an object is too large to search
-        // member by member: a vocabulary has hundreds of thousands.
         let mut names: Option<HashSet<String>> = None;
         loop {
             self.skip();

@@ -137,8 +137,6 @@ fn step_1(text: &mut Vec<u8>) {
             text.push(b'e');
         }
     }
-    // Porter's later rule: only after a consonant that is not the first
-    // letter, so `deploy` and `deployment` keep the same stem.
     let last = text.len() - 1;
     if text[last] == b'y' && last >= 2 && consonant(text, last - 1) {
         text[last] = b'i';

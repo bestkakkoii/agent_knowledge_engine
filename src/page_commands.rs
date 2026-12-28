@@ -153,7 +153,6 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
             | "--link" | "--work" | "--replace" | "--with" | "--append" | "--checked"
             | "--section" | "--body-file" | "--key" => {
                 let Some(value) = args.get(index) else {
-                    // The general parser reports flags of the other commands.
                     if parsed.command.is_empty() {
                         return Ok(None);
                     }
@@ -166,7 +165,6 @@ fn parse(args: &[String]) -> Result<Option<Arguments>> {
                     "--link" => parsed.links.push(value.clone()),
                     "--replace" => parsed.replaced.push(value.clone()),
                     "--with" => parsed.replacing.push(value.clone()),
-                    // The name other tools on an agent's path give this flag.
                     "--key" => parsed.operands.push(value.clone()),
                     "--body-file" => parsed.single.push(("--file".to_string(), value.clone())),
                     _ => parsed.single.push((arg.to_string(), value.clone())),
@@ -291,7 +289,6 @@ fn run_agent(arguments: &Arguments) -> Result<i32> {
     match call(
         &config,
         config_path.as_deref(),
-        // A status is one field of a page, written like the others.
         match arguments.command.as_str() {
             "status" => "remember",
             command => command,
@@ -429,8 +426,6 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
             put("budget", number(arguments, "--budget")?);
             put("max_pages", number(arguments, "--pages")?);
             put("scope", text("--scope"));
-            // For measuring retrieval: `topk` is plain ranking, `hint` what
-            // a prompt hook names.
             put("strategy", text("--strategy"));
         }
         "get" => {
@@ -482,8 +477,6 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
                 }
                 (0, 0, None) => {
                     let body = body_of(arguments)?.replace("\r\n", "\n");
-                    // A leading markdown heading is the title when none is
-                    // given, and moves there so the page says it once.
                     let heading = body
                         .trim_start()
                         .lines()
@@ -497,7 +490,6 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
                             let rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
                             (Some(heading), rest.to_string())
                         }
-                        // A revision keeps its title.
                         (None, None) => (None, body),
                     };
                     put("title", title.map(Value::from));
@@ -515,7 +507,6 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
                 }
                 (0, 0, Some(added)) if !whole && section.is_none() => {
                     put("title", text("--title"));
-                    // `--append -` reads the added text from standard input.
                     let added = if added == "-" {
                         let mut text = String::new();
                         std::io::stdin()
@@ -547,8 +538,6 @@ pub(crate) fn payload_of(arguments: &Arguments) -> Result<Value> {
                     "--no-aliases and --no-links take the place of --alias and --link.",
                 ));
             }
-            // A revision keeps the aliases and links it does not state;
-            // these state that there are none.
             if arguments.no_aliases {
                 put("aliases", Some(Value::Array(Vec::new())));
             }
@@ -608,11 +597,9 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: the broker outlives
-        // this command and does not receive its console signals.
-        command.creation_flags(0x0000_0200 | 0x0800_0000);
-        // Whoever captures this command's output waits for every holder of
-        // the pipe to close it. The broker must not be one of them.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         command.inherit_handles(false);
     }
     let mut spawn = || {
@@ -631,16 +618,11 @@ fn start_broker(config: &Config, config_path: &str) -> Result<()> {
             Ok(_) => return Ok(()),
             Err(error) => error,
         };
-        // A broker that was just stopped holds the store for a moment after
-        // it stops answering, and one started meanwhile gives up. Start
-        // another until one stays.
         if let Some(status) = broker
             .try_wait()
             .map_err(|error| broker_io("wait", &error))?
         {
             last_exit = Some(startup_exit(&cleanup.0, &trace, status));
-            // Fail at once while the volume of the store is gone, instead of
-            // starting brokers that cannot open it until the deadline.
             if let Err(mut error) = crate::store::probe_volume(&config.data_root) {
                 error.message.push_str(&format!(" Starts: {starts}."));
                 return Err(error);
@@ -816,7 +798,6 @@ fn render_card(out: &mut String, page: &Value, command: &str) {
     if !aliases.is_empty() {
         out.push_str(&format!("aliases: {}\n", aliases.join(", ")));
     }
-    // A recall leaves out who points here: `get` shows it.
     let links = items(page, "links")
         .iter()
         .filter(|link| command != "recall" || field(link, "direction") != "in")

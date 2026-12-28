@@ -225,8 +225,6 @@ pub fn credential_issue(service: &Service, session: &Session, payload: &Value) -
     let scope = namespace_id.clone();
     let root = service.data_root.clone();
     {
-        // A replayed key returns its original receipt. It must not stage a
-        // second token or trip over its own published output file.
         let view = service.store.snapshot();
         if let Some(replayed) = begin_idempotent(
             &view,
@@ -314,8 +312,6 @@ fn publish_issued(root: &Path, own: Option<&str>, receipt: Value) -> Result<Valu
     {
         credential_stage::discard_stage(root, own)?;
     }
-    // A concurrent replay may finish the same publication first. Only a
-    // stage that is still pending afterwards is a failure.
     if credential_stage::list_ids(root)?.contains(&committed)
         && let Err(error) = credential_stage::publish_stage(root, &committed)
         && credential_stage::list_ids(root)?.contains(&committed)
@@ -483,7 +479,6 @@ pub fn compile_commit(
     service
         .store
         .write(store::request_deadline(service.deadline_ms), move |txn| {
-            // A replay returns its receipt even though its plan is consumed.
             if let Some(replayed) = begin_idempotent(
                 &*txn,
                 &namespace_id,
@@ -575,8 +570,6 @@ pub fn compile_prepare(service: &Service, session: &Session, payload: &Value) ->
         ]));
     }
     let namespace = namespace_row(&view, &namespace_id)?;
-    // The plan is named by what it was prepared from, so preparing the same
-    // plan again returns it instead of storing a second one.
     let plan_id = json::canonical_hash(&Value::object([
         ("namespace_id", Value::from(namespace_id.as_str())),
         ("principal_id", Value::from(session.principal_id.as_str())),
@@ -737,8 +730,6 @@ pub(super) fn write_batch(
     )? {
         return Ok(replayed);
     }
-    // Authority is decided here, on the state this job writes into, from
-    // what the batch actually contains. The command name grants nothing.
     credential_live(&*txn, session)?;
     for action in required_actions(operation, batch)? {
         authorize(&*txn, session, namespace_id, action)?;
@@ -915,7 +906,6 @@ fn withdraw_one(txn: &mut WriteTxn<'_>, namespace_id: &str, value: &Value) -> Re
             continue;
         };
         if record.integer("eligible")? != 1 {
-            // Already ineligible: its count, postings and repair job exist.
             continue;
         }
         record.set("eligible", Value::from(0))?;
@@ -1207,10 +1197,6 @@ fn validate_dependencies(
             ));
         }
     }
-    // The new revision replaces what the record depended on before, so the
-    // walk starts at what it names and follows what those records hold. A
-    // cycle is a way back to the record; reaching another record twice is
-    // not one.
     let mut stack: Vec<String> = edges.into_iter().map(|(_, to)| to).collect();
     let mut seen = BTreeSet::new();
     while let Some(current) = stack.pop() {
@@ -1355,7 +1341,6 @@ pub fn query(
             ("hybrid", Some(model)) => hybrid_ranking(&view, &namespace_id, text, model)?,
             _ => return Err(invalid("query", "Query strategy is not recognized.")),
         };
-        // One more than the limit shows whether the result is complete.
         load_hits(
             &view,
             &namespace_id,
@@ -1775,7 +1760,6 @@ pub fn record_generalize(
             )? {
                 return Ok(replayed);
             }
-            // The source must be the current head of its record.
             let source_row = txn
                 .get(&REVISIONS, &[&source, &source_revision])?
                 .ok_or_else(|| missing("generalize"))?;
@@ -1984,7 +1968,6 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
         &["namespace_id", "space", "expire_days"],
         "maintain",
     )?;
-    // A namespace is named by its id, or by the name agents give its space.
     let namespace_id = match payload.get("space").and_then(Value::as_str) {
         Some(space) => service
             .store
@@ -2007,7 +1990,6 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
     let cutoff = expire_days
         .map(|days| time_utc::plus_days(&time_utc::now(), -days))
         .transpose()?;
-    // What to remove is read outside the write, which only removes it.
     let expiry = match &cutoff {
         Some(cutoff) => {
             let view = service.store.snapshot();
@@ -2064,8 +2046,6 @@ pub fn maintain_run(service: &Service, session: &Session, payload: &Value) -> Re
                             "A repair job names a record that does not exist.",
                         )
                     })?;
-                // Counting the visit rotates the bounded window, so a long
-                // queue of unrepaired records cannot hide a settled job.
                 job.set("attempts", Value::from(attempts + 1))?;
                 if record.integer("eligible")? == 1 || record.str("lifecycle")? != "active" {
                     job.set("state", Value::from("succeeded"))?;
@@ -2160,8 +2140,6 @@ fn choose(view: &dyn Reader, namespace_id: &str, cutoff: &str) -> Result<Expiry>
     };
     for row in view.scan(&RECORDS, &[namespace_id])? {
         let document = json::parse(row.str("document_json")?.as_bytes())?;
-        // A decision, such as an allowance the guard reads, holds until an
-        // agent takes it back.
         let decided = document.get("kind").and_then(Value::as_str) == Some("decision");
         if decided || at(&document).as_str() >= cutoff {
             continue;
@@ -2300,8 +2278,6 @@ pub fn bundle_export(service: &Service, session: &Session, payload: &Value) -> R
     let mut revisions = Vec::new();
     for row in view.scan(&REVISIONS, &[&namespace_id])? {
         let mut revision = json::parse(row.str("document_json")?.as_bytes())?;
-        // A page an agent wrote before revisions named it says nothing of
-        // what supersedes it, which is nothing.
         if revision.get("superseded_by").is_none()
             && let Value::Object(fields) = &mut revision
         {
@@ -2396,8 +2372,6 @@ pub fn bundle_import(
         );
         evidence.push(cloned);
     }
-    // Every identifier is mapped before any is rewritten: a revision may be
-    // listed before the parent it names.
     for item in array_field(&bundle, "revisions", "import")? {
         for field in ["record_id", "revision_id"] {
             let old = json::string_field(item, field, "import")?.to_string();
@@ -2415,8 +2389,6 @@ pub fn bundle_import(
         );
         revisions.push(cloned);
     }
-    // A revision is written on its parent: lower numbers first, whatever
-    // order the bundle lists them in.
     revisions.sort_by_key(|revision| {
         revision
             .get("revision_number")
@@ -2545,8 +2517,6 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
         ));
     }
     let model = Model::configured(config)?;
-    // The store is built beside its place and moved there whole, so a
-    // restore that fails leaves no store, not a half-filled one.
     let staging = database.with_file_name(format!("store.restoring-{}", random_id()?));
     let content = content.clone();
     let deadline = store::request_deadline(config.deadline_ms);
@@ -2559,8 +2529,6 @@ pub async fn restore_backup(config: &Config, backup_path: &Path, token: &str) ->
                     .unwrap_or(&[])
                 {
                     let mut object = object.clone();
-                    // A new generation: a write prepared against the store
-                    // the backup came from is refused, not applied to this.
                     if table.name == NAMESPACES.name {
                         set_field(&mut object, "epoch", Value::from(random_id()?));
                     }
@@ -2681,7 +2649,6 @@ pub fn embed_missing(store: &Store, model: Option<Arc<Model>>, deadline_ms: i64)
         let model = Arc::clone(&model);
         store.write(store::request_deadline(deadline_ms), move |txn| {
             for (namespace_id, record_id) in chunk {
-                // Read again inside the write: the page may have changed.
                 let Some(row) = txn.get(&RECORDS, &[&namespace_id, &record_id])? else {
                     continue;
                 };

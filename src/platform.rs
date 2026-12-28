@@ -87,7 +87,6 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    // A directory without the search bit cannot hold the owner's own files.
     let mode = if path.is_dir() { 0o700 } else { 0o600 };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
@@ -314,8 +313,6 @@ pub mod pipe {
             return Ok(count as usize);
         }
         let error = io::Error::last_os_error();
-        // Cancellation can race completion. The kernel must release the operation and
-        // its buffer before either can go out of scope.
         unsafe {
             CancelIoEx(file, operation);
             GetOverlappedResult(file, operation, &mut count, 1);
@@ -997,8 +994,6 @@ pub fn inspect_process(pid: u32) -> ProcessQuery {
 #[cfg(windows)]
 fn filetime_unix_ms(low: u32, high: u32) -> u128 {
     let ticks = (u64::from(high) << 32) | u64::from(low);
-    // 100 ns ticks from 1601-01-01 to 1970-01-01. One zero short makes every
-    // live process look newer than its lock and clears an unproven pid.
     const FILETIME_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
     let unix_100ns = ticks.saturating_sub(FILETIME_UNIX_EPOCH_100NS);
     u128::from(unix_100ns / 10_000)
@@ -1186,8 +1181,6 @@ pub fn utc_offset_seconds() -> i64 {
     let (mut now, mut there) = (0_u64, 0_u64);
     let (mut utc, mut local) = ([0_u16; 8], [0_u16; 8]);
     // SAFETY: each pointer is to a local of the size the call documents:
-    // FILETIME is two 32-bit halves of a 64-bit count and SYSTEMTIME eight
-    // 16-bit fields; a null zone means the active one.
     let known = unsafe {
         GetSystemTimeAsFileTime(&mut now);
         now -= now % TICKS.unsigned_abs();

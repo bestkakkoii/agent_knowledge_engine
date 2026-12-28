@@ -207,8 +207,6 @@ pub fn call(config: &Config, operation: &str, payload: &Value) -> Result<CallRes
     let token = operations::read_token(&config.credential_file)?;
     let connected = pipe::connect(&config.endpoint);
     if connected.is_err() {
-        // No broker answers. While the store volume is gone a new one cannot
-        // open it either: name the lost store instead of starting brokers.
         crate::store::probe_volume(&config.data_root)?;
     }
     let mut client = connected.map_err(|error| {
@@ -286,7 +284,6 @@ pub fn serve(config: &Config) -> Result<i32> {
     let service = runtime.block_on(operations::open_service(config))?;
     let lock = acquire_lock(&config.data_root)?;
     let trace = trace_id::current_or_new();
-    // No connection is accepted yet, so no credential issue is in flight.
     let recovery_trace = trace_id::trace_id();
     trace_id::set_trace(recovery_trace.clone());
     let recovered = runtime.block_on(service.recover_credentials());
@@ -314,8 +311,6 @@ pub fn serve(config: &Config) -> Result<i32> {
         }
     };
     {
-        // A lost store volume ends this broker; the next call starts a new
-        // one that replays the journal (see `store::on_lost`).
         let stop = Arc::clone(&service.stop);
         let endpoint = config.endpoint.clone();
         crate::store::on_lost(Box::new(move |lost_trace, error| {
@@ -328,7 +323,6 @@ pub fn serve(config: &Config) -> Result<i32> {
             }
         }));
     }
-    // Run beside the broker so a large store can serve while it is backfilled.
     {
         let service = service.clone();
         std::thread::spawn(move || {

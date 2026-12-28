@@ -31,13 +31,9 @@ use std::sync::{Mutex, MutexGuard};
 const MARK: &str = "ake-credential-stage/1";
 const PARTIAL_SUFFIX: &str = ".ake-partial";
 
-// The broker owns the store exclusively. Serialize its staging filesystem
-// operations so an exclusive create cannot overlap a reservation rename or
-// removal, and concurrent issues cannot rewrite the stage directory ACL.
 static STAGE_FILES: Mutex<()> = Mutex::new(());
 
 fn lock_stage_files() -> MutexGuard<'static, ()> {
-    // The files, not the lock, hold the recoverable state.
     STAGE_FILES
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -104,8 +100,6 @@ pub fn write_stage(
     write_restricted(&path, body.as_bytes())
         .map_err(|error| unavailable("credential", error.to_string()))?;
     if let Err(error) = write_restricted(&partial, format!("{token}\n").as_bytes()) {
-        // The partial belongs to another pending credential or was never
-        // created. Only this stage file is ours to remove.
         let _ = std::fs::remove_file(&path);
         if error.kind() == io::ErrorKind::AlreadyExists {
             return Err(conflict(
@@ -116,8 +110,6 @@ pub fn write_stage(
         return Err(unavailable("credential", error.to_string())
             .with_cause("io", format!("Reserve credential output: {error}")));
     }
-    // The destination may have been created outside this broker since the
-    // first check. Leave it untouched.
     if destination.exists() {
         let _ = std::fs::remove_file(&partial);
         let _ = std::fs::remove_file(&path);
@@ -203,7 +195,6 @@ pub fn publish_stage(root: &Path, credential_id: &str) -> Result<PathBuf> {
         return Ok(destination);
     }
     if token_digest(&partial)?.as_deref() != Some(staged.token_hash.as_str()) {
-        // The reservation was lost or replaced. The stage is the durable copy.
         remove_existing(&partial)?;
         write_restricted(&partial, format!("{}\n", staged.token).as_bytes())
             .map_err(|error| unavailable("credential", error.to_string()))?;
@@ -407,7 +398,6 @@ mod tests {
             token
         );
 
-        // Crash after rename but before the stage was removed.
         let stage_file = stage_dir(&scratch.data()).join(&id);
         let digest = hashes_and_random_ids::token_hash(&token).expect("digest");
         std::fs::write(

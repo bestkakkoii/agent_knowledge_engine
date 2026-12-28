@@ -312,7 +312,6 @@ pub fn remember(
     let space = space_of(payload)?;
     let key = json::string_field(payload, "key", "remember")?.to_string();
     page_key(&key)?;
-    // Text is kept with LF line ends, whatever the writer's system uses.
     let text = |name: &str| {
         payload
             .get(name)
@@ -326,11 +325,7 @@ pub fn remember(
     {
         return Err(invalid("remember", "A title is 1 to 200 characters."));
     }
-    // A body is given whole, or as a change to the body the page has:
-    // passages replaced, one section renewed, or text added at the end.
     let part = text("section");
-    // What a reader must know before the text: `draft`, `settled: option 1`,
-    // `stale: see <key>`. Kept until it is stated again; empty clears it.
     let status = text("status").map(|status| status.trim().to_string());
     if status
         .as_ref()
@@ -380,8 +375,6 @@ pub fn remember(
         check_body(body)?;
     }
     let partial = !matches!(&change, Change::Whole(_));
-    // A whole-body revision replaces stated sets. A partial edit adds to
-    // them, with an explicitly empty set clearing the existing values.
     let kind = match payload.get("kind") {
         None | Some(Value::Null) => None,
         Some(value) => {
@@ -431,9 +424,6 @@ pub fn remember(
                 .to_string(),
         ),
     };
-    // How the writer checked the page itself: the command and what it
-    // showed, or the source it read. A revision that does not say is
-    // unchecked, so text added later never borrows an earlier check.
     let checked = match payload.get("checked") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -539,8 +529,6 @@ pub fn remember(
                     aliases.sort();
                     aliases.dedup();
                 }
-                // A revision that names no source keeps the one before it,
-                // as it keeps the aliases and links.
                 let source = match (&source, &previous) {
                     (Some(uri), _) => Some(uri.clone()),
                     (None, Some(document)) => source_of(&*txn, &namespace_id, document)?,
@@ -566,8 +554,6 @@ pub fn remember(
                             && aliases_of(document) == aliases
                             && edge_pairs(document) == edges
                             && source_of(&*txn, &namespace_id, document)? == source
-                            // A check, even one repeated word for word, is
-                            // news: its date says when the page was confirmed.
                             && checked.is_none();
                         if unchanged {
                             return Ok((
@@ -707,7 +693,6 @@ pub fn remember(
                     unresolved,
                 ))
             })?;
-    // A page that changed is worth naming again.
     if let Ok(mut hinted) = service.hinted.lock() {
         hinted.used(&named_space, &named_key);
     }
@@ -740,7 +725,6 @@ enum Change {
 fn replaced(key: &str, had: String, pairs: &[(String, String)]) -> Result<String> {
     let mut body = had;
     for (number, (old, new)) in pairs.iter().enumerate() {
-        // Which of several pairs failed; nothing to say about a single one.
         let which = if pairs.len() > 1 {
             format!(
                 " (pair {} of {}; nothing was written)",
@@ -981,8 +965,6 @@ fn card(view: &dyn Reader, namespace_id: &str, page: &Page, text: String) -> Res
             Value::object([("at", Value::from(at)), ("method", Value::from(method))]),
         ));
     }
-    // Named only when there are any, so a page that cites none reads as it
-    // did before.
     if let (false, Value::Object(fields)) = (missing.is_empty(), &mut card) {
         fields.push((
             "missing_paths".to_string(),
@@ -1184,7 +1166,6 @@ pub fn index(service: &Service, session: &Session, payload: &Value) -> Result<Va
             + estimate_tokens(entry.get("title").and_then(Value::as_str).unwrap_or(""))
             + 3
     };
-    // Group by the key segment that follows the prefix.
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (position, (key, _)) in entries.iter().enumerate() {
         let rest = &key[prefix.len().min(key.len())..];
@@ -1210,7 +1191,6 @@ pub fn index(service: &Service, session: &Session, payload: &Value) -> Result<Va
             }
         })
         .sum();
-    // Open the smallest groups first while the listing still fits.
     let mut by_size = groups
         .iter()
         .filter(|(_, members)| members.len() > 1)
@@ -1413,7 +1393,6 @@ fn query_terms(
     let mut unknown = 0.0;
     for token in tokens {
         let df = view.term_df(namespace_id, &token)?.max(0) as f32;
-        // A term in most pages tells them apart poorly and costs a long scan.
         if pages >= 50.0 && df * 2.0 > pages {
             continue;
         }
@@ -1479,7 +1458,6 @@ fn excerpt(body: &str, terms: &[Term], allowance: usize) -> String {
         chosen.insert(position);
     }
     if chosen.is_empty() {
-        // No block fits whole: cut the best one.
         let Some(first) = blocks.first() else {
             return String::new();
         };
@@ -1530,8 +1508,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         ],
         "recall",
     )?;
-    // An agent session is pointed to a page once, and a project's agent is
-    // not pointed to the pages of another project.
     let session_id = payload
         .get("session")
         .and_then(Value::as_str)
@@ -1590,7 +1566,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         return Ok(result(Vec::new(), Vec::new(), 0, false));
     };
     authorize(&view, session, &namespace_id, "read")?;
-    // Identifiers are searched by their words, even with a model.
     let meant = queries
         .iter()
         .filter(|query| !identifier(query))
@@ -1614,14 +1589,10 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         COVER_WORDS_ONLY
     };
     let mut facets = Vec::new();
-    // How well each page fits its best question: the share of the words it
-    // holds, and its nearness in meaning.
     let mut held: HashMap<String, f32> = HashMap::new();
     let mut near: HashMap<String, f32> = HashMap::new();
     for query in &queries {
         let terms = query_terms(&view, &namespace_id, query, pages)?;
-        // Semantic hints only use these words for excerpts. Their lexical
-        // scores were discarded, so there is no need to read the postings.
         if meaning_hint {
             facets.push(Facet::new(terms, Vec::new(), CUTOFF, 0.0));
             continue;
@@ -1640,8 +1611,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
                     term.weight * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * length / average));
             }
         }
-        // A page that holds too little of the question is not an answer to
-        // it, however often it repeats the part it holds.
         scores.retain(|record_id, _| covered.get(record_id).is_some_and(|share| *share >= cover));
         for (record_id, share) in covered {
             let best = held.entry(record_id).or_insert(0.0);
@@ -1649,7 +1618,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
         facets.push(Facet::new(terms, scores.into_iter().collect(), CUTOFF, 0.0));
     }
-    // Every query's terms, for choosing which paragraphs of a page to show.
     let terms = {
         let mut merged: BTreeMap<&str, f32> = BTreeMap::new();
         for facet in &facets {
@@ -1665,8 +1633,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             })
             .collect::<Vec<_>>()
     };
-    // Top-k takes all lexical queries as one. Other strategies pick from
-    // each query in turn.
     let ranked = if plain {
         let mut merged: HashMap<&str, f32> = HashMap::new();
         for facet in &facets {
@@ -1684,9 +1650,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         Vec::new()
     };
 
-    // With a model, every query also ranks the pages by meaning. Words find
-    // the page that holds an exact name or message; meaning finds the page
-    // that says it differently or in another language.
     if let Some(model) = model {
         let vectors = view.vectors(&namespace_id)?;
         let asked = meant
@@ -1694,8 +1657,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             .map(|query| model.query(query))
             .collect::<Vec<_>>();
         let width = asked.first().map_or(0, Vec::len);
-        // A prompt is long and about everything a little, a question
-        // asked on purpose is neither: only a hint takes the middle out.
         let (middle, least) = if hint {
             let pages = vectors.iter().map(|(_, packed)| packed.as_slice());
             (text_embedding_model::middle(pages, width), SURE)
@@ -1710,13 +1671,9 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
                 .collect();
             Facet::new(Vec::new(), scores, NEAR_SHARE, least)
         });
-        // A hint is by meaning alone: a long page holds some word of
-        // almost any prompt.
         if hint {
             facets.clear();
         }
-        // Meaning goes first: with few pages allowed, it is the ranking
-        // that more often holds the page a question is about.
         let by_meaning = by_meaning.collect::<Vec<_>>();
         for (record_id, score) in by_meaning.iter().flat_map(|facet| &facet.ranked) {
             let best = near.entry(record_id.clone()).or_insert(0.0);
@@ -1735,10 +1692,8 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         pages: HashMap::new(),
     };
 
-    // (record, the page that pulled it in)
     let mut selected: Vec<(String, Option<String>)> = Vec::new();
     let mut taken: BTreeSet<String> = BTreeSet::new();
-    // A query that names a page key gets that page first.
     for query in &queries {
         for word in std::iter::once(query.trim()).chain(query.split_whitespace()) {
             let word = word
@@ -1768,9 +1723,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             }
         }
     }
-    // The rankings take turns, each taking its best page not yet taken, so
-    // every query is served before any gets a second page. A ranking stops
-    // once its next page scores too far below its first.
     let mut open = !plain;
     while open && selected.len() < max_pages {
         open = false;
@@ -1784,7 +1736,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             }
         }
     }
-    // What a selected page depends on, and what replaced it, comes along.
     if !plain && !hint {
         let mut position = 0;
         while position < selected.len() && selected.len() < max_pages + 4 {
@@ -1815,10 +1766,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
     }
 
-    // Pack the pages into the budget. Every page gets what it needs up to
-    // a common level, so short pages come whole and long ones share what
-    // is left. Pages that would get less than a useful excerpt are named
-    // instead of shown.
     let mut hits = Vec::new();
     let mut more = Vec::new();
     let brief = |page: &Page| {
@@ -1831,9 +1778,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
         brief
     };
-    // A page that barely fits is named, not shown, and the pages that fit
-    // get its room. When none fits better, all are shown and the answer
-    // says so.
     let weak = |record_id: &String| {
         held.get(record_id).is_none_or(|share| *share < WEAK_WORDS)
             && near
@@ -1896,8 +1840,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         }
         hits.push(shown);
     }
-    // A page shown because another links to it already says so; the link
-    // back would only repeat it.
     let shown = hits
         .iter()
         .filter_map(|hit| hit.get("key").and_then(Value::as_str).map(str::to_string))
@@ -1909,7 +1851,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
         {
             links.retain(|link| {
                 link.get("direction").and_then(Value::as_str) != Some("in")
-                    // The title line of a replaced page says what replaced it.
                     || link.get("relation").and_then(Value::as_str) == Some("supersedes")
                     || !link
                         .get("key")
@@ -1918,7 +1859,6 @@ pub fn recall(service: &Service, session: &Session, payload: &Value) -> Result<V
             });
         }
     }
-    // Name what else matched, so the caller can ask for it.
     let mut rest = Vec::new();
     if plain {
         for (record_id, _) in &ranked {
@@ -1984,7 +1924,6 @@ fn missing_paths(text: &str) -> Vec<String> {
     if !cfg!(windows) {
         return Vec::new();
     }
-    // What ends a path, in ASCII and full-width text.
     let ends = |ch: char| {
         matches!(
             ch,
@@ -2033,7 +1972,6 @@ fn missing_paths(text: &str) -> Vec<String> {
                 | '’'
         )
     };
-    // What a sentence may put after a path.
     let trim = |path: &str| path.trim_end_matches(['.', ':', '!', ' ']).to_string();
     let chars = text.char_indices().collect::<Vec<_>>();
     let mut checked: Vec<String> = Vec::new();
@@ -2055,8 +1993,6 @@ fn missing_paths(text: &str) -> Vec<String> {
         }
         let rest = &text[at..];
         let span = rest.find(ends).map_or(rest, |end| &rest[..end]);
-        // A pattern or a placeholder (`demo-*`, `<id>`, `{name}`, `$HOME`)
-        // names no one path.
         if rest[span.len()..]
             .chars()
             .next()
@@ -2064,7 +2000,6 @@ fn missing_paths(text: &str) -> Vec<String> {
         {
             continue;
         }
-        // Each reading: up to the end of its first word, its second, ...
         let mut readings = Vec::new();
         let mut words = 0;
         for (index, piece) in span.char_indices() {

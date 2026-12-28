@@ -45,7 +45,6 @@ mod tests {
             "a risk-assessment-and-mitigation-plan-2026"
         ));
         assert!(!looks_like_secret("-----BEGIN CERTIFICATE-----"));
-        // A prefix near the end of text in a multi-byte script must not panic.
         assert!(!looks_like_secret("sk-工作工作工作工作工作"));
         assert!(!looks_like_secret("做sk-"));
     }
