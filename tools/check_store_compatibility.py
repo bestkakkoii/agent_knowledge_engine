@@ -140,12 +140,10 @@ def check(old: str, new: str, root: Path) -> tuple[list[str], list[str]]:
     found = recalled(old, config)
     must(old, config, ["serve", "stop"])
 
-    # The new build reads what the earlier one wrote.
     if pages(new, config) != written:
         differences.append("the new build reads the pages differently")
     if recalled(new, config) != found:
         differences.append("the new build recalls other pages")
-    # It revises a page, and empties the aliases and links of another.
     revision = ["remember", KEYS[0], "--title", PAGES[0][2], "--body", "About 2.4 ms now."]
     if not must(new, config, revision).strip().endswith(f"{KEYS[0]} r2"):
         differences.append("the new build's revision is not r2")
@@ -155,7 +153,6 @@ def check(old: str, new: str, root: Path) -> tuple[list[str], list[str]]:
     shown = must(new, config, ["get", KEYS[1]])
     if "aliases:" in shown or "depends_on" in shown:
         differences.append("aliases or links were not emptied")
-    # It backs the store up and restores it as a store of its own.
     backup = root / "backup.json"
     request = json.dumps({"destination": str(backup)})
     must(new, config, ["backup", "create", "--input", "-"], request)
@@ -167,7 +164,6 @@ def check(old: str, new: str, root: Path) -> tuple[list[str], list[str]]:
         differences.append("the restored store reads differently")
     must(new, restored, ["serve", "stop"])
 
-    # The earlier build still reads both stores.
     if pages(old, config) != after:
         differences.append("the earlier build reads the revised store differently")
     if pages(old, restored) != after:

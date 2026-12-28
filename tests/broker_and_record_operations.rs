@@ -144,7 +144,6 @@ impl Drop for Broker {
 }
 
 fn write_config(path: &Path, data_root: &Path, endpoint: &str, credential: &Path, semantic: bool) {
-    // A model of two subjects stands in for the real embedding table.
     let model = path.with_file_name("model.bin");
     if semantic && !model.exists() {
         ake::text_embedding_model::write_fixture(&model, &[&["unique", "phrase"], &["other"]])
@@ -947,7 +946,6 @@ fn broker_persists_and_retrieves_without_semantic() {
         )])),
     );
     assert_eq!(code, 0, "{saved:?}");
-    // A backup never replaces a file, and a refused one leaves nothing beside it.
     let (code, again) = invoke(
         &owner_config,
         &["backup", "create"],
@@ -979,8 +977,6 @@ fn broker_persists_and_retrieves_without_semantic() {
         &owner_token,
         false,
     );
-    // A backup of a real store is far larger than a request may be. Space
-    // after the document leaves its content and digest as they were.
     {
         use std::io::Write as _;
         let mut file = std::fs::OpenOptions::new()
@@ -1000,8 +996,6 @@ fn broker_persists_and_retrieves_without_semantic() {
     assert_eq!(code, 0, "{restore:?}");
     let restored_broker = Broker::start(&restored_config, None);
     let restored_worker = worker_config_for(&scratch, &restored, &restored_pipe, &worker_token);
-    // The restored store is a new generation: the epoch of the store the
-    // backup came from is refused.
     let (code, stale) = invoke(
         &restored_worker,
         &["query"],
@@ -1619,7 +1613,6 @@ fn gate_withdrawal_and_compile() {
     ]);
     let (code, plan) = invoke(&worker, &["compile", "prepare"], Some(&prepare));
     assert_eq!(code, 0, "{plan:?}");
-    // Preparing the same plan again returns it instead of a second one.
     let (code, again) = invoke(&worker, &["compile", "prepare"], Some(&prepare));
     assert_eq!(code, 0, "{again:?}");
     assert_eq!(again, plan);
@@ -1901,7 +1894,6 @@ fn gate_interrupted_init_publishes_owner_credential_once() {
     let config = scratch.path("owner.json");
     write_config(&config, &data, &endpoint, &owner_token, false);
 
-    // The process dies after COMMIT and before the token file is published.
     assert_eq!(init_with_fault(&config, "after_commit"), Some(91));
     assert!(!owner_token.exists(), "no token before publication");
     assert_eq!(staged_count(&data), 1);
@@ -1926,7 +1918,6 @@ fn gate_interrupted_init_publishes_owner_credential_once() {
         "a repeated init must not mint a second token"
     );
 
-    // The recovered token is the committed owner credential.
     let broker = Broker::start(&config, None);
     assert_eq!(doctor_pending(&config), 0);
     let (code, created) = invoke(
@@ -2023,7 +2014,6 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         );
         let recovered = fs::read_to_string(&worker_token).unwrap_or_default();
 
-        // The same key replays a committed issue and completes an aborted one.
         let (code, receipt) = invoke(&config, &["credential", "issue"], Some(&payload));
         assert_eq!(code, 0, "{boundary}: {receipt:?}");
         assert_eq!(
@@ -2041,13 +2031,11 @@ fn gate_interrupted_credential_issue_settles_on_restart() {
         }
         assert_eq!(staged_count(&data), 0, "{boundary}");
 
-        // The published token authenticates as the issued principal.
         let worker = scratch.path("worker.json");
         write_config(&worker, &data, &endpoint, &worker_token, false);
         let (code, report) = invoke(&worker, &["doctor"], None);
         assert_eq!(code, 0, "{boundary}: {report:?}");
 
-        // A different request may not take over a published destination.
         let other = issue_payload(
             &hashes_and_random_ids::random_id().expect("id"),
             &principal,
@@ -2127,7 +2115,6 @@ fn gate_concurrent_issue_to_one_destination_publishes_one_token() {
     assert_eq!(staged_count(&data), 0);
     assert!(!partial_of(&worker_token).exists());
 
-    // The surviving file belongs to the one committed credential.
     let winner = outcomes
         .iter()
         .find(|(code, _)| *code == 0)
@@ -2233,7 +2220,6 @@ fn exact_hit_count(worker: &Path, namespace_id: &str, epoch: &str, key: &str) ->
 #[cfg(windows)]
 #[test]
 fn gate_batch_needs_every_grant_for_its_contents() {
-    // A principal that may only read and revise.
     let (scratch, broker, reviser, namespace_id, epoch) =
         provision_with(false, &["read", "revise"]);
     let item = evidence(&namespace_id, "smuggled evidence body");
@@ -2290,7 +2276,6 @@ fn gate_batch_needs_every_grant_for_its_contents() {
     drop(broker);
     drop(scratch);
 
-    // The same compound batch commits once every needed grant is held.
     let (scratch, broker, worker, namespace_id, epoch) = provision(false);
     let item = evidence(&namespace_id, "granted evidence body");
     let granted = revision(
@@ -2394,8 +2379,6 @@ fn gate_maintain_closes_only_repaired_records() {
         0
     );
 
-    // Nothing repaired the record, so the job must stay open however often
-    // maintenance runs.
     for _ in 0..2 {
         assert_eq!(
             maintain(&worker, &namespace_id),
@@ -2433,7 +2416,6 @@ fn gate_maintain_closes_only_repaired_records() {
     drop(broker);
     drop(scratch);
 
-    // Maintenance needs its own grant.
     let (scratch, broker, worker, namespace_id, _epoch) = provision(false);
     let (code, refused) = invoke(
         &worker,

@@ -495,8 +495,6 @@ def measure_round(
     duration_s: float,
 ) -> json_object:
     sessions = [Session(endpoint, token) for _ in range(clients)]
-    # Each round writes keys of its own, so a warm-up or an earlier
-    # repetition shows no conflict in the round after it.
     round_id = secrets.token_hex(4)
     exact: list[float] = []
     lexical: list[float] = []

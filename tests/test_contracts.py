@@ -144,7 +144,6 @@ class contract_tests(unittest.TestCase):
                 self.assertIn("namespace_mismatch", self.codes(bundle))
 
     def test_revision_aliases(self) -> None:
-        # A page an agent writes carries the other names it is asked by.
         bundle = self.bundle()
         revision = objects(bundle["revisions"])[0]
         revision["aliases"] = ["build cap", "cargo jobs"]

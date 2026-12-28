@@ -164,7 +164,6 @@ impl Drop for Repository {
 impl Drop for Machine {
     fn drop(&mut self) {
         let _ = self.run(&["serve", "stop"], None);
-        // The broker releases its files a moment after it answers.
         for _ in 0..50 {
             if fs::remove_dir_all(&self.root).is_ok() || !Path::new(&self.root).exists() {
                 break;
@@ -187,8 +186,6 @@ fn a_page_is_written_updated_linked_listed_and_forgotten() {
     ];
     assert_eq!(machine.ok(&fsync), "created host.io.fsync r1\n");
     assert_eq!(machine.ok(&fsync), "unchanged host.io.fsync r1\n");
-    // A body copied from a file keeps links relative to that file, which
-    // lead nowhere from the store: the write is kept and the writer told.
     let out = machine.ok(&[
         "remember",
         "host.io.sources",
@@ -207,7 +204,6 @@ fn a_page_is_written_updated_linked_listed_and_forgotten() {
         "only shows the note",
     ]);
 
-    // The body comes from standard input and its heading becomes the title.
     let (code, out) = machine.run(
         &[
             "remember",
@@ -242,8 +238,6 @@ fn a_page_is_written_updated_linked_listed_and_forgotten() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("absent does not exist"), "{out}");
 
-    // An alias in another language finds the page, and what it depends on
-    // comes with it.
     let out = machine.ok(&["recall", "群組提交"]);
     assert!(
         out.starts_with("[storage.group-commit] One writer commits in groups (decision, r1, "),
@@ -281,9 +275,7 @@ fn a_page_is_written_updated_linked_listed_and_forgotten() {
         machine.ok(&["recall", "durable write cost"]),
         "no pages match\n"
     );
-    // A forgotten key can be written again.
     assert_eq!(machine.ok(&fsync), "updated host.io.fsync r3\n");
-    // Another space sees none of it.
     assert_eq!(machine.ok(&["index", "--space", "other"]), "0 pages\n");
 }
 
@@ -293,7 +285,6 @@ fn each_part_of_a_task_gets_a_page() {
     let page = |key: &str, title: &str, body: &str| {
         machine.ok(&["remember", key, "--title", title, "--body", body]);
     };
-    // Enough unrelated pages that the words of the task are rare ones.
     for number in 0..30 {
         page(
             &format!("misc.filler{number:02}"),
@@ -301,7 +292,6 @@ fn each_part_of_a_task_gets_a_page() {
             "Garden furniture is stored in the shed over winter and oiled in spring.",
         );
     }
-    // One subject has many pages that repeat its words.
     for number in 0..6 {
         page(
             &format!("build.cache.note{number}"),
@@ -320,7 +310,6 @@ fn each_part_of_a_task_gets_a_page() {
         "Proxy for outbound requests",
         "Outbound requests leave through the proxy on port 3128.",
     );
-    // The task is stated as its three parts, the loud one at most length.
     let parts = [
         "the build is slow, the compiler cache is cold, the compiler changes",
         "sign the release",
@@ -332,12 +321,10 @@ fn each_part_of_a_task_gets_a_page() {
     assert_eq!(chosen.len(), 3, "{chosen:?}");
     assert!(chosen[0].starts_with("build.cache."), "{chosen:?}");
     assert_eq!(chosen[1..], ["release.signing", "net.proxy"], "{chosen:?}");
-    // Taken as one query, the loud part crowds a quieter one out.
     let mut merged = vec!["--pages", "3", "--strategy", "topk"];
     merged.extend_from_slice(&parts);
     let plain = machine.recalled(&merged);
     assert!(!plain.iter().any(|key| key == "net.proxy"), "{plain:?}");
-    // One known word in a question about something else is not an answer.
     assert_eq!(
         machine.ok(&[
             "recall",
@@ -366,12 +353,9 @@ fn a_page_is_found_by_meaning_when_no_word_is_shared() {
         "--body",
         "Oil it, as msg_5f3a9c21 asked.",
     ]);
-    // An identifier is found by its words.
     assert_eq!(machine.recalled(&["msg_5f3a9c21"]), ["home.shed"]);
-    // The question is in another language and shares no word with the page.
     assert_eq!(machine.recalled(&["部署"]), ["ops.release"]);
     assert_eq!(machine.recalled(&["--strategy", "topk", "部署"]), [""; 0]);
-    // A question near no page gets none.
     assert_eq!(machine.ok(&["recall", "zeppelin"]), "no pages match\n");
 }
 
@@ -403,8 +387,6 @@ fn a_page_written_before_the_model_is_found_by_meaning_once_there_is_one() {
     ]);
     machine.ok(&["serve", "stop"]);
     fs::write(&machine.config, configured).expect("config");
-    // The broker gives the page its vector beside answering, a moment
-    // after it starts.
     let mut found = machine.recalled(&["部署"]);
     for _ in 0..50 {
         if !found.is_empty() {
@@ -622,10 +604,8 @@ fn work_is_resumed_by_whoever_comes_next() {
     };
     let pause = || std::thread::sleep(std::time::Duration::from_millis(1100));
 
-    // A place with no work costs a new session nothing.
     assert_eq!(start("startup"), "");
 
-    // What the user said is kept without the agent doing anything.
     assert_eq!(
         say("Use the staging database for every migration test."),
         ""
@@ -648,7 +628,6 @@ fn work_is_resumed_by_whoever_comes_next() {
     pause();
     say("Stop before the backfill and show me the plan first.");
 
-    // Another agent, another model, another session: the same place.
     let out = machine.run_in(&place, &["resume"], "");
     assert!(out.contains("Next: backfill in batches of 500."), "{out}");
     assert!(out.contains("the user said after that:\n"), "{out}");
@@ -656,7 +635,6 @@ fn work_is_resumed_by_whoever_comes_next() {
     assert!(!out.contains("staging database"), "{out}");
     assert_eq!(start("clear"), out);
 
-    // The last reply given here is kept too, without the agent writing it.
     machine.hook([
         ("hook_event_name", Value::from("Stop")),
         (
@@ -669,7 +647,6 @@ fn work_is_resumed_by_whoever_comes_next() {
     assert!(out.contains("last reply of the agent here, "), "{out}");
     assert!(out.contains("12 batches, waiting for approval."), "{out}");
     assert!(out.contains("(context, not a request)"), "{out}");
-    // Each reply is a page of its own, and the newest is the one shown.
     pause();
     machine.hook([
         ("hook_event_name", Value::from("Stop")),
@@ -689,7 +666,6 @@ fn work_is_resumed_by_whoever_comes_next() {
     assert!(out.contains("batch 1 of 12 is running."), "{out}");
     assert!(!out.contains("waiting for approval."), "{out}");
 
-    // A context that was only compacted is told where the rest is.
     pause();
     machine.hook([
         ("hook_event_name", Value::from("PostCompact")),
@@ -707,8 +683,6 @@ fn work_is_resumed_by_whoever_comes_next() {
         out.contains("`ake resume`") && !out.contains("backfill"),
         "{out}"
     );
-    // The summary comes without its draft, and what the user said before
-    // it comes word for word: a summary only retells it.
     let out = machine.run_in(&place, &["resume"], "");
     assert!(
         out.contains("compaction, ") && out.contains("\nThe harness summary of the session.\n"),
@@ -722,13 +696,10 @@ fn work_is_resumed_by_whoever_comes_next() {
         out.contains("Stop before the backfill and show me the plan first."),
         "{out}"
     );
-    // A state written before the compaction is said to be older.
     assert!(
         out.contains("; older than the summary below, which is current:\nGoal:"),
         "{out}"
     );
-    // A long message, pasted or sent by a machine, is cut and does not
-    // push out the short instruction before it.
     let long = format!(
         "Mail from another agent.\n{}",
         "A line of a report.\n".repeat(400)
@@ -745,8 +716,6 @@ fn work_is_resumed_by_whoever_comes_next() {
         "{out}"
     );
     assert!(out.len() < 1400, "{}", out.len());
-    // With more long messages than there is room for, the oldest of them
-    // goes and what was typed stays whole.
     for mail in ["Second mail.", "Third mail."] {
         pause();
         say(&format!("{mail}\n{}", "A line of a report.\n".repeat(400)));
@@ -767,7 +736,6 @@ fn work_is_resumed_by_whoever_comes_next() {
         "{key}"
     );
 
-    // Work in progress is not knowledge: recall does not return it.
     assert_eq!(
         machine.ok(&["recall", "backfill the billing tables"]),
         "no pages match\n"
@@ -877,9 +845,6 @@ fn resume_and_handoff_keep_the_brokers_refusal() {
 #[test]
 fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     let machine = Machine::new();
-    // Nothing is written: the rule goes by the name of a file that is not
-    // there. The scratch directory of a test is disposable, where no
-    // document is stray, so the place is one that does not exist.
     let place = PathBuf::from(if cfg!(windows) {
         r"C:\ake-guard\place"
     } else {
@@ -924,18 +889,14 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         .get("permissionDecisionReason")
         .and_then(Value::as_str)
         .expect("reason");
-    // Named as knowledge and outside any repository: no allowance helps.
     assert!(
         reason.contains("ake remember") && reason.contains("no allowance"),
         "{reason}"
     );
 
-    // What a project ships passes in silence.
     assert_eq!(write(&place.join("README.md")), "");
     assert_eq!(write(&inside.join("report.rs")), "");
 
-    // Outside any repository a document is stray whatever its name; in one,
-    // its name decides.
     let out = write(&place.join("console-layout.md"));
     assert!(
         out.contains("\"deny\"") && out.contains("outside any repository"),
@@ -946,7 +907,6 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(write(&ours.join("docs").join("console-layout.md")), "");
     assert!(write(&ours.join("docs").join("package.md")).contains("\"deny\""));
 
-    // A file that is there already is left alone: the rule is for new ones.
     let kept = ours.join("findings.md");
     fs::write(&kept, "kept").expect("existing file");
     let edited = write(&kept);
@@ -954,7 +914,6 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(edited, "");
     assert!(write(&kept).contains("\"deny\""));
 
-    // The same rule whichever tool creates the file.
     assert!(shell("Bash", "cat > findings.md <<'EOF'\ntext\nEOF").contains("\"deny\""));
     assert!(shell("PowerShell", "Get-Date | Out-File status.md").contains("\"deny\""));
     assert_eq!(
@@ -983,8 +942,6 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         )
         .contains("\"deny\"")
     );
-    // Grok names the event in its own spelling and its fields in camelCase,
-    // and cuts a refusal at 256 characters: every way out is before that.
     let grok = |cwd: &Path, command: &str| {
         let out = machine.hook([
             ("hookEventName", Value::from("pre_tool_use")),
@@ -1012,16 +969,12 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
         assert!(shown.contains(needed), "{needed}: {shown}");
     }
 
-    // Outside any repository a file named as knowledge cannot be allowed,
-    // whoever asked for it.
     let named = notes.to_str().expect("utf8");
     let reason = "A coordinator spec names this file.";
     let out = machine.run_in(&machine.root, &["allow", named, "--reason", reason], "");
     assert!(out.contains("no allowance"), "{out}");
     assert!(write(&notes).contains("\"deny\""));
 
-    // Another document there, or a knowledge name in a repository, can be:
-    // the agent says on the record who asked.
     let layout = place.join("console-layout.md");
     let named = layout.to_str().expect("utf8");
     let out = machine.run_in(&machine.root, &["allow", named], "");
@@ -1037,7 +990,6 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(write(&ours_notes), "");
     assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
 
-    // A project that ships such documents allows their directory once.
     let docs = ours.join("ake-guard-shipped");
     assert!(write(&docs.join("release-notes.md")).contains("\"deny\""));
     let out = machine.run_in(
@@ -1055,7 +1007,6 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert_eq!(write(&docs.join("guide").join("test-plan.md")), "");
     assert!(write(&place.join("SUMMARY.md")).contains("\"deny\""));
 
-    // The allowance names its key and how to take it back.
     let key = out
         .split_once('(')
         .and_then(|(_, rest)| rest.split_once(';'))
@@ -1073,7 +1024,6 @@ fn a_stray_document_is_refused_until_the_user_asked_for_it() {
     assert!(out.starts_with("forgotten "), "{out}");
     assert!(write(&docs.join("release-notes-2.md")).contains("\"deny\""));
 
-    // One allowance never covers a place of work, or more than one.
     let (real, inside) = machine.place();
     let above = place.parent().expect("parent");
     for whole in [real.as_path(), machine.root.as_path(), above] {
@@ -1112,10 +1062,7 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
     assert_eq!(say("Rename the puppy training schedule spreadsheet."), "");
     assert_eq!(say("ok"), "");
 
-    // A harness that reads two hook files runs the hook twice for one
-    // prompt, which is kept once.
     say("Rename the puppy training schedule spreadsheet.");
-    // What the harness sends in the place of a prompt was said by no one.
     let notice = "<task-notification>\n<summary>The durable write test on the NVMe drive \
                   completed</summary>\n</task-notification>";
     assert_eq!(say(notice), "");
@@ -1123,7 +1070,6 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
     assert_eq!(out.matches("puppy training").count(), 1, "{out}");
     assert_eq!(out.matches("durable write").count(), 1, "{out}");
 
-    // A long brief is read by its end too, where the task usually is.
     let brief = format!(
         "{}\nTask: how long does a durable write with a flush take on the NVMe drive?",
         "Keep the weekly status short and send it on Friday. ".repeat(60)
@@ -1131,7 +1077,6 @@ fn a_prompt_is_answered_with_the_pages_that_may_bear_on_it() {
     let out = say(&brief);
     assert!(out.contains("host.io.fsync"), "{out}");
 
-    // Mail another agent sent where a prompt goes is not taken for the user.
     say("──── From: worker-7 (status) ────\nSubject: backfill finished\nAll 12 batches done.");
     let out = machine.run_in(&place, &["resume"], "");
     assert!(
@@ -1172,19 +1117,15 @@ fn a_session_is_pointed_to_a_page_once_and_not_to_another_projects_pages() {
         ])
     };
     let asked = "Why did the gateway not restart the door service after the failed deploy?";
-    // An agent of the other project makes it known, and is pointed to its pages.
     let out = say(&other, "s0", asked);
     assert!(out.contains("acme-shop.gateway.door"), "{out}");
 
     let out = say(&place, "s1", asked);
     assert!(out.contains("host.gateway.restart"), "{out}");
     assert!(!out.contains("acme-shop."), "{out}");
-    // The same session is not pointed to it again; another session is.
     assert_eq!(say(&place, "s1", asked), "");
     assert!(say(&place, "s2", asked).contains("host.gateway.restart"));
 
-    // The envelope of agent mail is the same in every message and points
-    // nowhere; what the message says still does.
     let envelope = "──── From: ORCA_SESSION_ID:AB (orca_session_id:ab) (status) ────\n\
                     Subject: {subject}\n{body}\n\
                     [Reply: orca orchestration reply --id msg_1 --body '...']\n\
@@ -1244,19 +1185,13 @@ fn a_prompt_about_everything_is_given_no_page() {
             ("cwd", path_value(&place)),
         ])
     };
-    // A prompt on one subject is given the pages on it, and no page for a
-    // word that pages on other subjects also hold.
     let out = say("Before the meeting, check the tax ledger against each invoice.");
     assert_eq!(out.matches("books.").count(), 2, "{out}");
     assert!(!out.contains("ops.") && !out.contains("home."), "{out}");
-    // Mail, a brief or a pasted log touches every subject a little. It is
-    // as near to each page as the pages are to each other, which is no
-    // sign that any of them bears on it.
     assert_eq!(
         say("deploy the garden invoice, release the shed ledger, rollout the soil tax"),
         ""
     );
-    // Asked on purpose, the same words still find their pages.
     let found = machine.recalled(&["deploy the garden invoice, release the shed ledger"]);
     assert!(!found.is_empty(), "{found:?}");
 }
@@ -1283,12 +1218,10 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
     let (_, out) = page("art.pitfalls", "The README promises a dark mode.", &stated);
     assert_eq!(out, "created art.pitfalls r1\n");
 
-    // Restating the link on an update is no cycle.
     let (code, out) = page("art.pitfalls", "The code removed the dark mode.", &stated);
     assert_eq!(code, 0, "{out}");
     assert!(out.ends_with("art.pitfalls r2\n"), "{out}");
 
-    // An update that states a body alone keeps kind, alias, link and source.
     let (code, out) = page("art.pitfalls", "Two copies of the palette.", &[]);
     assert_eq!(code, 0, "{out}");
     let out = machine.ok(&["get", "art.pitfalls"]);
@@ -1301,23 +1234,19 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
         shown.contains("\"source\":\"file:///wiki/pitfalls.md\""),
         "{shown}"
     );
-    // The same text from the same source is no new revision; a new source is.
     let (_, out) = page("art.pitfalls", "Two copies of the palette.", &[]);
     assert!(out.ends_with("art.pitfalls r3\n"), "{out}");
     let moved = ["--source", "file:///wiki/moved.md"];
     let (_, out) = page("art.pitfalls", "Two copies of the palette.", &moved);
     assert!(out.ends_with("art.pitfalls r4\n"), "{out}");
-    // A page an agent wrote names no source.
     let shown = machine.ok(&["get", "art.identity", "--json"]);
     assert!(shown.contains("\"source\":null"), "{shown}");
 
-    // A way back to the page is a cycle.
     let back = ["--link", "depends_on:art.pitfalls"];
     let (code, out) = page("art.identity", "One light palette, blue.", &back);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("cyclic"), "{out}");
 
-    // Two ways to one page are not.
     let both = [
         "--link",
         "depends_on:art.pitfalls",
@@ -1327,7 +1256,6 @@ fn a_revision_keeps_what_it_does_not_restate_and_a_link_back_is_refused() {
     let (code, out) = page("art.console", "Uses both.", &both);
     assert_eq!(code, 0, "{out}");
 
-    // Saying there are none empties them.
     let none = ["--no-aliases", "--no-links"];
     let (code, out) = page("art.pitfalls", "Two copies of the palette.", &none);
     assert_eq!(code, 0, "{out}");
@@ -1476,8 +1404,6 @@ fn a_partial_edit_adds_aliases_and_links_until_explicitly_cleared() {
 #[test]
 fn part_of_a_page_is_changed_in_place() {
     let machine = Machine::new();
-    // Text written on Windows keeps LF line ends, and `--body -` reads
-    // standard input.
     let (code, out) = machine.run(
         &[
             "remember",
@@ -1515,7 +1441,6 @@ fn part_of_a_page_is_changed_in_place() {
         None,
     );
     assert_eq!(code, 0, "{out}");
-    // `--append -` reads the added text from standard input.
     let (code, out) = machine.run(
         &["remember", "host.db", "--append", "-"],
         Some("Piped note.\r\n"),
@@ -1527,7 +1452,6 @@ fn part_of_a_page_is_changed_in_place() {
         "{shown}"
     );
     assert!(!shown.contains("\n\n-"), "{shown}");
-    // An earlier revision is read by `key@r<n>`; a later one is missing.
     let first = machine.ok(&["get", "host.db@r1"]);
     assert!(first.contains("The socket is app.sock."), "{first}");
     assert!(!first.contains("member.sock"), "{first}");
@@ -1547,7 +1471,6 @@ fn part_of_a_page_is_changed_in_place() {
         shown.contains("The socket is member.sock.\n\nBoot from /run/site first."),
         "{shown}"
     );
-    // A revision without a title keeps the title.
     let (code, out) = machine.run(&["remember", "host.db", "--body", "Only the socket."], None);
     assert_eq!(code, 0, "{out}");
     assert!(
@@ -1556,7 +1479,6 @@ fn part_of_a_page_is_changed_in_place() {
             .contains("Database access (fact, r6, ")
     );
 
-    // Text that is not there, or there twice, changes nothing.
     let (code, out) = machine.run(
         &["remember", "host.db", "--replace", "db.cnf", "--with", "x"],
         None,
@@ -1577,7 +1499,6 @@ fn part_of_a_page_is_changed_in_place() {
     );
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("2 times"), "{out}");
-    // A new page needs its title and its whole body.
     let (code, out) = machine.run(&["remember", "host.new", "--body", "Text."], None);
     assert_eq!(code, 2, "{out}");
     assert!(
@@ -1729,7 +1650,6 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
         "--body",
         "Said long ago.",
     ]);
-    // The same words as the first revision of kept.page, which keeps them.
     work(&[
         "remember",
         "old.echo",
@@ -1764,7 +1684,6 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
     );
     assert_eq!(code, 0, "{out:?}");
 
-    // Everything but today's revision of kept.page was written in 2020.
     let mut document = json::parse(fs::read(&backup).expect("backup").as_slice()).expect("json");
     let mut content = document.get("content").cloned().expect("content");
     let spaces = rows(&mut content, "spaces")
@@ -1810,13 +1729,11 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
     fs::write(&backup, document.canonical()).expect("backup");
     let restored = machine.restored(&backup);
     fs::remove_file(&backup).expect("remove backup");
-    // An agent command starts the broker the engine commands below use.
     assert_eq!(
         restored.keys("work"),
         ["allow.x", "kept.page", "old.echo", "old.page"]
     );
 
-    // Space main holds knowledge: it is refused, whatever its age.
     let refused = |space: &str, days: Value| {
         let (code, out) = restored.engine(
             &["maintain", "run"],
@@ -1858,8 +1775,6 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
             .recalled(&["--space", "work", "long ago"])
             .is_empty()
     );
-    // A kept page keeps its whole history, so the space still exports as a
-    // complete bundle and imports into an empty namespace.
     let revision = json::parse(
         restored
             .ok(&["get", "kept.page", "--space", "work", "--json"])
@@ -1883,8 +1798,6 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
         ]),
     );
     assert_eq!(code, 0, "{out:?}");
-    // Into an empty namespace, as exported and with its revisions listed in
-    // the reverse order, so a revision comes before its parent in one.
     let mut reversed = json::parse(fs::read(&bundle).expect("bundle").as_slice()).expect("json");
     let mut listed = reversed
         .get("revisions")
@@ -1933,7 +1846,6 @@ fn work_left_alone_for_its_days_expires_and_knowledge_stays() {
         assert_eq!(code, 0, "{imported:?}");
     }
     let _ = main;
-    // A second run finds nothing more.
     assert_eq!(expire().get("records").and_then(Value::as_i64), Some(0));
 }
 
@@ -1944,8 +1856,6 @@ fn a_page_says_when_a_path_it_cites_is_gone() {
     let kept = machine.root.join("evidence");
     fs::create_dir_all(&kept).expect("evidence");
     let gone = machine.root.join("deleted-review");
-    // Paths that exist, written as pages write them: with a space, quoted
-    // and bare, and followed by full-width punctuation.
     let spaced = machine.root.join("Program Files").join("Git");
     fs::create_dir_all(&spaced).expect("spaced");
     let body = format!(
@@ -1971,7 +1881,6 @@ fn a_page_says_when_a_path_it_cites_is_gone() {
         vec!["recall", "review images screenshots"],
     ] {
         let out = machine.ok(&command);
-        // Only the gone path is named.
         assert!(
             out.contains(&format!("gone from this host: {} (", gone.display())),
             "{out}"
@@ -1991,7 +1900,6 @@ fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
         "--body",
         "A 4 KiB append plus flush takes about 2.6 ms on the NVMe drive.",
     ]);
-    // Work an agent of another harness left in the place.
     machine.hook([
         ("hook_event_name", Value::from("UserPromptSubmit")),
         (
@@ -2026,7 +1934,6 @@ fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
     };
     let question = "How long does a durable write with a flush take on the NVMe drive?";
 
-    // Grok drops what these two hooks print, so they print nothing.
     assert_eq!(
         grok("session_start", "one", "source", Value::from("new")),
         ""
@@ -2035,7 +1942,6 @@ fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
         grok("user_prompt_submit", "one", "prompt", Value::from(question)),
         ""
     );
-    // Another session is not told what waits for this one.
     assert_eq!(read("two"), "");
     let out = read("one");
     let told = json::parse(out.trim().as_bytes()).expect("json");
@@ -2046,10 +1952,8 @@ fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
         .expect("context");
     assert!(told.contains("Use the staging database"), "{told}");
     assert!(told.contains("host.io.fsync"), "{told}");
-    // It is said once.
     assert_eq!(read("one"), "");
 
-    // A turn that ends without a tool call leaves nothing for the next.
     grok("user_prompt_submit", "one", "prompt", Value::from(question));
     grok(
         "stop",
@@ -2059,8 +1963,6 @@ fn grok_is_told_at_its_next_tool_call_what_its_other_hooks_cannot_say() {
     );
     assert_eq!(read("one"), "");
 
-    // With every tool call passing through, one that only searches for a
-    // name is not a write.
     let searched = Value::object([("path", path_value(&place.join("NOTES.md")))]);
     assert_eq!(tool("one", "grep", searched), "");
 }
@@ -2103,12 +2005,9 @@ The verifier interpreter with ruff and mypy is in the tools environment.
         ("file_path", path_value(&file)),
         ("content", Value::from(content)),
     ]);
-    // Before a write runs it may still be denied, so nothing is kept yet.
     assert_eq!(called("PreToolUse", "Write", write.clone()), "");
     assert!(!page().contains(".verifier-python]"));
 
-    // Once it has run, the file is kept as it reads, and the harness's
-    // index of its memories is not.
     fs::write(&file, content).expect("file");
     assert_eq!(called("PostToolUse", "Write", write), "");
     let index = memory.join("MEMORY.md");
@@ -2126,8 +2025,6 @@ The verifier interpreter with ruff and mypy is in the tools environment.
     );
     assert!(!out.contains("description:"), "{out}");
 
-    // An edit keeps the page in step with the file. One that is denied or
-    // fails never reaches the file, and so changes nothing.
     fs::write(
         &file,
         content.replace("tools environment", "verifier environment"),
@@ -2145,7 +2042,6 @@ The verifier interpreter with ruff and mypy is in the tools environment.
     called("PreToolUse", "Edit", edit("verifier", "anything"));
     assert!(page().contains("in the verifier environment."));
 
-    // Grok's edit tool names the file in `path`; Codex edits by a patch.
     fs::write(
         &file,
         content.replace("tools environment", "cached environment"),
@@ -2176,7 +2072,6 @@ The verifier interpreter with ruff and mypy is in the tools environment.
         "{out}"
     );
 
-    // A project's own directory of that name is the project's.
     let own = place.join("memory").join("design.md");
     fs::create_dir_all(own.parent().expect("parent")).expect("own");
     fs::write(&own, "The allocator design of this project.").expect("design");
@@ -2189,16 +2084,12 @@ The verifier interpreter with ruff and mypy is in the tools environment.
         "1 pages
 "
     ));
-    // The page is named after whose memory it is, not where the agent works.
     assert!(
         machine
             .ok(&["index", "memory.one."])
             .contains("memory.one.verifier-python")
     );
 
-    // An Orca bot keeps its MEMORY.md beside its memory directory, outside
-    // any harness home; its notes reach the store too, but not a journal
-    // kept a level below.
     let bot = machine.root.join("bots").join("Apa");
     fs::create_dir_all(bot.join("memory").join("journal")).expect("bot");
     fs::write(bot.join("MEMORY.md"), "- [Owner](memory/owner.md)\n").expect("index");
@@ -2248,7 +2139,6 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
         .cloned()
         .expect("checked");
     assert_eq!(checked.get("method").and_then(Value::as_str), Some(method));
-    // Text added without a check leaves the page unchecked.
     machine.ok(&[
         "remember",
         "build.release-tests",
@@ -2257,7 +2147,6 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
     ]);
     let out = machine.ok(&["get", "build.release-tests"]);
     assert!(!out.contains("\nchecked "), "{out}");
-    // Checking the same text again is a new revision, not unchanged.
     let out = machine.ok(&[
         "remember",
         "build.release-tests",
@@ -2272,7 +2161,6 @@ fn a_page_says_how_it_was_checked_until_unchecked_text_is_added() {
             .ok(&["get", "build.release-tests"])
             .contains(": cargo test and cargo test --release: all passed\n")
     );
-    // The same check run again, word for word, is recorded with its own date.
     let at = |machine: &Machine| {
         let card = json::parse(
             machine
@@ -2325,7 +2213,6 @@ fn one_section_of_a_long_page_is_read_and_renewed() {
         "Keep the build lock short. ".repeat(400)
     );
     machine.ok(&["remember", "plan.long", "--title", "Plan", "--body", &body]);
-    // A long page says how to read a part of it, a short one does not.
     let whole = machine.ok(&["get", "plan.long"]);
     assert!(whole.contains("ake get plan.long --outline"), "{whole}");
     let outline = machine.ok(&["get", "plan.long", "--outline"]);
@@ -2417,7 +2304,6 @@ fn several_passages_change_in_one_revision_or_none_does() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("pair 2 of 2; nothing was written"), "{out}");
     assert!(machine.ok(&["get", "host.app"]).contains("(fact, r2, "));
-    // A `--replace` without its `--with` is no pair.
     let (code, _) = machine.run(
         &[
             "remember",
@@ -2453,7 +2339,6 @@ fn a_page_shows_its_status_and_what_replaced_it() {
             .ok(&["recall", asked])
             .contains("; draft, not installed)")
     );
-    // A new body keeps the status; an empty one clears it.
     machine.ok(&[
         "remember",
         "ops.old",
@@ -2483,7 +2368,6 @@ fn a_page_shows_its_status_and_what_replaced_it() {
     ]);
     let shown = machine.ok(&["recall", asked]);
     assert!(shown.contains("; superseded by ops.new)"), "{shown}");
-    // Beside a prompt only the page in force is named.
     let (place, _) = machine.place();
     let hint = machine.hook([
         ("hook_event_name", Value::from("UserPromptSubmit")),
@@ -2521,8 +2405,6 @@ fn a_page_agents_leave_unread_is_not_named_forever() {
         assert!(say(session).contains("host.lock"), "{session}");
     }
     assert_eq!(say(5), "");
-    // Recall asked for on purpose still finds it, and reading it makes it
-    // worth naming again.
     assert_eq!(
         machine.recalled(&["who holds the release lock"]),
         ["host.lock"]
@@ -2556,7 +2438,6 @@ fn names_agents_guess_reach_the_command_they_meant() {
             .contains("[host.lock]")
     );
     assert!(machine.ok(&["list", "host."]).contains("host.lock — Lock"));
-    // Help on one command is about that command, and changes nothing.
     let help = machine.ok(&["remember", "host.lock", "--help"]);
     assert!(help.contains("--replace <old text>"), "{help}");
     assert!(help.contains("kinds: fact"), "{help}");
@@ -2595,7 +2476,6 @@ fn a_page_that_barely_fits_is_named_and_not_shown() {
     assert!(shown.contains("also: a.barely"), "{shown}");
     assert!(!shown.contains("Tickets"), "{shown}");
     assert!(!shown.contains("no page fits"), "{shown}");
-    // Nothing better: the nearest is shown, and called that.
     let shown = machine.ok(&["recall", "zebra quartz violin roses"]);
     assert!(shown.starts_with("no page fits this closely"), "{shown}");
     assert!(shown.contains("Roses need water."), "{shown}");

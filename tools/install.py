@@ -55,9 +55,6 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parent.parent
 SKILL = "agent-knowledge-engine"
 EXECUTABLE = "ake.exe" if sys.platform == "win32" else "ake"
-# harness: (file under its home, {event: matcher}). PreToolUse sees the
-# tools that create files, to refuse a stray document; PostToolUse sees the
-# write and edit tools, to mirror a harness memory file as it then reads.
 HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
     "claude": (
         "settings.json",
@@ -81,8 +78,6 @@ HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
             "Stop": None,
         },
     ),
-    # Grok drops what a session-start hook or a prompt hook prints, so both
-    # leave it for the next tool call, whichever tool that is.
     "grok": (
         "hooks/ake.json",
         {
@@ -97,7 +92,6 @@ HOOKS: dict[str, tuple[str, dict[str, str | None]]] = {
 }
 HOOK_SECONDS = 15
 CODEX_READ_POLICY = "ake-read-only.rules"
-# Appended to Grok's config.toml as it stands, and taken out as it stands.
 GROK_MEMORY_OFF = (
     "\n# Added by ake install and taken out by its uninstall: Grok's own memory\n"
     "# is off, so what an agent learns goes to the shared store.\n"
@@ -105,8 +99,6 @@ GROK_MEMORY_OFF = (
 )
 PIPES = chr(92) * 2 + "." + chr(92) + "pipe" + chr(92)
 MODEL = "https://huggingface.co/hotchpotch/bekko-static-embedding-v1/resolve/c18167b8f244c1bc6de21ce9b710bac8a29c4615/"
-# name in the model directory: (path under MODEL, bytes, SHA-256)
-# See docs/dependency_pinning_policy.md.
 TOKENIZER = (
     "tokenizer.json",
     5_104_874,
@@ -229,7 +221,6 @@ def put_executable(source: Path, binary: Path, stop: Callable[[Path], object]) -
         else:
             raise
     shutil.copymode(source, binary)
-    # An executable moved aside earlier goes once nothing runs it.
     for aside in binary.parent.glob(f"{binary.name}.*.old"):
         with contextlib.suppress(PermissionError):
             aside.unlink()
@@ -255,7 +246,7 @@ def built() -> Path:
             "No built executable and no cargo. Install Rust from https://rustup.rs "
             "and run this again, or pass --binary <built ake>."
         )
-    print("building: cargo build --release", flush=True)  # a no-op when up to date
+    print("building: cargo build --release", flush=True)
     done = subprocess.run(["cargo", "build", "--release"], cwd=REPOSITORY, check=False)
     if done.returncode != 0 or not binary.is_file():
         raise failure("cargo build --release failed; its output is above.")
@@ -421,8 +412,6 @@ def wire(harness: str, home: Path, binary: Path) -> tuple[Path, str]:
             group = {"matcher": matcher, **group}
         wanted[event] = [group]
 
-    # Codex includes group and handler indexes in its hook trust keys.
-    # Keep a complete, current registration where the harness found it.
     registered: dict[str, list[dict[str, object]]] = {}
     for event, groups in hooks.items():
         if not isinstance(groups, list):
@@ -636,8 +625,6 @@ def install(arguments: argparse.Namespace) -> int:
     for directory in (root, bin_dir, root / "model"):
         directory.mkdir(parents=True, exist_ok=True)
 
-    # A running broker holds the executable open, and lets go of it a moment
-    # after a client that speaks its protocol has asked it to stop.
     def stop(client: Path) -> None:
         if not (client.is_file() and config.is_file()):
             return
@@ -683,7 +670,6 @@ def install(arguments: argparse.Namespace) -> int:
             raise failure(f"store init failed: {text}")
     placed += [str(binary), str(config)]
 
-    # One Skill directory when one is named, else one in each harness.
     skill_roots = (
         [Path(arguments.skill_root).resolve()]
         if arguments.skill_root
@@ -693,7 +679,6 @@ def install(arguments: argparse.Namespace) -> int:
         placed.append(str(place_skill(skill_root, binary, on_path)))
     for harness, home in homes.items():
         file, before = wire(harness, home, binary)
-        # What the first run found is what an uninstall puts back.
         wired.setdefault(str(file), before)
     if policy_file is not None:
         place_policy(policy_file, codex_read_policy(binary), policies)
@@ -727,7 +712,6 @@ def install(arguments: argparse.Namespace) -> int:
         encoding="utf-8",
     )
 
-    # The installed copy must answer with no configuration given to it.
     environment = {name: value for name, value in os.environ.items() if name != "AKE_CONFIG"}
     check = subprocess.run(
         [str(binary), "index", "--budget", "200"],
@@ -788,8 +772,6 @@ def uninstall(arguments: argparse.Namespace) -> int:
         else:
             print(f"left     {file}: the memory setting added there is no longer as written")
     for item in placed:
-        # The executable is the one with its configuration beside it; the
-        # launchers on PATH share its name.
         config = item.with_name("ake.config.json")
         if item.name == EXECUTABLE and item.is_file() and config.is_file():
             run(item, config, "serve", "stop")
@@ -799,8 +781,6 @@ def uninstall(arguments: argparse.Namespace) -> int:
         if is_link(item) or item.is_file():
             patiently(item.unlink, item)
             print(f"removed {item}")
-        # The directory goes too when the installed files were all it held.
-        # Never a directory this tool was only given, such as one on PATH.
         made = item.parent.name == SKILL or root in item.parent.parents
         if made and item.parent.is_dir() and not any(item.parent.iterdir()):
             item.parent.rmdir()

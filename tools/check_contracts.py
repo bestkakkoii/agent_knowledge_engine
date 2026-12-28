@@ -232,7 +232,6 @@ class contract_checker:
         schema_id = schema.get("$id")
         if not isinstance(schema_id, str):
             raise contract_error("invalid_schema", "Schema requires a string identifier.")
-        # Registry's upstream default refuses retrieval; only this local resource is registered.
         registry: SchemaRegistry = Registry()
         registry = registry.with_resource(schema_id, Resource.from_contents(schema))
         self.validator = Draft202012Validator(schema, registry=registry, format_checker=checker)

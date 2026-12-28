@@ -77,7 +77,6 @@ def load_corpus(binary: str, config: Path, corpus: Path) -> tuple[int, int]:
     pages = [json.loads(line) for line in corpus.read_text(encoding="utf-8").splitlines() if line]
     loaded = 0
     skipped: list[str] = []
-    # Pages with links go last so their targets exist.
     for page in sorted(pages, key=lambda item: bool(item.get("links"))):
         arguments = ["remember", page["key"], "--title", page["title"]]
         if "kind" in page:
@@ -127,7 +126,6 @@ def ask(
 
 def report(name: str, outcomes: list[outcome]) -> None:
     complete = sum(1 for item in outcomes if item.found == item.needed) / len(outcomes)
-    # A task that needs nothing measures what an unanswerable question costs.
     share = statistics.fmean(item.found / item.needed if item.needed else 1.0 for item in outcomes)
     wanted = sum(item.found for item in outcomes) / max(1, sum(item.returned for item in outcomes))
     latency = sorted(item.seconds for item in outcomes)

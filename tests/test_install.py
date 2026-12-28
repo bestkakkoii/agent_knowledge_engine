@@ -78,7 +78,6 @@ class installer(unittest.TestCase):
         install.unwire(settings, "hooks")
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), before)
 
-        # A file this tool created alone goes away with its entries.
         created, found = install.wire("grok", home, binary)
         self.assertEqual((created, found), (home / "hooks" / "ake.json", "absent"))
         install.unwire(created, found)
@@ -96,13 +95,11 @@ class installer(unittest.TestCase):
         install.wire("codex", self.root, binary)
         self.assertEqual(file.read_text(encoding="utf-8"), original)
 
-        # Repairing one event leaves the position of another alone.
         del document["hooks"]["PostCompact"]
         file.write_text(json.dumps(document), encoding="utf-8")
         install.wire("codex", self.root, binary)
         self.assertEqual(json.loads(file.read_text(encoding="utf-8")), json.loads(original))
 
-        # A changed registration is still reconciled.
         replacement = binary.with_name("other") / "ake.exe"
         install.wire("codex", self.root, replacement)
         groups = json.loads(file.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
@@ -247,13 +244,11 @@ class installer(unittest.TestCase):
         self.assertTrue(install.unquiet_memory(config, "present"))
         self.assertEqual(config.read_bytes().decode("utf-8"), held + "\n")
 
-        # A file this tool created goes away with the setting.
         config.unlink()
         self.assertEqual(install.quiet_memory(home), config)
         self.assertTrue(install.unquiet_memory(config, "absent"))
         self.assertFalse(config.exists())
 
-        # A setting the user made, or a file Grok rewrote, is left as it is.
         for theirs in ("[memory_v2]\nenabled = true\n", "[memory]\nenabled = true\n"):
             config.write_text(theirs, encoding="utf-8")
             self.assertIsNone(install.quiet_memory(home))
@@ -292,12 +287,10 @@ class installer(unittest.TestCase):
         }
         self.assertEqual(command["claude"], f'"{spaced.as_posix()}" hook')
         self.assertEqual(command["codex"], f'"{spaced}" hook')
-        # Grok is given the program and its argument apart, and starts no shell.
         self.assertEqual(command["grok"], spaced.as_posix())
         self.assertEqual(install.handler_of("grok", spaced)["args"], ["hook"])
         for harness in install.HOOKS:
             self.assertTrue(install.is_ours(install.handler_of(harness, spaced)), harness)
-        # The forms earlier versions wrote for Grok are still taken out.
         self.assertTrue(install.is_ours({"command": f'& "{spaced}" hook'}))
         self.assertTrue(install.is_ours({"command": f"{spaced} hook"}))
         self.assertFalse(install.is_ours({"command": "orca", "args": ["hook"]}))
