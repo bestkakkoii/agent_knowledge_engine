@@ -882,7 +882,7 @@ pub fn current_user_sid() -> io::Result<String> {
 
 #[cfg(unix)]
 pub fn current_user_sid() -> io::Result<String> {
-    Ok(unsafe { libc_uid() }.to_string())
+    Ok(libc_uid().to_string())
 }
 
 #[cfg(unix)]
