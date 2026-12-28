@@ -32,27 +32,7 @@ released and
 again and what is still open are in [validation](docs/measurements_and_known_limits.md). That
 file is the status; nothing else is.
 
-## Map
-
-| Path | Holds |
-| --- | --- |
-| `src/page_commands.rs` | Agent commands: arguments, plain-text output, broker start |
-| `src/operations/pages.rs` | `recall`, `remember`, `get`, `index`, `forget` |
-| `src/section.rs` | Headings of a page body and the text under one |
-| `src/harness_hooks_and_kept_work.rs` | `hook`, `resume`, `handoff`, `allow`: harness events and work in progress |
-| `src/stray_document_rules.rs` | Which new file is a stray document, where a shell command writes, how a place is named |
-| `src/operations/records.rs` | Record-level operations: batches, revisions, evidence, bundles, backup |
-| `src/operations.rs` | Sessions, authorization, dispatch |
-| `src/store.rs` | Tables and derived indexes over fjall; the writer thread |
-| `src/text_tokens.rs`, `src/stem.rs` | Tokens for the lexical index |
-| `src/text_embedding_model.rs` | Vectors for ranking by meaning, from a published model |
-| `src/broker.rs`, `src/platform.rs` | Broker, named pipe, OS specifics |
-| `src/record_and_admin_commands.rs` | Record-level and administrative commands |
-| `skills/agent-knowledge-engine/SKILL.md` | What agents are told |
-| `tools/install.py` | Install and uninstall on a machine, harness hooks included |
-| `tools/measure_recall_quality.py` | Retrieval quality on a corpus and a task list |
-| `tools/measure_broker_load.py` | Write and read throughput through the broker |
-| `contracts/wire_record_schema.json`, `tools/check_contracts.py` | Record-level wire shapes and their offline check |
+## Contracts and decisions
 
 | Document | Owns |
 | --- | --- |
