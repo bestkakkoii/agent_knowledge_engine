@@ -605,7 +605,7 @@ fn broker_times_out_incomplete_pipe_frames() {
     let _broker = Broker::start(&owner_config, None);
     let silent = pipe::connect(&endpoint).expect("silent client");
     let token = fs::read_to_string(owner_token).expect("token");
-    let trace = crypto::trace_id().expect("trace");
+    let trace = crypto::trace_id();
     let auth = Value::object([
         ("schema_version", Value::from(1)),
         ("operation", Value::from("authenticate")),
