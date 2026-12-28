@@ -45,12 +45,18 @@ class SourceRulesTests(unittest.TestCase):
             "  # data\n"
             "  echo 'data' # still part of the script\n"
             "other: >-\n"
-            "  # data\n"
-            "# ordinary\n"
+            "    # data\n"
+            "  # ordinary\n"
+            'quoted: "first line\n'
+            '  # data" # ordinary\n'
+            "steps:\n"
+            "  - run: |2\n"
+            "      # data\n"
+            "    # ordinary\n"
         )
         self.assertEqual(
             source_findings(".github/workflows/ci.yml", sample),
-            [f".github/workflows/ci.yml:{line}: ordinary_comment" for line in (1, 3, 8)],
+            [f".github/workflows/ci.yml:{line}: ordinary_comment" for line in (1, 3, 8, 10, 14)],
         )
 
     def test_readme_rejects_missing_path(self) -> None:

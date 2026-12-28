@@ -36,9 +36,8 @@ TOML_TOKEN = re.compile(
     r'|"(?:\\.|[^"\\])*"|\'[^\'\n]*\'|(?P<comment>\#[^\n]*)',
     re.DOTALL,
 )
-YAML_TOKEN = re.compile(
-    r"""(?<![\w])"(?:\\.|[^"\\])*"|(?<![\w])'(?:''|[^'])*'|(?P<comment>(?<!\S)\#.*)"""
-)
+YAML_TOKEN = re.compile(r"""(?<!\S)(?P<comment>\#.*)|(?:^|(?<=[\s:[{,]))(?P<quote>["'])""")
+YAML_QUOTE_END = {'"': re.compile(r'\\.|"'), "'": re.compile(r"''|'")}
 YAML_BLOCK = re.compile(r"(?:^|:\s+|-\s+)[>|]([1-9]?[+-]?|[+-][1-9])\s*$")
 FILES_IN_TEXT = re.compile(
     r"(?<![\w./:@-])[\w.-]+(?:/[\w.-]+)*\.(?:md|py|rs|json|toml|yml|yaml|txt|lock|in)\b"
@@ -107,20 +106,48 @@ def rust_findings(name: str, text: str) -> list[str]:
 def yaml_comments(text: str) -> list[int]:
     comments: list[int] = []
     block_indent = 0
+    infer_indent = False
+    quote = ""
     for line_number, line in enumerate(text.splitlines(), 1):
         content = line.lstrip()
         indent = len(line) - len(content)
         if block_indent and (not content or indent >= block_indent):
+            if infer_indent and content:
+                block_indent = indent
+                infer_indent = False
             continue
         block_indent = 0
-        tokens = list(YAML_TOKEN.finditer(line))
-        comment = next((token for token in tokens if token.lastgroup == "comment"), None)
-        if comment is not None:
-            comments.append(line_number)
-        header = line if comment is None else line[: comment.start()]
-        if block := YAML_BLOCK.search(header):
-            indicators = block[1].strip("+-")
-            block_indent = indent + (int(indicators) if indicators else 1)
+        position = 0
+        header = line
+        while position < len(line):
+            if quote:
+                closing = next(
+                    (
+                        token
+                        for token in YAML_QUOTE_END[quote].finditer(line, position)
+                        if token.group() == quote
+                    ),
+                    None,
+                )
+                if closing is None:
+                    break
+                quote = ""
+                position = closing.end()
+            elif token := YAML_TOKEN.search(line, position):
+                if token.lastgroup == "comment":
+                    comments.append(line_number)
+                    header = line[: token.start()]
+                    break
+                quote = token.group()
+                position = token.end()
+            else:
+                break
+        if not quote and (block := YAML_BLOCK.search(header)):
+            width = block[1].strip("+-")
+            infer_indent = not width
+            if header[block.start() :].startswith(":") and (entry := re.match(r"-\s+", content)):
+                indent += entry.end()
+            block_indent = indent + int(width or "1")
     return comments
 
 
@@ -137,11 +164,12 @@ def source_findings(name: str, text: str) -> list[str]:
     if suffix in {".yml", ".yaml"}:
         return [f"{name}:{line}: ordinary_comment" for line in yaml_comments(text)]
     if suffix == ".toml":
-        return [
-            f"{name}:{text.count(chr(10), 0, token.start()) + 1}: ordinary_comment"
+        lines = (
+            text.count("\n", 0, token.start()) + 1
             for token in TOML_TOKEN.finditer(text)
             if token.lastgroup == "comment"
-        ]
+        )
+        return [f"{name}:{line}: ordinary_comment" for line in lines]
     return []
 
 
