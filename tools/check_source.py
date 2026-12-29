@@ -55,6 +55,7 @@ STORAGE_DEPENDENCIES = {
 PYTHON_DIRECTIVES = {
     ("tools/measure_recall_quality.py", "# fmt: skip"),
 }
+CONFIG_SUFFIXES = {".yml", ".yaml", ".toml", ".ini"}
 
 
 def repository_files(root: Path) -> set[str]:
@@ -152,7 +153,8 @@ def yaml_comments(text: str) -> list[int]:
 
 
 def source_findings(name: str, text: str) -> list[str]:
-    suffix = PurePosixPath(name).suffix
+    path = PurePosixPath(name)
+    suffix = path.suffix
     if suffix == ".rs":
         return rust_findings(name, text)
     if suffix == ".py":
@@ -170,6 +172,12 @@ def source_findings(name: str, text: str) -> list[str]:
             if token.lastgroup == "comment"
         )
         return [f"{name}:{line}: ordinary_comment" for line in lines]
+    if suffix == ".ini" or path.name == ".editorconfig":
+        return [
+            f"{name}:{line}: ordinary_comment"
+            for line, value in enumerate(text.splitlines(), 1)
+            if value.lstrip().startswith(("#", ";"))
+        ]
     return []
 
 
@@ -198,9 +206,11 @@ def check(root: Path) -> list[str]:
     findings = []
     for name in sorted(names):
         path = PurePosixPath(name)
-        if not re.fullmatch(FOLDERS.get(str(path.parent), r"(?!)"), path.name):
+        is_config = path.suffix in CONFIG_SUFFIXES or path.name == ".editorconfig"
+        in_place = re.fullmatch(FOLDERS.get(str(path.parent), r"(?!)"), path.name)
+        if not in_place:
             findings.append(f"{name}: wrong_place")
-        elif path.suffix in {".rs", ".py", ".yml", ".yaml", ".toml"}:
+        if is_config or (in_place and path.suffix in {".rs", ".py"}):
             findings.extend(source_findings(name, (root / name).read_text(encoding="utf-8")))
     if "README_AI.md" not in names:
         findings.append("README_AI.md: missing")

@@ -65,6 +65,21 @@ class SourceRulesTests(unittest.TestCase):
             ["README_AI.md:1: dead_path: docs/missing.md"],
         )
 
+    def test_ini_style_rejects_full_line_comments_and_preserves_values(self) -> None:
+        sample = (
+            "# ordinary\n"
+            "[section]\n"
+            "  ; ordinary\n"
+            'quoted = "# value; data"\n'
+            "literal = value # data; still data\n"
+        )
+        for name in (".editorconfig", "settings.ini"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    source_findings(name, sample),
+                    [f"{name}:1: ordinary_comment", f"{name}:3: ordinary_comment"],
+                )
+
     def test_source_in_docs_is_rejected(self) -> None:
         with patch("tools.check_source.repository_files", return_value={"docs/misplaced.rs"}):
             self.assertIn("docs/misplaced.rs: wrong_place", check(Path()))
